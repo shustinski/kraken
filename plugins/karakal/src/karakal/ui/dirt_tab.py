@@ -282,30 +282,84 @@ class DirtTab(QWidget):
 
     # The table ----------------------------------------------------------------------------------
 
-    def set_frames(self, rows: list[dict]) -> None:
-        """Dirty frames: dicts with key, level, dirtiness (0..1), regions; the chosen one stays chosen."""
+    @staticmethod
+    def _frames_signature(rows: list[dict]) -> tuple:
+        """Compact identity of the table contents (skip a no-op rebuild)."""
 
+        return tuple(
+            (
+                str(entry.get("key") or ""),
+                str(entry.get("level") or ""),
+                round(float(entry.get("dirtiness") or 0.0), 6),
+                int(entry.get("regions") or 0),
+            )
+            for entry in rows
+        )
+
+    def set_frames(self, rows: list[dict]) -> None:
+        """Dirty frames: dicts with key, level, dirtiness (0..1), regions; the chosen one stays chosen.
+
+        Identical content is a no-op. When a row's key is unchanged, its cells are updated in place
+        instead of reallocating every ``QTableWidgetItem`` (partial refreshes on big runs).
+        """
+
+        signature = self._frames_signature(rows)
+        if (
+            signature == getattr(self, "_frames_content_signature", None)
+            and self.frames_table.rowCount() == len(rows)
+        ):
+            return
+        self._frames_content_signature = signature
         current = self.current_frame()
         self._filling = True
         table = self.frames_table
         sorting = table.isSortingEnabled()
+        table.setUpdatesEnabled(False)
         table.setSortingEnabled(False)
         try:
+            old_count = table.rowCount()
             table.setRowCount(len(rows))
             for row, entry in enumerate(rows):
                 key = str(entry["key"])
                 level = str(entry.get("level") or "")
+                rank = LEVELS.index(level) if level in LEVELS else -1
+                dirtiness = float(entry.get("dirtiness") or 0.0)
+                regions = int(entry.get("regions") or 0)
+                level_text = self._t(f"dirt.level.{level}") if level else ""
+                dirt_text = f"{int(round(dirtiness * 100))}%"
+                region_text = str(regions)
+                existing = table.item(row, 0) if row < old_count else None
+                same_key = existing is not None and str(existing.data(Qt.ItemDataRole.UserRole) or "") == key
+                if same_key:
+                    existing.setText(key)
+                    level_item = table.item(row, 1)
+                    if isinstance(level_item, _NumberItem):
+                        level_item.setText(level_text)
+                        level_item._value = float(rank)
+                    else:
+                        table.setItem(row, 1, _NumberItem(level_text, rank))
+                    dirt_item = table.item(row, 2)
+                    if isinstance(dirt_item, _NumberItem):
+                        dirt_item.setText(dirt_text)
+                        dirt_item._value = float(dirtiness)
+                    else:
+                        table.setItem(row, 2, _NumberItem(dirt_text, dirtiness))
+                    region_item = table.item(row, 3)
+                    if isinstance(region_item, _NumberItem):
+                        region_item.setText(region_text)
+                        region_item._value = float(regions)
+                    else:
+                        table.setItem(row, 3, _NumberItem(region_text, regions))
+                    continue
                 name = QTableWidgetItem(key)
                 name.setData(Qt.ItemDataRole.UserRole, key)
-                rank = LEVELS.index(level) if level in LEVELS else -1
                 table.setItem(row, 0, name)
-                table.setItem(row, 1, _NumberItem(self._t(f"dirt.level.{level}") if level else "", rank))
-                dirtiness = float(entry.get("dirtiness") or 0.0)
-                table.setItem(row, 2, _NumberItem(f"{int(round(dirtiness * 100))}%", dirtiness))
-                regions = int(entry.get("regions") or 0)
-                table.setItem(row, 3, _NumberItem(str(regions), regions))
+                table.setItem(row, 1, _NumberItem(level_text, rank))
+                table.setItem(row, 2, _NumberItem(dirt_text, dirtiness))
+                table.setItem(row, 3, _NumberItem(region_text, regions))
         finally:
             table.setSortingEnabled(sorting)
+            table.setUpdatesEnabled(True)
             self._filling = False
         if current:
             self.select_frame(current, notify=False)

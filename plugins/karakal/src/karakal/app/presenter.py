@@ -5760,32 +5760,108 @@ class KarakalPresenter(QObject):
             ),
         )
 
-    def _refresh_grid_inspection_errors_panel(self, state: ExtendMatrixTabState | None = None) -> None:
+    def _reset_grid_errors_stream(self) -> None:
+        """Forget the streaming top-N heap (new cell-check run or filter rebuild)."""
+
+        self._grid_errors_stream = {
+            "folded": {},  # (source, record_key) -> id(result)
+            "heap": [],
+            "total": 0,
+            "filter": "all",
+            "seq": 0,
+        }
+
+    def _rank_grid_inspection_error_rows(
+        self,
+        state: ExtendMatrixTabState | None,
+        *,
+        filter_key: str,
+        only_slots: set[tuple[int, str]] | None = None,
+        start_seq: int = 0,
+    ) -> tuple[list[tuple[float, int, str, str, tuple]], int, dict[tuple[int, str], int]]:
+        """Top defects for the errors panel: heap of ``GRID_INSPECTION_ERROR_LIST_LIMIT`` rows.
+
+        ``only_slots`` limits the walk to new (source, key) pairs while a run streams; the caller
+        merges into a kept heap. Returns (ranked heap entries, rows walked, slot->result id seen).
+        """
+
+        ranked: list[tuple[float, int, str, str, tuple]] = []
+        total_count = 0
+        seen: dict[tuple[int, str], int] = {}
+        if state is None or not bool(getattr(state, "grid_inspection_results_ready", False)):
+            return ranked, total_count, seen
+        excluded_keys = self._excluded_record_keys_for_state(state)
+        records_by_key = {str(record.key): record for record in state.build_result.records}
+        visible_keys: set[str] | None = None
+        if (
+            state.percentile_filter_metric_key is not None and state.percentile_filter_bin_index is not None
+        ) or state.correlation_filter_band in {"bad", "good"}:
+            visible_keys = {str(record.key) for record in self._display_records_for_state(state)}
+        shown_keys = getattr(state, "frame_set_participating", None)
+        if shown_keys is not None:
+            visible_keys = set(shown_keys) if visible_keys is None else visible_keys & set(shown_keys)
+        sources = [
+            (0, key, result)
+            for key, result in sorted(
+                (getattr(state, "grid_inspection_payload_by_key", {}) or {}).items(), key=lambda item: str(item[0])
+            )
+        ]
+        marks = (getattr(state, "grid_inspection_payloads_by_layer", {}) or {}).get(PAIR_MARKS_LAYER) or {}
+        if marks and self._class_conflict_selected():
+            sources.extend((1, key, result) for key, result in sorted(marks.items(), key=lambda item: str(item[0])))
+        self._prune_grid_error_cells_cache(len(sources))
+        seq = int(start_seq)
+        for source, record_key, result in sources:
+            slot = (int(source), str(record_key))
+            if only_slots is not None and slot not in only_slots:
+                continue
+            if str(record_key) in excluded_keys or (
+                visible_keys is not None and str(record_key) not in visible_keys
+            ):
+                if only_slots is not None:
+                    seen[slot] = id(result)
+                continue
+            record = records_by_key.get(str(record_key))
+            if record is None:
+                if only_slots is not None:
+                    seen[slot] = id(result)
+                continue
+            seen[slot] = id(result)
+            record_name = str(getattr(record, "display_name", "") or record_key)
+            for row in self._grid_error_cells(result, slot):
+                total_count += 1
+                if filter_key != "all" and row[7] != filter_key and filter_key not in row[6]:
+                    continue
+                entry = (row[4], -seq, str(record_key), record_name, row)
+                seq += 1
+                if len(ranked) < GRID_INSPECTION_ERROR_LIST_LIMIT:
+                    heappush(ranked, entry)
+                elif entry[:2] > ranked[0][:2]:
+                    heapreplace(ranked, entry)
+        return ranked, total_count, seen
+
+    def _merge_grid_errors_stream_heap(
+        self,
+        heap: list[tuple[float, int, str, str, tuple]],
+        additions: list[tuple[float, int, str, str, tuple]],
+    ) -> list[tuple[float, int, str, str, tuple]]:
+        for entry in additions:
+            if len(heap) < GRID_INSPECTION_ERROR_LIST_LIMIT:
+                heappush(heap, entry)
+            elif entry[:2] > heap[0][:2]:
+                heapreplace(heap, entry)
+        return heap
+
+    def _apply_grid_inspection_errors_panel(
+        self,
+        *,
+        visible_items: list[dict[str, object]],
+        total_count: int,
+    ) -> None:
         error_list = getattr(self, "grid_inspection_error_list", None)
         counter = getattr(self, "grid_inspection_error_counter", None)
         if error_list is None or counter is None:
             return
-        if state is None:
-            state = self._current_tab_state()
-        filter_key = str(self._grid_inspection_error_filter() or "all")
-        total_count = 0
-        ranked: list[tuple[float, int, str, str, tuple]] = []
-        # Rows, not payload dicts: a big run lists tens of thousands of defects, and only the shown
-        # ones (GRID_INSPECTION_ERROR_LIST_LIMIT) need a dict. The filter is the one of
-        # _grid_inspection_error_filter_matches: the type, or one of the reasons.
-        for index, (record_key, record_name, row) in enumerate(self._iter_grid_inspection_error_rows(state)):
-            total_count += 1
-            if filter_key != "all" and row[7] != filter_key and filter_key not in row[6]:
-                continue
-            entry = (row[4], -index, record_key, record_name, row)
-            if len(ranked) < GRID_INSPECTION_ERROR_LIST_LIMIT:
-                heappush(ranked, entry)
-            elif entry[:2] > ranked[0][:2]:
-                heapreplace(ranked, entry)
-        visible_items = [
-            self._grid_error_payload(entry[2], entry[3], entry[4])
-            for entry in sorted(ranked, key=lambda entry: (-entry[0], -entry[1]))
-        ]
         labels = self._grid_inspection_error_type_labels()
         error_list.blockSignals(True)
         try:
@@ -5820,8 +5896,88 @@ class KarakalPresenter(QObject):
             title = self._t("grid_errors.group")
             group.setTitle(f"{title} · {total_count}" if total_count else title)
 
+    def _refresh_grid_inspection_errors_panel(
+        self, state: ExtendMatrixTabState | None = None, *, force_full: bool = False
+    ) -> None:
+        error_list = getattr(self, "grid_inspection_error_list", None)
+        counter = getattr(self, "grid_inspection_error_counter", None)
+        if error_list is None or counter is None:
+            return
+        if state is None:
+            state = self._current_tab_state()
+        filter_key = str(self._grid_inspection_error_filter() or "all")
+        streaming = bool(self._worker_thread is not None and self._active_compute_state is state)
+        stream = getattr(self, "_grid_errors_stream", None)
+        if stream is None:
+            self._reset_grid_errors_stream()
+            stream = self._grid_errors_stream
+
+        use_incremental = (
+            streaming
+            and not force_full
+            and filter_key == "all"
+            and str(stream.get("filter") or "all") == "all"
+        )
+        if use_incremental:
+            folded: dict = stream["folded"]
+            stale = False
+            pending: set[tuple[int, str]] = set()
+            sources = [
+                (0, key, result)
+                for key, result in (getattr(state, "grid_inspection_payload_by_key", {}) or {}).items()
+            ]
+            marks = (getattr(state, "grid_inspection_payloads_by_layer", {}) or {}).get(PAIR_MARKS_LAYER) or {}
+            if marks and self._class_conflict_selected():
+                sources.extend((1, key, result) for key, result in marks.items())
+            for source, record_key, result in sources:
+                slot = (int(source), str(record_key))
+                rid = id(result)
+                previous = folded.get(slot)
+                if previous is None:
+                    pending.add(slot)
+                elif previous != rid:
+                    stale = True
+                    break
+            if not stale and pending:
+                additions, added_total, seen = self._rank_grid_inspection_error_rows(
+                    state,
+                    filter_key="all",
+                    only_slots=pending,
+                    start_seq=int(stream.get("seq") or 0),
+                )
+                stream["heap"] = self._merge_grid_errors_stream_heap(list(stream.get("heap") or []), additions)
+                stream["total"] = int(stream.get("total") or 0) + int(added_total)
+                stream["seq"] = int(stream.get("seq") or 0) + max(1, int(added_total))
+                folded.update(seen)
+                ranked = list(stream["heap"])
+                total_count = int(stream["total"])
+                visible_items = [
+                    self._grid_error_payload(entry[2], entry[3], entry[4])
+                    for entry in sorted(ranked, key=lambda entry: (-entry[0], -entry[1]))
+                ]
+                self._apply_grid_inspection_errors_panel(visible_items=visible_items, total_count=total_count)
+                return
+            if not stale and folded and not pending:
+                # Nothing new: keep the panel as is (counter already correct).
+                return
+
+        ranked, total_count, seen = self._rank_grid_inspection_error_rows(
+            state, filter_key=filter_key, only_slots=None, start_seq=0
+        )
+        stream["folded"] = dict(seen)
+        stream["heap"] = list(ranked)
+        stream["total"] = int(total_count)
+        stream["filter"] = filter_key
+        stream["seq"] = int(total_count)
+        visible_items = [
+            self._grid_error_payload(entry[2], entry[3], entry[4])
+            for entry in sorted(ranked, key=lambda entry: (-entry[0], -entry[1]))
+        ]
+        self._apply_grid_inspection_errors_panel(visible_items=visible_items, total_count=total_count)
+
     def _on_grid_inspection_error_filter_changed(self, *_args) -> None:
-        self._refresh_grid_inspection_errors_panel(self._current_tab_state())
+        self._reset_grid_errors_stream()
+        self._refresh_grid_inspection_errors_panel(self._current_tab_state(), force_full=True)
 
     def _on_grid_inspection_error_item_clicked(self, item: QListWidgetItem | None) -> None:
         if item is None:
@@ -6553,6 +6709,7 @@ class KarakalPresenter(QObject):
         state.grid_inspection_pair_filtered = {}
         self._grid_streaming_unified = None
         self._grid_errors_refresh_pending = False
+        self._reset_grid_errors_stream()
         requested_layers = self._normalize_grid_layers(next_config.get("requested_layers"))
         display_layer = str(next_config.get("display_layer") or "")
         if display_layer not in requested_layers:
@@ -8168,7 +8325,7 @@ class KarakalPresenter(QObject):
         except RuntimeError:
             # The window was closed before this deferred refresh ran.
             return
-        self._refresh_grid_inspection_errors_panel(state)
+        self._refresh_grid_inspection_errors_panel(state, force_full=True)
         self._schedule_metric_histogram_update(state)
 
     def _on_grid_inspection_batch(self, payloads: object, *, generation: int | None = None) -> None:

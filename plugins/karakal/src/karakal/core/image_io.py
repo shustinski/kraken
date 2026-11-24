@@ -145,8 +145,7 @@ def iter_image_paths(folder: Path, *, recursive: bool, extensions: tuple[str, ..
     """Return image paths from one folder using natural sorting."""
 
     normalized_extensions = {str(ext).lower() for ext in extensions}
-    iterator = folder.rglob("*") if recursive else folder.glob("*")
-    paths = [path for path in iterator if path.is_file() and path.suffix.lower() in normalized_extensions]
+    paths = list(_iter_folder_files(folder, recursive=recursive, extensions=normalized_extensions))
     return sorted(paths, key=lambda item: natural_sort_key(item.as_posix()))
 
 

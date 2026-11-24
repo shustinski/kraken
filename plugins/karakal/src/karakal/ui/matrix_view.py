@@ -2064,12 +2064,17 @@ class MatrixListWidget(QGraphicsView):
     def set_processing_keys(self, processing_keys) -> None:
         previous = set(self._processing_keys)
         self._processing_keys = {str(key) for key in processing_keys}
-        for key in previous | self._processing_keys:
+        if previous == self._processing_keys:
+            return
+        # Only restyle keys that entered or left the set. Restyling the full union every
+        # progress tick was walking thousands of items on large validation runs.
+        changed = previous ^ self._processing_keys
+        for key in changed:
             item = self._ensure_item_for_key(key) if key in self._processing_keys else self._item_by_key.get(key)
             if item is not None:
                 self._apply_item_style(item)
         self._sync_visible_matrix_items()
-        self._sync_low_zoom_visibility_for_keys(previous | self._processing_keys)
+        self._sync_low_zoom_visibility_for_keys(changed)
         self._emit_overview_state()
 
     def set_highlighted_record_keys(self, record_keys) -> None:
@@ -3840,9 +3845,19 @@ class MatrixListWidget(QGraphicsView):
         selected_position = (
             None if self._selected_item is None else (self._selected_item.row, self._selected_item.column)
         )
-        processing_positions = tuple(
-            self._record_positions[key] for key in self._processing_keys if key in self._record_positions
-        )
+        # Overview only needs a sparse processing hint; full 10k tuples stalled the UI thread.
+        if len(self._processing_keys) <= 256:
+            processing_positions = tuple(
+                self._record_positions[key] for key in self._processing_keys if key in self._record_positions
+            )
+        else:
+            processing_positions = tuple(
+                position
+                for index, key in enumerate(self._processing_keys)
+                if index % max(1, len(self._processing_keys) // 256) == 0
+                for position in [self._record_positions.get(key)]
+                if position is not None
+            )
         reference_position = (
             self._record_positions.get(self._reference_key) if self._reference_key in self._record_positions else None
         )

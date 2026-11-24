@@ -1193,6 +1193,21 @@ class MultiModelGridInspectionWorker(WorkerBase):
             (key, self._conflict_records_for(ones_id, zeros_id)) for key, ones_id, zeros_id in self._conflict_pairs
         ]
 
+    def _prefetch_reference_profiles(self) -> None:
+        """Resolve normal banks for every layer before pool submission."""
+
+        for model_id in self._model_ids:
+            requested = self._reference_profiles.get(model_id)
+            with self._profiler.stage("validation.grid.normal_bank"):
+                profile = resolve_reference_profile(requested, self._config)
+            if profile is not requested:
+                self._reference_profiles[model_id] = profile
+                self.referenceProfileReady.emit(model_id, profile)
+        for _key, ones_id, zeros_id in self._conflict_pairs:
+            # Agreement pairs need banks ready before _pair_analysis runs.
+            self._layer_bank(ones_id)
+            self._layer_bank(zeros_id)
+
     def run(self) -> None:
         with activate_profiler(self._profiler):
             try:
@@ -1207,70 +1222,83 @@ class MultiModelGridInspectionWorker(WorkerBase):
                 mode, max_workers, chunk_size, opencv_threads = _grid_inspection_execution_settings(
                     self._performance_config
                 )
+                self._prefetch_reference_profiles()
+                shared_executor = None
+                if mode != "sequential" and item_total > chunk_size:
+                    try:
+                        shared_executor = ProcessPoolExecutor(
+                            max_workers=max_workers,
+                            initializer=configure_grid_worker_process,
+                            initargs=(opencv_threads,),
+                        )
+                    except (OSError, RuntimeError) as error:
+                        _LOGGER.warning("Could not start shared multi-model pool; per-plan pools: %s", error)
+                        shared_executor = None
                 completed_total = 0
                 step = 0
-                for model_id, paired in plans:
-                    step += 1
-                    if self._is_cancelled():
-                        break
-                    self.modelStarted.emit(model_id, int(step), int(total_steps))
-                    per_model_payloads: dict[str, dict[str, GridFrameAnalysisResult]] = {}
-                    combined[model_id] = per_model_payloads
-                    if not paired:
-                        continue
-                    single_source_layer = self._resolve_single_source_layer(paired)
-                    requested_profile = self._reference_profiles.get(model_id)
-                    with self._profiler.stage("validation.grid.normal_bank"):
-                        reference_profile = resolve_reference_profile(requested_profile, self._config)
-                    if reference_profile is not requested_profile:
-                        self._reference_profiles[model_id] = reference_profile
-                        self.referenceProfileReady.emit(model_id, reference_profile)
-                    analyze = partial(
-                        analyze_grid_frame_sources_chunk,
-                        config=config,
-                        use_cache=self._use_cache,
-                        reference_profile=reference_profile,
-                        single_source_layer=single_source_layer,
-                        requested_layers=self._requested_layers,
-                    )
-                    completed_total = self._run_plan(
-                        paired,
-                        analyze,
-                        per_model_payloads,
-                        key=model_id,
-                        completed_total=completed_total,
-                        item_total=item_total,
-                        mode=mode,
-                        chunk_size=chunk_size,
-                        max_workers=max_workers,
-                        opencv_threads=opencv_threads,
-                    )
-                    self._settle_sparse(model_id, per_model_payloads, config)
-                for key, paired in pair_plans:
-                    step += 1
-                    if self._is_cancelled():
-                        break
-                    self.modelStarted.emit(key, int(step), int(total_steps))
-                    per_pair_payloads: dict[str, dict[str, GridFrameAnalysisResult]] = {}
-                    combined[key] = per_pair_payloads
-                    if not paired:
-                        continue
-                    analyze = self._pair_analysis(key)
-                    if analyze is None:
-                        continue
-                    with self._profiler.stage("validation.grid.pair_conflict", frame_count=len(paired)):
+                try:
+                    for model_id, paired in plans:
+                        step += 1
+                        if self._is_cancelled():
+                            break
+                        self.modelStarted.emit(model_id, int(step), int(total_steps))
+                        per_model_payloads: dict[str, dict[str, GridFrameAnalysisResult]] = {}
+                        combined[model_id] = per_model_payloads
+                        if not paired:
+                            continue
+                        single_source_layer = self._resolve_single_source_layer(paired)
+                        reference_profile = self._reference_profiles.get(model_id)
+                        analyze = partial(
+                            analyze_grid_frame_sources_chunk,
+                            config=config,
+                            use_cache=self._use_cache,
+                            reference_profile=reference_profile,
+                            single_source_layer=single_source_layer,
+                            requested_layers=self._requested_layers,
+                        )
                         completed_total = self._run_plan(
                             paired,
                             analyze,
-                            per_pair_payloads,
-                            key=key,
+                            per_model_payloads,
+                            key=model_id,
                             completed_total=completed_total,
                             item_total=item_total,
                             mode=mode,
                             chunk_size=chunk_size,
                             max_workers=max_workers,
                             opencv_threads=opencv_threads,
+                            executor=shared_executor,
                         )
+                        self._settle_sparse(model_id, per_model_payloads, config)
+                    for key, paired in pair_plans:
+                        step += 1
+                        if self._is_cancelled():
+                            break
+                        self.modelStarted.emit(key, int(step), int(total_steps))
+                        per_pair_payloads: dict[str, dict[str, GridFrameAnalysisResult]] = {}
+                        combined[key] = per_pair_payloads
+                        if not paired:
+                            continue
+                        analyze = self._pair_analysis(key)
+                        if analyze is None:
+                            continue
+                        with self._profiler.stage("validation.grid.pair_conflict", frame_count=len(paired)):
+                            completed_total = self._run_plan(
+                                paired,
+                                analyze,
+                                per_pair_payloads,
+                                key=key,
+                                completed_total=completed_total,
+                                item_total=item_total,
+                                mode=mode,
+                                chunk_size=chunk_size,
+                                max_workers=max_workers,
+                                opencv_threads=opencv_threads,
+                                executor=shared_executor,
+                            )
+                finally:
+                    if shared_executor is not None:
+                        shared_executor.shutdown(wait=False, cancel_futures=True)
                 if self._is_cancelled():
                     self._profiler.increment("runs.cancelled")
                     self.cancelled.emit()
@@ -1321,6 +1349,7 @@ class MultiModelGridInspectionWorker(WorkerBase):
         chunk_size: int,
         max_workers: int,
         opencv_threads: int,
+        executor=None,
     ) -> int:
         chunks = tuple(tuple(paired[offset : offset + chunk_size]) for offset in range(0, len(paired), chunk_size))
         if mode == "sequential" or len(paired) <= chunk_size:
@@ -1337,6 +1366,7 @@ class MultiModelGridInspectionWorker(WorkerBase):
                 item_total=item_total,
                 max_workers=max_workers,
                 opencv_threads=opencv_threads,
+                executor=executor,
             )
         except (OSError, RuntimeError) as error:
             _LOGGER.warning("Multi-model grid process pool failed; continuing sequentially: %s", error)
@@ -1409,12 +1439,15 @@ class MultiModelGridInspectionWorker(WorkerBase):
         item_total: int,
         max_workers: int,
         opencv_threads: int,
+        executor=None,
     ) -> int:
-        executor = ProcessPoolExecutor(
-            max_workers=max_workers,
-            initializer=configure_grid_worker_process,
-            initargs=(opencv_threads,),
-        )
+        owns_executor = executor is None
+        if owns_executor:
+            executor = ProcessPoolExecutor(
+                max_workers=max_workers,
+                initializer=configure_grid_worker_process,
+                initargs=(opencv_threads,),
+            )
         pending: dict[object, tuple[tuple[tuple[str, str, str], ...], float | None]] = {}
         submitted = 0
         fallback_chunks: list[tuple[tuple[str, str, str], ...]] = []
@@ -1487,7 +1520,8 @@ class MultiModelGridInspectionWorker(WorkerBase):
         finally:
             for future in pending:
                 future.cancel()
-            executor.shutdown(wait=False, cancel_futures=True)
+            if owns_executor and executor is not None:
+                executor.shutdown(wait=False, cancel_futures=True)
         return completed_total
 
 

@@ -444,6 +444,22 @@ class KarakalPresenter(QObject):
     def __getattr__(self, name: str):
         return getattr(self._view, name)
 
+    def _live_ui_mode(self):
+        from ..core.performance import LiveUiMode, load_performance_config
+
+        config = getattr(getattr(self, "_view", None), "performance_config", None)
+        if config is not None and hasattr(config, "live_ui_mode"):
+            return config.live_ui_mode
+        return load_performance_config().live_ui_mode
+
+    def _defer_live_ui(self) -> bool:
+        """Skip mid-run matrix/errors/dirt paints; progress bar still updates."""
+
+        from ..core.performance import LiveUiMode
+
+        mode = self._live_ui_mode()
+        return mode in {LiveUiMode.DEFERRED, LiveUiMode.OFF}
+
     def _later(self, msec: int, callback) -> None:
         """Run callback after msec on a timer of this presenter: when the window (and with it the
         presenter) is gone, the timer is gone too and the call never reaches deleted widgets."""
@@ -1321,6 +1337,8 @@ class KarakalPresenter(QObject):
         state.grid_inspection_layer = active_layer
         state.grid_inspection_payload_by_key = dict(layers.get(active_layer, {}) or {})
         state.grid_inspection_results_ready = any(bool(value) for value in layers.values())
+        if streaming and self._defer_live_ui():
+            return
         self._sync_grid_inspection_layer_tabs(state)
         views = self._grid_inspection_views()
         unified_view = views.get("unified")
@@ -1377,26 +1395,35 @@ class KarakalPresenter(QObject):
         selection = self._grid_inspection_matrix_selection(state)
         views = self._grid_inspection_views()
         touched = False
+        defer = self._defer_live_ui()
         for key, frame_keys in changed.items():
             filtered = self._shown_pair_findings(state, key, changed_keys=frame_keys)
             pair = None if is_agreement_key(key) else parse_pair_key(key)
             if selection == key:
                 if not state.grid_inspection_payload_by_key:
+                    if defer:
+                        # State-only: finish handler paints the full pair view once.
+                        batch = {frame: filtered[frame] for frame in frame_keys if frame in filtered}
+                        state.grid_inspection_payloads_by_layer.setdefault("binary", {}).update(batch)
+                        state.grid_inspection_payload_by_key.update(batch)
+                        state.grid_inspection_results_ready = True
+                        continue
                     self._apply_grid_pair_view(state, streaming=True)
                     continue
                 batch = {frame: filtered[frame] for frame in frame_keys if frame in filtered}
                 state.grid_inspection_payloads_by_layer.setdefault("binary", {}).update(batch)
                 state.grid_inspection_payload_by_key.update(batch)
                 state.grid_inspection_results_ready = True
-                for view in views.values():
-                    view.update_grid_inspection_payloads(batch)
+                if not defer:
+                    for view in views.values():
+                        view.update_grid_inspection_payloads(batch)
                 touched = True
             elif pair is not None and selection in pair:
                 marks = self._layer_conflict_marks(state, selection, frame_keys)
                 if marks:
                     state.grid_inspection_payloads_by_layer.setdefault(PAIR_MARKS_LAYER, {}).update(marks)
                     touched = True
-        if touched:
+        if touched and not defer:
             if self._current_app_mode() == "grid_inspection" and hasattr(self, "grid_inspection_matrix_view"):
                 self.grid_inspection_matrix_view.viewport().update()
             self._schedule_grid_inspection_errors_panel_refresh(state)
@@ -3876,6 +3903,9 @@ class KarakalPresenter(QObject):
         """The frames being worked on, shown at most ten times a second: workers report every frame
         twice (started, done), and each showing walked the matrix (seconds on big runs)."""
 
+        if self._defer_live_ui():
+            # Progress text still carries worker counts; matrix highlighting waits for finish.
+            return
         self._processing_visuals_state = state
         timer = self.__dict__.get("_processing_visuals_timer")
         if timer is None:
@@ -8234,6 +8264,9 @@ class KarakalPresenter(QObject):
         state.grid_inspection_layer = "unified"
         state.grid_inspection_payload_by_key = dict(unified_payloads)
         state.grid_inspection_results_ready = bool(unified_payloads) or any(bool(value) for value in layers.values())
+        # Mid-run streaming: keep state, skip painting when live UI is deferred.
+        if not replace_all and self._defer_live_ui():
+            return
         self._sync_grid_inspection_layer_tabs(state)
         views = self._grid_inspection_views()
         unified_view = views.get("unified")
@@ -8418,6 +8451,8 @@ class KarakalPresenter(QObject):
         if active_layer in changed and changed[active_layer]:
             state.grid_inspection_payload_by_key = dict(layers.get(active_layer, {}) or {})
         state.grid_inspection_results_ready = True
+        if self._defer_live_ui():
+            return
         views = self._grid_inspection_views()
         unified_view = views.get("unified")
         if unified_view is not None:
@@ -8435,6 +8470,9 @@ class KarakalPresenter(QObject):
     def _schedule_grid_inspection_errors_panel_refresh(self, state: ExtendMatrixTabState) -> None:
         """Coalesce error-list rebuilds while results stream in; each rebuild walks every frame."""
 
+        if self._defer_live_ui():
+            # Full rebuild runs once from _finish_grid_inspection_summary_refresh.
+            return
         if getattr(self, "_grid_errors_refresh_pending", False):
             return
         self._grid_errors_refresh_pending = True

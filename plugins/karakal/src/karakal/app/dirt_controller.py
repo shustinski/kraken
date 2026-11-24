@@ -234,6 +234,10 @@ class DirtController(QObject):
 
     def _partial(self, model_id: str, found: dict) -> None:
         self._results.setdefault(str(model_id), {}).update(found)
+        # Deferred live UI: keep accumulating results; paint the dirt tab once at _found.
+        defer_live = getattr(self._presenter, "_defer_live_ui", None)
+        if callable(defer_live) and defer_live():
+            return
         if not self._partial_timer.isActive():
             self._partial_timer.start()
 

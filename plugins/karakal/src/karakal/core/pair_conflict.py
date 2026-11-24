@@ -481,6 +481,55 @@ def _cache_key(path_a: Path, path_b: Path, frame_id: str) -> tuple[object, ...]:
     )
 
 
+def analyze_class_conflict_images(
+    image_a: np.ndarray,
+    image_b: np.ndarray,
+    *,
+    frame_id: str = "",
+    frame_path: str = "",
+    ones_path: Path | str | None = None,
+    zeros_path: Path | str | None = None,
+    use_cache: bool = True,
+) -> GridFrameAnalysisResult | None:
+    """Find class conflicts from already-decoded grayscale masks (no second disk read)."""
+
+    first_path = Path(ones_path) if ones_path is not None else None
+    second_path = Path(zeros_path) if zeros_path is not None else None
+    cache_path = None
+    if use_cache and first_path is not None and second_path is not None:
+        cache_path = grid_anomaly._grid_damage_cache_path(_cache_key(first_path, second_path, frame_id))
+        if cache_path.is_file():
+            try:
+                with cache_path.open("rb") as handle:
+                    payload = pickle.load(handle)
+                if isinstance(payload, GridFrameAnalysisResult):
+                    return payload
+            except Exception as error:
+                _LOGGER.warning("Ignoring corrupt class-conflict cache entry %s: %s", cache_path, error)
+    arr_a = np.asarray(image_a)
+    arr_b = np.asarray(image_b)
+    if arr_a.size == 0 or arr_b.size == 0:
+        return None
+    if arr_a.shape != arr_b.shape:
+        arr_b = cv2.resize(arr_b, (arr_a.shape[1], arr_a.shape[0]), interpolation=cv2.INTER_NEAREST)
+    label = frame_path or (
+        f"{first_path.name}|{second_path.name}" if first_path is not None and second_path is not None else frame_id
+    )
+    result = analyze_class_conflict_masks(
+        binarize_mask(arr_a),
+        binarize_mask(arr_b),
+        frame_id=frame_id,
+        frame_path=label,
+    )
+    if use_cache and cache_path is not None:
+        try:
+            grid_anomaly.GRID_DAMAGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            atomic_pickle_dump(cache_path, result)
+        except (OSError, pickle.PickleError, TypeError, ValueError) as error:
+            _LOGGER.warning("Could not store class-conflict cache for %s: %s", frame_id, error)
+    return result
+
+
 def analyze_class_conflict_frame_paths(
     ones_path: Path | str,
     zeros_path: Path | str,
@@ -492,34 +541,18 @@ def analyze_class_conflict_frame_paths(
 
     first_path = Path(ones_path)
     second_path = Path(zeros_path)
-    cache_path = grid_anomaly._grid_damage_cache_path(_cache_key(first_path, second_path, frame_id))
-    if use_cache and cache_path.is_file():
-        try:
-            with cache_path.open("rb") as handle:
-                payload = pickle.load(handle)
-            if isinstance(payload, GridFrameAnalysisResult):
-                return payload
-        except Exception as error:
-            _LOGGER.warning("Ignoring corrupt class-conflict cache entry %s: %s", cache_path, error)
     image_a = grid_anomaly._load_cv2_grayscale_image(first_path)
     image_b = grid_anomaly._load_cv2_grayscale_image(second_path)
     if image_a is None or image_b is None:
         return None
-    if image_a.shape != image_b.shape:
-        image_b = cv2.resize(image_b, (image_a.shape[1], image_a.shape[0]), interpolation=cv2.INTER_NEAREST)
-    result = analyze_class_conflict_masks(
-        binarize_mask(image_a),
-        binarize_mask(image_b),
+    return analyze_class_conflict_images(
+        image_a,
+        image_b,
         frame_id=frame_id,
-        frame_path=f"{first_path.name}|{second_path.name}",
+        ones_path=first_path,
+        zeros_path=second_path,
+        use_cache=use_cache,
     )
-    if use_cache:
-        try:
-            grid_anomaly.GRID_DAMAGE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            atomic_pickle_dump(cache_path, result)
-        except (OSError, pickle.PickleError, TypeError, ValueError) as error:
-            _LOGGER.warning("Could not store class-conflict cache for %s: %s", frame_id, error)
-    return result
 
 
 def analyze_class_conflict_chunk(

@@ -66,6 +66,32 @@ def test_protected_run_keys_not_trimmed_during_run(isolated_analysis_cache, monk
     end_analysis_cache_run(force_trim=False)
 
 
+def test_store_does_not_trim_during_active_run(isolated_analysis_cache, monkeypatch) -> None:
+    """Mid-run stores must not scan/trim the cache directory (N-scaling fix)."""
+
+    cache_dir = isolated_analysis_cache
+
+    class _Perf:
+        disk_cache_limit_mb = 0
+
+    monkeypatch.setattr(cache_mod, "_active_performance_config", lambda: _Perf())
+    monkeypatch.setattr(cache_mod, "_CACHE_TRIM_EVERY_N_WRITES", 1)
+    calls = {"trim": 0}
+    real_trim = cache_mod._trim_pickle_cache_dir
+
+    def _counting_trim(*args, **kwargs):
+        calls["trim"] += 1
+        return real_trim(*args, **kwargs)
+
+    monkeypatch.setattr(cache_mod, "_trim_pickle_cache_dir", _counting_trim)
+    begin_analysis_cache_run()
+    for index in range(12):
+        _store_cached_record_payload(f"run-{index}", {"key": index, "blob": "z" * 64})
+    assert calls["trim"] == 0
+    end_analysis_cache_run(force_trim=True)
+    assert calls["trim"] >= 1
+
+
 def _write_gray(path: Path, value: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     image = np.full((32, 32), int(value), dtype=np.uint8)

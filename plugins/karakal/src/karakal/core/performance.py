@@ -18,6 +18,19 @@ class ProfilingMode(StrEnum):
     TRACE = "trace"
 
 
+class LiveUiMode(StrEnum):
+    """How the UI paints analysis results while a run is still in progress.
+
+    - ``live``: stream matrix/errors/dirt marks as batches arrive (can stall the window on 5k+).
+    - ``deferred``: keep progress bar; paint matrices/errors/dirt once at the end (default).
+    - ``off``: same as deferred for painting; also skips processing-key highlights.
+    """
+
+    LIVE = "live"
+    DEFERRED = "deferred"
+    OFF = "off"
+
+
 def _logical_cpu_count() -> int:
     return max(1, int(os.cpu_count() or 1))
 
@@ -34,7 +47,7 @@ class PerformanceConfig:
 
     cpu_workers: int = 0
     io_workers: int = 4
-    batch_size: int = 8
+    batch_size: int = 16
     parallel_enabled: bool = True
     sequential_debug_mode: bool = False
     opencv_threads: int = 1
@@ -43,6 +56,7 @@ class PerformanceConfig:
     preview_cache_limit_mb: int = 256
     tile_cache_limit_mb: int = 256
     progress_update_interval_ms: int = 100
+    live_ui_mode: LiveUiMode = LiveUiMode.DEFERRED
     profiling_mode: ProfilingMode = ProfilingMode.OFF
     profiling_output_directory: str = ""
     profiling_export_json: bool = True
@@ -82,15 +96,29 @@ class PerformanceConfig:
             except ValueError:
                 mode = ProfilingMode.OFF
             object.__setattr__(self, "profiling_mode", mode)
+        live_ui = self.live_ui_mode
+        if not isinstance(live_ui, LiveUiMode):
+            try:
+                live_ui = LiveUiMode(str(live_ui).strip().lower())
+            except ValueError:
+                live_ui = LiveUiMode.DEFERRED
+            object.__setattr__(self, "live_ui_mode", live_ui)
 
     @property
     def profiling_directory(self) -> Path:
         value = str(self.profiling_output_directory or "").strip()
         return Path(value).expanduser() if value else CACHE_DIR / "profiles"
 
+    @property
+    def defer_live_ui(self) -> bool:
+        """True when mid-run matrix/errors/dirt painting should wait until the run ends."""
+
+        return self.live_ui_mode in {LiveUiMode.DEFERRED, LiveUiMode.OFF}
+
     def to_payload(self) -> dict[str, object]:
         payload = asdict(self)
         payload["profiling_mode"] = self.profiling_mode.value
+        payload["live_ui_mode"] = self.live_ui_mode.value
         return payload
 
 
@@ -106,6 +134,7 @@ _ENV_NAMES: dict[str, str] = {
     "preview_cache_limit_mb": "KARAKAL_PREVIEW_CACHE_LIMIT_MB",
     "tile_cache_limit_mb": "KARAKAL_TILE_CACHE_LIMIT_MB",
     "progress_update_interval_ms": "KARAKAL_PROGRESS_UPDATE_INTERVAL_MS",
+    "live_ui_mode": "KARAKAL_LIVE_UI",
     "profiling_mode": "KARAKAL_PROFILING_MODE",
     "profiling_output_directory": "KARAKAL_PROFILING_OUTPUT_DIRECTORY",
     "profiling_export_json": "KARAKAL_PROFILING_EXPORT_JSON",
@@ -144,6 +173,13 @@ def _coerce(name: str, value: object, default: object) -> object:
     try:
         if name == "profiling_mode":
             return ProfilingMode(str(value).strip().lower())
+        if name == "live_ui_mode":
+            text = str(value).strip().lower()
+            if text in {"0", "false", "no"}:
+                return LiveUiMode.OFF
+            if text in {"1", "true", "yes"}:
+                return LiveUiMode.LIVE
+            return LiveUiMode(text)
         if isinstance(default, bool):
             return _as_bool(value, default)
         if isinstance(default, int):
@@ -180,4 +216,4 @@ def load_performance_config(
     return PerformanceConfig(**values)
 
 
-__all__ = ["PerformanceConfig", "ProfilingMode", "load_performance_config"]
+__all__ = ["LiveUiMode", "PerformanceConfig", "ProfilingMode", "load_performance_config"]

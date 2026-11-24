@@ -243,6 +243,80 @@ def test_foreground_count_tables_match_cumsum_reference() -> None:
             )
 
 
+def _brute_suppress_overlapping_defect_boxes(per_cell, *, containment_ratio=0.55, iou_threshold=0.35):
+    """Pre-spatial-hash overlap suppression (exact reference)."""
+
+    from dataclasses import replace
+
+    from karakal.core import grid_anomaly as ga
+
+    if len(per_cell) <= 1:
+        return list(per_cell)
+    normals = [cell for cell in per_cell if not tuple(cell.reasons or ())]
+    defects = [cell for cell in per_cell if tuple(cell.reasons or ())]
+    if len(defects) <= 1:
+        return list(per_cell)
+    ordered = sorted(
+        defects,
+        key=lambda cell: (
+            ga._defect_priority(cell.reasons),
+            int(cell.bbox[2]) * int(cell.bbox[3]),
+            float(cell.score),
+        ),
+        reverse=True,
+    )
+    kept = []
+    for candidate in ordered:
+        candidate_area = max(1, int(candidate.bbox[2]) * int(candidate.bbox[3]))
+        suppressed = False
+        for winner in kept:
+            intersection = ga._bbox_intersection_area(candidate.bbox, winner.bbox)
+            if intersection <= 0:
+                continue
+            contained = float(intersection) / float(candidate_area) >= float(containment_ratio)
+            overlapped = ga._bbox_iou(candidate.bbox, winner.bbox) >= float(iou_threshold)
+            if contained or overlapped:
+                suppressed = True
+                break
+        if not suppressed:
+            kept.append(candidate)
+    merged = list(normals)
+    merged.extend(kept)
+    merged.sort(key=lambda cell: (float(cell.centroid[1]), float(cell.centroid[0]), int(cell.contour_id)))
+    return [replace(cell, row=int(index), col=0) for index, cell in enumerate(merged)]
+
+
+def test_suppress_overlapping_defect_boxes_matches_brute_force() -> None:
+    from karakal.core.grid_anomaly import GridCellAnalysisResult, _suppress_overlapping_defect_boxes
+
+    rng = np.random.default_rng(42)
+    reasons_pool = (("broken_geometry",), ("small_artifact",), ("filled_cell",), ("xor_residual",), ())
+    cells = []
+    for index in range(400):
+        x = int(rng.integers(0, 900))
+        y = int(rng.integers(0, 900))
+        w = int(rng.integers(4, 80))
+        h = int(rng.integers(4, 80))
+        reasons = reasons_pool[int(rng.integers(0, len(reasons_pool)))]
+        cells.append(
+            GridCellAnalysisResult(
+                index,
+                0,
+                (x, y, w, h),
+                (x + w * 0.5, y + h * 0.5),
+                index + 1,
+                "broken" if reasons else "normal",
+                float(rng.random()),
+                reasons,
+            )
+        )
+    got = _suppress_overlapping_defect_boxes(cells)
+    ref = _brute_suppress_overlapping_defect_boxes(cells)
+    assert [(c.contour_id, c.bbox, tuple(c.reasons or ())) for c in got] == [
+        (c.contour_id, c.bbox, tuple(c.reasons or ())) for c in ref
+    ]
+
+
 def test_identical_masks_skip_topology_without_changing_findings() -> None:
     from karakal.core.synthetic_chip import LayerStyle
     from karakal.core.synthetic_validation import make_case

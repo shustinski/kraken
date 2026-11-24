@@ -56,6 +56,31 @@ def test_dirt_set_frames_preserves_selection(dirt_tab) -> None:
     assert dirt_tab.current_frame() == "B"
 
 
+def test_set_processing_keys_only_restyles_changed(qtbot, monkeypatch) -> None:
+    from karakal.core.domain import FrameRecord
+    from karakal.ui.matrix_view import MatrixLayoutConfig, MatrixListWidget
+
+    view = MatrixListWidget()
+    qtbot.addWidget(view)
+    records = [FrameRecord(str(i + 1), str(i + 1)) for i in range(40)]
+    view.set_layout_config(MatrixLayoutConfig(mode="indexed_grid", total_frames=40, frames_per_row=8))
+    view.set_records(records)
+    styled: list[str] = []
+    original = view._apply_item_style
+
+    def _track(item, *args, **kwargs):
+        styled.append(str(item.record.key))
+        return original(item, *args, **kwargs)
+
+    monkeypatch.setattr(view, "_apply_item_style", _track)
+    view.set_processing_keys({str(i + 1) for i in range(30)})
+    styled.clear()
+    view.set_processing_keys({str(i + 1) for i in range(30)})
+    assert styled == []
+    view.set_processing_keys({str(i + 1) for i in range(29)})
+    assert set(styled) == {"30"}
+
+
 def test_errors_stream_merge_matches_full_top_limit() -> None:
     """Incremental heap merge yields the same top-N scores as a one-shot heap."""
 

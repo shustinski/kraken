@@ -158,32 +158,44 @@ class _Difference:
     each inside its own box: the work follows the disagreements, not the frame.
     """
 
-    flat: np.ndarray  # flat indices of the differing pixels
+    differ: np.ndarray  # the differing pixels, as a mask
     touched_mine: list[int]
     touched_theirs: list[int]
+    _flat: np.ndarray | None = None
+
+    @property
+    def flat(self) -> np.ndarray:
+        """Flat indices of the differing pixels; only the boundary-shift test needs them."""
+
+        if self._flat is None:
+            self._flat = np.flatnonzero(self.differ)
+        return self._flat
+
+
+def _touched_labels(labels: np.ndarray, near: np.ndarray) -> list[int]:
+    counts = np.bincount(labels[near].ravel())
+    counts[0] = 0
+    return np.flatnonzero(counts).tolist()
 
 
 def _difference(mask: np.ndarray, reference: np.ndarray, mine: _Objects, theirs: _Objects) -> _Difference | None:
     differ = mask ^ reference
-    flat = np.flatnonzero(differ)
-    if flat.size == 0:
+    differing_rows = np.flatnonzero(differ.any(axis=1))
+    if differing_rows.size == 0:
         return None
     height, width = differ.shape
+    differing_columns = np.flatnonzero(differ.any(axis=0))
     # Dilate only the disagreement box (plus one pixel): same 8-neighbourhood as a full-frame dilate.
-    rows, columns = np.divmod(flat, width)
-    y0 = max(0, int(rows.min()) - 1)
-    y1 = min(height, int(rows.max()) + 2)
-    x0 = max(0, int(columns.min()) - 1)
-    x1 = min(width, int(columns.max()) + 2)
+    y0 = max(0, int(differing_rows[0]) - 1)
+    y1 = min(height, int(differing_rows[-1]) + 2)
+    x0 = max(0, int(differing_columns[0]) - 1)
+    x1 = min(width, int(differing_columns[-1]) + 2)
     crop = np.ascontiguousarray(_as_uint8(differ[y0:y1, x0:x1]))
-    near_ys, near_xs = np.nonzero(cv2.dilate(crop, np.ones((3, 3), np.uint8)))
-    near = (near_ys.astype(np.int64, copy=False) + y0) * width + (near_xs.astype(np.int64, copy=False) + x0)
-    mine_labels = mine.labels.ravel()[near]
-    theirs_labels = theirs.labels.ravel()[near]
+    near = cv2.dilate(crop, np.ones((3, 3), np.uint8)) > 0
     return _Difference(
-        flat=flat,
-        touched_mine=np.unique(mine_labels[mine_labels > 0]).tolist(),
-        touched_theirs=np.unique(theirs_labels[theirs_labels > 0]).tolist(),
+        differ=differ,
+        touched_mine=_touched_labels(mine.labels[y0:y1, x0:x1], near),
+        touched_theirs=_touched_labels(theirs.labels[y0:y1, x0:x1], near),
     )
 
 

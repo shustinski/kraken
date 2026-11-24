@@ -393,3 +393,92 @@ def test_a_broken_cell_inside_a_conductor_zone_is_reported_only_without_the_zone
     without = analyze_cell_errors(mask, bank_with_grain, config=CellErrorConfig(conductor_zone=False)).class_map()
     assert with_zone[y + 2, x + 2] == ec.IGNORE
     assert without[y + 2, x + 2] not in (ec.IGNORE, ec.OK)
+
+
+# --- Pieces cut by the frame edge (soft network masks end 1-3 px before it) ---------------------------
+
+
+def _edge_piece(shape, side: str, *, gap: int, depth: int, along: int, start: int = 60, bite: float = 0.0) -> np.ndarray:
+    """One strip against a frame edge: ``depth`` px into the frame, ``along`` px along the edge."""
+
+    mask = np.zeros(shape, dtype=np.uint8)
+    rows, cols = shape
+    if side == "left":
+        y, x = start, gap
+        mask[y : y + along, x : x + depth] = 255
+        if bite:
+            mask[y + int(along * 0.25) : y + int(along * (0.25 + bite)), x + int(depth * 0.2) : x + depth] = 0
+    elif side == "top":
+        y, x = gap, start
+        mask[y : y + depth, x : x + along] = 255
+        if bite:
+            mask[y + int(depth * 0.2) : y + depth, x + int(along * 0.25) : x + int(along * (0.25 + bite))] = 0
+    elif side == "right":
+        y, x = start, cols - gap - depth
+        mask[y : y + along, x : x + depth] = 255
+    else:
+        y, x = rows - gap - depth, start
+        mask[y : y + depth, x : x + along] = 255
+    return mask
+
+
+def _error_classes(result: ErrorAnalysisResult) -> list[int]:
+    return [region.error_class for region in result.regions if region.error_class != ec.OK]
+
+
+@pytest.mark.parametrize("gap", [0, 1, 2, 3])
+@pytest.mark.parametrize("side", ["left", "top", "right", "bottom"])
+@pytest.mark.parametrize("depth_share", [0.5, 0.2])
+def test_a_cell_cut_by_the_edge_is_not_an_error_with_a_soft_mask_edge(bank, side: str, gap: int, depth_share: float) -> None:
+    # A medium cut (half the cell deep) and a sliver (a fifth), exactly at the edge or 1-3 px from it.
+    horizontal = side in ("left", "right")
+    depth = int(round(depth_share * (bank.cell_width if horizontal else bank.cell_height)))
+    along = int(round(bank.cell_height if horizontal else bank.cell_width))
+    mask = _edge_piece((480, 640), side, gap=gap, depth=max(3, depth), along=along)
+    result = analyze_cell_errors(mask, bank)
+    assert _error_classes(result) == []
+    assert any(region.touches_border for region in result.normal_regions)
+
+
+@pytest.mark.parametrize("gap", [0, 2])
+@pytest.mark.parametrize("along_share", [0.15, 0.2, 0.25])
+def test_a_short_cut_piece_at_the_edge_is_not_debris(bank, gap: int, along_share: float) -> None:
+    along = int(round(along_share * bank.cell_height))
+    mask = _edge_piece((480, 640), "left", gap=gap, depth=int(0.5 * bank.cell_width), along=along)
+    result = analyze_cell_errors(mask, bank)
+    assert _error_classes(result) == []
+
+
+@pytest.mark.parametrize("gap", [0, 2])
+def test_a_wavy_cut_piece_at_the_edge_is_not_an_error(bank, gap: int) -> None:
+    depth = int(round(0.6 * bank.cell_width))
+    along = int(round(bank.cell_height))
+    mask = _edge_piece((480, 640), "left", gap=gap, depth=depth, along=along, bite=0.35)
+    item = extract_components(mask).components[0]
+    assert 0.55 <= item.solidity < 0.80
+    assert _error_classes(analyze_cell_errors(mask, bank)) == []
+
+
+def test_a_cut_cell_at_the_edge_of_a_bank_with_variable_widths_is_not_an_error(bank) -> None:
+    import dataclasses
+
+    wide = dataclasses.replace(
+        bank, width_variable=True, width_range=(bank.cell_width, 1.35 * bank.cell_width)
+    )
+    width = int(round(1.33 * bank.cell_width))
+    mask = _edge_piece((480, 640), "top", gap=2, depth=int(0.3 * bank.cell_height), along=width)
+    assert _error_classes(analyze_cell_errors(mask, wide)) == []
+
+
+def test_small_debris_away_from_the_edge_is_still_debris(bank) -> None:
+    mask = np.zeros((480, 640), dtype=np.uint8)
+    # The same strips as above, but 60 px inside the frame: not cut by anything.
+    mask[200 : 200 + int(bank.cell_height), 300 : 300 + int(0.5 * bank.cell_width)] = 255
+    mask[300 : 300 + int(0.2 * bank.cell_height), 100 : 100 + int(0.5 * bank.cell_width)] = 255
+    mask[400:405, 500:505] = 255
+    result = analyze_cell_errors(mask, bank)
+    classes = _error_classes(result)
+    # The half cell is not a cell any more (a piece, not forgiven); the strip and the speck are debris.
+    assert len(classes) == 3 and ec.OK not in classes
+    assert classes.count(ec.DEBRIS) == 2
+    assert not any(region.touches_border for region in result.regions)

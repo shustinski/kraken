@@ -160,8 +160,11 @@ class DirtTab(QWidget):
         self.frames_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.frames_table.verticalHeader().setVisible(False)
         self.frames_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in (1, 2, 3):
-            self.frames_table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        # Fixed starting widths the operator can drag: ResizeToContents measured every row on every
+        # fill and sort, which is what made a table of thousands of frames slow.
+        for column, width in ((1, 96), (2, 72), (3, 72)):
+            self.frames_table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+            self.frames_table.horizontalHeader().resizeSection(column, width)
         self.frames_table.setSortingEnabled(True)
         preview_box = QWidget(splitter)
         preview_layout = QVBoxLayout(preview_box)

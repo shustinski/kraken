@@ -25,7 +25,13 @@ from .grid_anomaly import (
     conductor_zone_on,
     resolve_reference_profile,
 )
-from .performance import PerformanceConfig, load_performance_config
+from .performance import (
+    CELLS_MEMORY_SHARE,
+    CELLS_WORKER_BYTES,
+    PerformanceConfig,
+    load_performance_config,
+    memory_limited_workers,
+)
 from .sparse_cells import (
     DEFAULT_SPARSE_FREE_SIDES,
     DEFAULT_SPARSE_REACH_SITES,
@@ -52,7 +58,11 @@ def _grid_inspection_frame_timeout_seconds() -> float:
 def _grid_inspection_execution_settings(config: PerformanceConfig | None = None) -> tuple[str, int, int, int]:
     performance = config or load_performance_config()
     mode = "sequential" if performance.sequential_debug_mode or not performance.parallel_enabled else "process"
-    return mode, performance.cpu_workers, performance.batch_size, performance.opencv_threads
+    workers = performance.cpu_workers
+    if mode == "process":
+        # Eight processes of the cell check next to the dirt search's pool do not fit an 8 GB machine.
+        workers = memory_limited_workers(workers, CELLS_WORKER_BYTES, share=CELLS_MEMORY_SHARE)
+    return mode, workers, performance.batch_size, performance.opencv_threads
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -1116,6 +1126,9 @@ class MultiModelGridInspectionWorker(WorkerBase):
         self._sparse_free_sides = normalize_free_sides(sparse_free_sides)
         # What the sparse step found per layer (its lattice pitch for the settings hint).
         self.sparse_info: dict[str, dict] = {}
+        self._multi_buffer: dict[str, dict[str, dict]] = {}
+        self._multi_buffer_frames = 0
+        self._multi_buffer_since = 0.0
 
     def _paired_records_for(self, model_id: str) -> list[tuple[str, str, str]]:
         records: list[tuple[str, str, str]] = []
@@ -1334,9 +1347,44 @@ class MultiModelGridInspectionWorker(WorkerBase):
                 info_out=self.sparse_info,
             )
         if changed:
+            self._flush_multi_results()
             self.multiModelResultsReady.emit({model_id: {str(frame): dict(value) for frame, value in changed.items()}})
 
-    def _run_plan(
+    MULTI_RESULT_BATCH_FRAMES = 256
+    MULTI_RESULT_BATCH_SECONDS = 0.2
+
+    def _queue_multi_results(self, key: str, chunk_payloads: dict[str, dict[str, GridFrameAnalysisResult]]) -> None:
+        """Finished chunks go to the window in batches: a signal per chunk of 16 frames made the
+        window rebuild its lists thousands of times on a big run."""
+
+        if not chunk_payloads:
+            return
+        if not self._multi_buffer:
+            self._multi_buffer_since = monotonic()
+        bucket = self._multi_buffer.setdefault(key, {})
+        for frame, value in chunk_payloads.items():
+            bucket[str(frame)] = dict(value)
+        self._multi_buffer_frames += len(chunk_payloads)
+        if (
+            self._multi_buffer_frames >= self.MULTI_RESULT_BATCH_FRAMES
+            or monotonic() - self._multi_buffer_since >= self.MULTI_RESULT_BATCH_SECONDS
+        ):
+            self._flush_multi_results()
+
+    def _flush_multi_results(self) -> None:
+        if not self._multi_buffer:
+            return
+        batch, self._multi_buffer = self._multi_buffer, {}
+        self._multi_buffer_frames = 0
+        self.multiModelResultsReady.emit(batch)
+
+    def _run_plan(self, *args, **kwargs) -> int:
+        try:
+            return self._run_plan_chunks(*args, **kwargs)
+        finally:
+            self._flush_multi_results()
+
+    def _run_plan_chunks(
         self,
         paired: list[tuple[str, str, str]],
         analyze,
@@ -1397,7 +1445,7 @@ class MultiModelGridInspectionWorker(WorkerBase):
             self.analysisErrors.emit(dict(errors))
         if chunk_payloads:
             payloads.update(chunk_payloads)
-            self.multiModelResultsReady.emit({key: {str(frame): dict(value) for frame, value in chunk_payloads.items()}})
+            self._queue_multi_results(key, chunk_payloads)
         next_completed = min(item_total, completed_total + len(chunk))
         last_key = chunk[-1][0] if chunk else ""
         self._emit_progress(next_completed, max(1, item_total), last_key, force=next_completed >= item_total)

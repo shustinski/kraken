@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QImage, QPainter, QPaintEvent, QPen, QPixmap, QTransform
 from PyQt6.QtWidgets import (
     QApplication,
@@ -823,6 +823,39 @@ def interpolate_gradient_color(gradient_name: str, score: float) -> QColor:
     return QColor(*preset[-1][1])
 
 
+_GRADIENT_STRIP_CACHE: "OrderedDict[tuple[str, int], QImage]" = OrderedDict()
+_GRADIENT_STRIP_CACHE_LIMIT = 48
+
+
+def gradient_strip_image(gradient_name: str, width: int) -> QImage:
+    """One row of ``width`` pixels of the gradient, cached: the bars repaint on every hover and
+    resize, and a Python loop over the pixels of the bar each time is not needed for that."""
+
+    width = max(1, int(width))
+    key = (gradient_name, width)
+    cached = _GRADIENT_STRIP_CACHE.get(key)
+    if cached is not None:
+        _GRADIENT_STRIP_CACHE.move_to_end(key)
+        return cached
+    row = np.empty((1, width, 4), dtype=np.uint8)
+    for x in range(width):
+        color = interpolate_gradient_color(gradient_name, x / max(1, width - 1))
+        row[0, x] = (color.blue(), color.green(), color.red(), 255)
+    image = QImage(row.tobytes(), width, 1, width * 4, QImage.Format.Format_ARGB32).copy()
+    _GRADIENT_STRIP_CACHE[key] = image
+    while len(_GRADIENT_STRIP_CACHE) > _GRADIENT_STRIP_CACHE_LIMIT:
+        _GRADIENT_STRIP_CACHE.popitem(last=False)
+    return image
+
+
+def draw_gradient_strip(painter: QPainter, gradient_name: str, left: int, top: int, width: int, height: int) -> None:
+    """Fill the box with the gradient, one column per x like the per-pixel lines it replaces."""
+
+    if width <= 0 or height <= 0:
+        return
+    painter.drawImage(QRect(int(left), int(top), int(width), int(height)), gradient_strip_image(gradient_name, width))
+
+
 def error_palette_color(position: float, gradient_name: str = DEFAULT_GRADIENT_NAME) -> QColor:
     """Return one color from the named error gradient preset."""
     return interpolate_gradient_color(gradient_name, position)
@@ -903,6 +936,59 @@ def enhance_palette_position(position: float) -> float:
     return 1.0 - 0.5 * math.pow((1.0 - value) * 2.0, 0.82)
 
 
+def palette_positions_for_scores(scores: np.ndarray, score_view_mode: str, low_bound: float, high_bound: float) -> np.ndarray:
+    """``enhance_palette_position(map_score_to_palette_position(score, ...))`` of many scores at once.
+
+    The same float64 arithmetic as the scalar functions, so every colour is the same.
+    """
+
+    values = np.clip(np.asarray(scores, dtype=np.float64), 0.0, 1.0)
+    if score_view_mode not in {"absolute", "percentile"}:
+        low = max(0.0, min(float(low_bound), 1.0))
+        high = max(0.0, min(float(high_bound), 1.0))
+        if abs(high - low) < NORMALIZATION_EPSILON:
+            values = np.where(values >= high, 1.0, 0.0)
+        elif low < high:
+            values = np.clip((values - low) / (high - low), 0.0, 1.0)
+        else:
+            values = np.clip((low - values) / (low - high), 0.0, 1.0)
+    return np.where(
+        values <= 0.5,
+        0.5 * np.power(values * 2.0, 0.82),
+        1.0 - 0.5 * np.power((1.0 - values) * 2.0, 0.82),
+    )
+
+
+def gradient_rgb_for_positions(gradient_name: str, positions: np.ndarray) -> np.ndarray:
+    """``interpolate_gradient_color`` of many positions at once: an (N, 3) uint8 array."""
+
+    preset = GRADIENT_PRESETS.get(gradient_name) or GRADIENT_PRESETS[DEFAULT_GRADIENT_NAME]
+    values = np.clip(np.asarray(positions, dtype=np.float64), 0.0, 1.0)
+    right_positions = np.asarray([stop[0] for stop in preset[1:]], dtype=np.float64)
+    left_positions = np.asarray([stop[0] for stop in preset[:-1]], dtype=np.float64)
+    left_rgb = np.asarray([stop[1] for stop in preset[:-1]], dtype=np.float64)
+    right_rgb = np.asarray([stop[1] for stop in preset[1:]], dtype=np.float64)
+    segment = np.searchsorted(right_positions, values, side="left")
+    beyond = segment >= len(right_positions)
+    segment = np.minimum(segment, len(right_positions) - 1)
+    span = np.maximum(NORMALIZATION_EPSILON, right_positions[segment] - left_positions[segment])
+    ratio = (values - left_positions[segment]) / span
+    colors = left_rgb[segment] + (right_rgb[segment] - left_rgb[segment]) * ratio[:, None]
+    result = colors.astype(np.int64)
+    if beyond.any():
+        result[beyond] = np.asarray(preset[-1][1], dtype=np.int64)
+    return np.clip(result, 0, 255).astype(np.uint8)
+
+
+def blend_rgb(colors: np.ndarray, overlay: tuple[int, int, int], alpha: float) -> np.ndarray:
+    """``blend_colors`` of many colours with one overlay colour."""
+
+    ratio = max(0.0, min(float(alpha), 1.0))
+    inv = 1.0 - ratio
+    blended = colors.astype(np.float64) * inv + np.asarray(overlay, dtype=np.float64) * ratio
+    return blended.astype(np.int64).astype(np.uint8)
+
+
 def build_matrix_layout(
     records: list[FrameRecord], layout_config: MatrixLayoutConfig
 ) -> tuple[list[tuple[FrameRecord, int, int]], int, int]:
@@ -979,10 +1065,7 @@ class _GradientPreviewBar(QWidget):
         if target.width() <= 0 or target.height() <= 0:
             painter.end()
             return
-        for x in range(target.width()):
-            position = x / max(1, target.width() - 1)
-            painter.setPen(interpolate_gradient_color(self._gradient_name, position))
-            painter.drawLine(target.left() + x, target.top(), target.left() + x, target.bottom())
+        draw_gradient_strip(painter, self._gradient_name, target.left(), target.top(), target.width(), target.height())
         painter.setPen(QPen(SUBDUED_TEXT_COLOR, 1.0))
         painter.drawRect(target.adjusted(0, 0, -1, -1))
         painter.end()
@@ -1021,10 +1104,9 @@ class _GradientWindowBar(QWidget):
         if bar_rect.width() <= 0 or bar_rect.height() <= 0:
             painter.end()
             return
-        for x in range(bar_rect.width()):
-            position = x / max(1, bar_rect.width() - 1)
-            painter.setPen(interpolate_gradient_color(self._gradient_name, position))
-            painter.drawLine(bar_rect.left() + x, bar_rect.top(), bar_rect.left() + x, bar_rect.bottom())
+        draw_gradient_strip(
+            painter, self._gradient_name, bar_rect.left(), bar_rect.top(), bar_rect.width(), bar_rect.height()
+        )
 
         low_x = self._position_to_x(self._low_bound, bar_rect)
         high_x = self._position_to_x(self._high_bound, bar_rect)
@@ -1402,10 +1484,7 @@ class _MatrixLegendBar(QWidget):
         super().paintEvent(event)
         painter = QPainter(self)
         rect = self.rect().adjusted(1, 1, -1, -1)
-        for x in range(max(1, rect.width())):
-            position = x / max(1, rect.width() - 1)
-            painter.setPen(interpolate_gradient_color(self._gradient_name, position))
-            painter.drawLine(rect.left() + x, rect.top(), rect.left() + x, rect.bottom())
+        draw_gradient_strip(painter, self._gradient_name, rect.left(), rect.top(), max(1, rect.width()), rect.height())
         painter.setPen(QPen(QColor("#77879a"), 1))
         painter.drawRoundedRect(QRectF(rect), 4, 4)
         self._paint_marker(painter, rect)
@@ -1618,10 +1697,12 @@ class MatrixListWidget(QGraphicsView):
         self._bce_score_cap = 1.0
         self._overview_image: QImage | None = None
         self._selection_blink_on = False
+        self._built_layout_signature: tuple | None = None
+        self._grid_overview_dirty = False
+        self._overview_flush_pending = False
         self._selection_blink_timer = QTimer(self)
         self._selection_blink_timer.setInterval(SELECTION_BLINK_INTERVAL_MS)
         self._selection_blink_timer.timeout.connect(self._toggle_selection_blink)
-        self._selection_blink_timer.start()
         self._layout_config = MatrixLayoutConfig()
         self._subpixel_spec: SubpixelGridSpec | None = None
         self._subpixel_aggregation = "mean"
@@ -2137,8 +2218,11 @@ class MatrixListWidget(QGraphicsView):
         self._excluded_record_keys = normalized
         self.refresh_scene()
 
-    def set_grid_inspection_visual_mode(self, enabled: bool) -> None:
-        """Enable frame-thumbnail rendering with detected cell-contour defects."""
+    def set_grid_inspection_visual_mode(self, enabled: bool, *, refresh: bool = True) -> None:
+        """Enable frame-thumbnail rendering with detected cell-contour defects.
+
+        ``refresh=False`` leaves the scene repaint to the caller, which is about to change it again.
+        """
 
         normalized = bool(enabled)
         if self._grid_inspection_visual_mode == normalized:
@@ -2150,6 +2234,8 @@ class MatrixListWidget(QGraphicsView):
             if not normalized:
                 item.grid_thumbnail = None
                 item.grid_result = None
+        if not refresh:
+            return
         self.refresh_scene()
         if normalized:
             self._schedule_visible_grid_inspection_request(immediate=True)
@@ -2191,8 +2277,13 @@ class MatrixListWidget(QGraphicsView):
             key in self._grid_inspection_payload_by_key and self._grid_inspection_payload_by_key[key][1] == result
             for key, (_thumbnail, result) in normalized_payloads.items()
         )
-        self.set_grid_inspection_visual_mode(True)
+        mode_changed = not self._grid_inspection_visual_mode
+        # Mode and payloads change together below: one scene refresh, not one per step.
+        self.set_grid_inspection_visual_mode(True, refresh=False)
         if payloads_unchanged:
+            if mode_changed:
+                self.refresh_scene()
+                self.colorScaleChanged.emit(self.color_scale_info())
             return
         self._grid_inspection_payload_by_key = normalized_payloads
         self._update_grid_inspection_score_window()
@@ -2222,17 +2313,52 @@ class MatrixListWidget(QGraphicsView):
         if not changed_keys:
             return
         self.set_grid_inspection_visual_mode(True)
+        self._grid_overview_dirty = True
         for key in changed_keys:
             item = self._item_by_key.get(key)
             if item is not None:
                 self._apply_item_style(item, sync_tile_state=False)
-        self._refresh_overview_pixels_for_keys(changed_keys)
+        self._refresh_overview_pixels_for_keys(changed_keys, throttle=True)
         self._sync_low_zoom_visibility_for_keys(changed_keys)
+
+    OVERVIEW_FLUSH_INTERVAL_MS = 120
+
+    def _schedule_overview_flush(self) -> None:
+        """Streamed batches change pixels of the overview image at once, but turning the whole image
+        into a pixmap and repainting is done at most about eight times a second."""
+
+        self._overview_flush_pending = True
+        timer = self.__dict__.get("_overview_flush_timer")
+        if timer is None:
+            timer = self._overview_flush_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(self.OVERVIEW_FLUSH_INTERVAL_MS)
+            timer.timeout.connect(self._flush_overview)
+        if not timer.isActive():
+            timer.start()
+
+    def _flush_overview(self) -> None:
+        if not self._overview_flush_pending:
+            return
+        self._overview_flush_pending = False
+        self._refresh_overview_layer_pixmap()
+        self._emit_overview_state()
         self.viewport().update()
+
+    def _cancel_overview_flush(self) -> None:
+        self._overview_flush_pending = False
+        timer = self.__dict__.get("_overview_flush_timer")
+        if timer is not None:
+            timer.stop()
 
     def finalize_grid_inspection_payloads(self) -> None:
         """Finalize colors after streamed results without rebuilding scene items."""
 
+        self._cancel_overview_flush()
+        if not self._grid_overview_dirty:
+            # A full refresh has just drawn these payloads (set_grid_inspection_payloads): nothing to redo.
+            self._sync_overview_layer_visibility(force=True)
+            return
         self._update_grid_inspection_score_window()
         for item in self._item_by_key.values():
             self._apply_item_style(item, sync_tile_state=False)
@@ -2247,6 +2373,7 @@ class MatrixListWidget(QGraphicsView):
         self._sync_overview_layer_visibility(force=True)
         self._request_full_viewport_update()
         self._emit_overview_state()
+        self._grid_overview_dirty = False
         self.colorScaleChanged.emit(self.color_scale_info())
 
     def _update_grid_inspection_score_window(self) -> None:
@@ -2420,6 +2547,8 @@ class MatrixListWidget(QGraphicsView):
         self._request_full_viewport_update()
         self._emit_overview_state()
         self._update_tile_lod(force=True)
+        self._cancel_overview_flush()
+        self._grid_overview_dirty = False
         if self._grid_inspection_visual_mode:
             self._schedule_visible_grid_inspection_request(immediate=True)
         self._record_ui_duration("ui.matrix.refresh", started_ns, frame_count=len(self._records))
@@ -2789,6 +2918,7 @@ class MatrixListWidget(QGraphicsView):
             return
         if item is self._selected_item:
             self._selected_item = None
+            self._sync_selection_blink_timer()
         if item is self._hovered_item:
             self._hovered_item = None
         self._scene.removeItem(item)
@@ -2875,7 +3005,7 @@ class MatrixListWidget(QGraphicsView):
             return None
         return self._record_by_position.get(position)
 
-    def _refresh_overview_pixels_for_keys(self, keys) -> None:
+    def _refresh_overview_pixels_for_keys(self, keys, *, throttle: bool = False) -> None:
         if self._overview_image is None or self._overview_image.isNull():
             return
         changed = False
@@ -2890,6 +3020,9 @@ class MatrixListWidget(QGraphicsView):
                 self._overview_image.setPixelColor(int(column), int(row), color)
                 changed = True
         if changed:
+            if throttle:
+                self._schedule_overview_flush()
+                return
             self._refresh_overview_layer_pixmap()
             self._emit_overview_state()
 
@@ -3434,7 +3567,84 @@ class MatrixListWidget(QGraphicsView):
         self._update_tile_lod()
         self._schedule_visible_grid_inspection_request()
 
+    def _scene_layout_signature(self) -> tuple:
+        return (self._layout_config, self._cell_size, self._gap, self._scene_padding)
+
+    def _rebuild_scene_in_place(self, records: list[FrameRecord]) -> bool:
+        """Show new records of the same frames in the same places without making the scene again.
+
+        The records of a refresh (new scores, a filter that changed nothing) have the same keys in
+        the same order, so the cells stay where they are; only what each cell shows changes.
+        Thousands of QGraphicsRectItem made and thrown away per refresh was the cost of the rebuild.
+        """
+
+        previous = self._records
+        if (
+            not records
+            or len(records) != len(previous)
+            or self._built_layout_signature != self._scene_layout_signature()
+            or self._selection_drag_active
+            or self._selected_subpixel_selection is not None
+            or self._hovered_subpixel_selection is not None
+            or self._overview_layer_item is None
+            or any(str(new.key) != str(old.key) for new, old in zip(records, previous))
+        ):
+            return False
+        count = len(records)
+        grid_pixel_mode = self._grid_inspection_visual_mode and count >= GRID_INSPECTION_OVERVIEW_RECORD_THRESHOLD
+        complete = self._complete_filtered_view_active and count <= MATRIX_FILTERED_MATERIALIZE_RECORD_LIMIT
+        if (grid_pixel_mode or ((not complete) and count >= MATRIX_VIRTUALIZE_RECORD_THRESHOLD)) != bool(
+            self._virtualized_items_enabled
+        ):
+            return False
+        self._invalidate_tile_requests()
+        self._invalidate_grid_inspection_requests(clear_cache=False)
+        self._clear_visible_record_key_cache()
+        self._records = list(records)
+        if self._grid_inspection_visual_mode and self._grid_inspection_payload_by_key:
+            self._update_grid_inspection_score_window()
+        else:
+            ready_scores = [
+                float(score) for record in self._records for score in [self._display_score(record)] if score is not None
+            ]
+            self._auto_color_window_low, self._auto_color_window_high = compute_auto_color_window(ready_scores)
+        current_record_keys = {str(record.key) for record in self._records}
+        self._range_selected_keys = {key for key in self._range_selected_keys if key in current_record_keys}
+        for record in self._records:
+            position = self._record_positions.get(str(record.key))
+            if position is not None:
+                self._record_by_position[position] = record
+        self._touch_grid_targets()
+        for key, item in self._item_by_key.items():
+            position = self._record_positions.get(key)
+            record = None if position is None else self._record_by_position.get(position)
+            if record is None:
+                continue
+            item.record = record
+            item.subpixel_spec = None
+            item.subpixel_overlay_enabled = False
+            item.subpixel_grid_provider = None
+            item.subpixel_grid = None
+            item.subpixel_color_fn = None
+            item.subpixel_metric_key = self._metric_key
+            item.selected_subpixel_selection = None
+            item.hovered_subpixel_selection = None
+            item._tile_rect_cache_key = None
+            item._tile_rect_cache = ()
+            item.grid_inspection_enabled = self._is_grid_inspection_target_record(record)
+            if item.grid_inspection_enabled:
+                self._apply_cached_grid_inspection_payload(item, update=False)
+            else:
+                item.grid_thumbnail = None
+                item.grid_result = None
+        self._update_range_selection_overlay()
+        self.refresh_scene()
+        return True
+
     def _rebuild_scene(self, records: list[FrameRecord]) -> None:
+        if self._rebuild_scene_in_place(records):
+            return
+        self._built_layout_signature = None
         self._invalidate_tile_requests()
         self._invalidate_grid_inspection_requests(clear_cache=False)
         self._clear_visible_record_key_cache()
@@ -3538,6 +3748,8 @@ class MatrixListWidget(QGraphicsView):
         self._request_full_viewport_update()
         self._emit_overview_state()
         self._update_tile_lod(force=True)
+        self._built_layout_signature = self._scene_layout_signature()
+        self._sync_selection_blink_timer()
         if self._grid_inspection_visual_mode:
             self._schedule_visible_grid_inspection_request(immediate=True)
 
@@ -3549,11 +3761,81 @@ class MatrixListWidget(QGraphicsView):
         pixels[:, :, 0] = int(background.red())
         pixels[:, :, 1] = int(background.green())
         pixels[:, :, 2] = int(background.blue())
-        for record, row, column in placements:
-            if 0 <= int(row) < height and 0 <= int(column) < width:
-                color = self._background_color_for_record(record)
-                pixels[int(row), int(column)] = (int(color.red()), int(color.green()), int(color.blue()))
+        inside = [
+            (record, int(row), int(column))
+            for record, row, column in placements
+            if 0 <= int(row) < height and 0 <= int(column) < width
+        ]
+        if inside:
+            rows = np.fromiter((item[1] for item in inside), dtype=np.int64, count=len(inside))
+            columns = np.fromiter((item[2] for item in inside), dtype=np.int64, count=len(inside))
+            pixels[rows, columns] = self._overview_rgb_for_records([item[0] for item in inside])
         return QImage(pixels.data, width, height, int(pixels.strides[0]), QImage.Format.Format_RGB888).copy()
+
+    def _overview_rgb_for_records(self, records: list[FrameRecord]) -> np.ndarray:
+        """``_background_color_for_record`` of every record as an (N, 3) uint8 array.
+
+        Python only decides what each record shows (excluded, dimmed, no data, a score); the
+        colours of the scores are computed for all of them at once.
+        """
+
+        count = len(records)
+        rgb = np.empty((count, 3), dtype=np.uint8)
+        scored = np.zeros(count, dtype=bool)
+        scores = np.zeros(count, dtype=np.float64)
+        faded = np.zeros(count, dtype=bool)
+        background = (
+            int(MATRIX_BACKGROUND_ALT.red()),
+            int(MATRIX_BACKGROUND_ALT.green()),
+            int(MATRIX_BACKGROUND_ALT.blue()),
+        )
+        grid_mode = bool(self._grid_inspection_visual_mode)
+        highlighted = self._highlighted_record_keys
+        for index, record in enumerate(records):
+            if self._is_record_excluded(record):
+                rgb[index] = (144, 148, 153)
+                continue
+            if highlighted and str(record.key) not in highlighted:
+                rgb[index] = (64, 68, 74)
+                continue
+            if not grid_mode:
+                score = self._display_score(record)
+                if score is None:
+                    rgb[index] = background
+                else:
+                    scored[index] = True
+                    scores[index] = float(score)
+                continue
+            if not self._is_grid_inspection_target_record(record):
+                rgb[index] = (64, 68, 74)
+                continue
+            payload = self._cached_grid_inspection_payload_for_record(record)
+            faded[index] = self._is_record_faded(record)
+            if payload is None:
+                rgb[index] = (86, 90, 96)
+                continue
+            display = self._grid_inspection_display_score(payload[1])
+            scored[index] = True
+            scores[index] = 0.0 if display is None else float(display)
+        if scored.any():
+            positions = palette_positions_for_scores(
+                scores[scored], self._score_view_mode, self._auto_color_window_low, self._auto_color_window_high
+            )
+            rgb[scored] = gradient_rgb_for_positions(self._gradient_name, positions)
+        if faded.any():
+            rgb[faded] = blend_rgb(rgb[faded], background, 1.0 - NON_PARTICIPATING_OPACITY)
+        return rgb
+
+    def _is_record_faded(self, record: FrameRecord) -> bool:
+        """Whether ``_faded_color`` blends this record into the background."""
+
+        key = str(record.key)
+        if key in self._pending_drop_keys:
+            return bool(self._pending_pulse_on)
+        if self._participating_keys is not None and key not in self._participating_keys:
+            return True
+        dirt_keys = getattr(self, "_dirt_filter_keys", None)
+        return dirt_keys is not None and key not in dirt_keys
 
     def _matrix_scene_rect(self) -> QRectF:
         matrix_width = self._columns * (self._cell_size + self._gap)
@@ -3910,6 +4192,7 @@ class MatrixListWidget(QGraphicsView):
         previous = self._selected_item
         self._selected_item = item
         self._selection_blink_on = True
+        self._sync_selection_blink_timer()
         if previous is not None:
             self._apply_item_style(previous)
         self._apply_item_style(item)
@@ -4003,6 +4286,7 @@ class MatrixListWidget(QGraphicsView):
             previous = self._selected_item
             self._selected_item = None
             self._selection_blink_on = False
+            self._sync_selection_blink_timer()
             self._apply_item_style(previous)
             self._sync_low_zoom_visibility_for_keys({previous.record.key})
         self._emit_overview_state()
@@ -4149,6 +4433,28 @@ class MatrixListWidget(QGraphicsView):
             metric_key=str(self._metric_key or "overall_frame_score"),
         )
 
+    def _sync_selection_blink_timer(self) -> None:
+        """The selection blinks only while there is one and the matrix is on screen: an idle timer
+        waking the window twice a second on every matrix tab is wasted work."""
+
+        timer = self._selection_blink_timer
+        try:
+            wanted = self._selected_item is not None and self.isVisible()
+            if wanted and not timer.isActive():
+                timer.start()
+            elif not wanted and timer.isActive():
+                timer.stop()
+        except RuntimeError:
+            pass
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_selection_blink_timer()
+
+    def hideEvent(self, event) -> None:
+        self._selection_blink_timer.stop()
+        super().hideEvent(event)
+
     def _toggle_selection_blink(self) -> None:
         try:
             selected_item = self._selected_item
@@ -4156,11 +4462,13 @@ class MatrixListWidget(QGraphicsView):
                 if self._selection_blink_on:
                     self._selection_blink_on = False
                     self._emit_overview_state()
+                self._sync_selection_blink_timer()
                 return
             if selected_item.scene() is None:
                 self._selected_item = None
                 self._selection_blink_on = False
                 self._emit_overview_state()
+                self._sync_selection_blink_timer()
                 return
             self._selection_blink_on = not self._selection_blink_on
             self._apply_item_style(selected_item)
@@ -4168,6 +4476,7 @@ class MatrixListWidget(QGraphicsView):
         except RuntimeError:
             self._selected_item = None
             self._selection_blink_on = False
+            self._selection_blink_timer.stop()
 
     def _display_score(self, record: FrameRecord) -> float | None:
         if self._is_record_excluded(record):

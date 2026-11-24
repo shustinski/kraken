@@ -216,4 +216,82 @@ def load_performance_config(
     return PerformanceConfig(**values)
 
 
-__all__ = ["LiveUiMode", "PerformanceConfig", "ProfilingMode", "load_performance_config"]
+MEMORY_BUDGET_FRACTION = 0.45
+# One process of the cell check (frame, masks, labels, descriptors, interpreter and libraries) and
+# one of the dirt search. The two pools run together, so each gets its own share of the budget.
+CELLS_WORKER_BYTES = 450 * 1024 * 1024
+DIRT_WORKER_BYTES = 250 * 1024 * 1024
+CELLS_MEMORY_SHARE = 0.6
+DIRT_MEMORY_SHARE = 0.4
+_MIN_CAPPED_WORKERS = 2
+
+
+def available_memory_bytes() -> int | None:
+    """Free physical memory, or None when the system does not tell."""
+
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = _MemoryStatusEx()
+            status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return None
+            return int(status.ullAvailPhys)
+        return int(os.sysconf("SC_AVPHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def worker_count_is_explicit() -> bool:
+    """The operator named the worker count (environment), so it is used as given."""
+
+    return any(str(os.environ.get(name) or "").strip() for name in ("KARAKAL_CPU_WORKERS", "KARAKAL_GRID_INSPECTION_WORKERS"))
+
+
+def memory_limited_workers(
+    requested: int,
+    per_worker_bytes: int,
+    *,
+    share: float = 1.0,
+    available: int | None = None,
+) -> int:
+    """Process count that fits the free memory (a share of it, for pools that run together).
+
+    Never above ``requested``; never below two (one for a single-core request), so a machine that
+    reports little free memory still runs in parallel. An explicit KARAKAL_CPU_WORKERS wins.
+    """
+
+    wanted = max(1, int(requested))
+    if worker_count_is_explicit():
+        return wanted
+    free = available_memory_bytes() if available is None else int(available)
+    if free is None or free <= 0:
+        return wanted
+    budget = float(free) * MEMORY_BUDGET_FRACTION * max(0.05, min(1.0, float(share)))
+    fit = int(budget // max(1, int(per_worker_bytes)))
+    return max(1, min(wanted, max(_MIN_CAPPED_WORKERS, fit)))
+
+
+__all__ = [
+    "LiveUiMode",
+    "PerformanceConfig",
+    "ProfilingMode",
+    "available_memory_bytes",
+    "load_performance_config",
+    "memory_limited_workers",
+    "worker_count_is_explicit",
+]

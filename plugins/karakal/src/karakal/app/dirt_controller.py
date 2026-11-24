@@ -227,8 +227,42 @@ class DirtController(QObject):
         thread.start()
         return True
 
+    PROGRESS_INTERVAL_MS = 100
+
     def _progressed(self, done: int, total: int) -> None:
+        """The label and the tab title show progress at most ten times a second (the search reports
+        every frame); the last frame is always shown at once."""
+
+        from time import monotonic
+
         self._progress = (int(done), int(total))
+        timer = self.__dict__.get("_progress_timer")
+        if int(total) > 0 and int(done) >= int(total):
+            if timer is not None:
+                timer.stop()
+            self._show_progress()
+            return
+        if monotonic() - float(self.__dict__.get("_progress_shown_at", 0.0)) >= self.PROGRESS_INTERVAL_MS / 1000.0:
+            self._show_progress()
+            return
+        if timer is None:
+            timer = self._progress_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(self.PROGRESS_INTERVAL_MS)
+            timer.timeout.connect(self._show_progress)
+        if not timer.isActive():
+            timer.start()
+
+    def _stop_progress_timer(self) -> None:
+        timer = self.__dict__.get("_progress_timer")
+        if timer is not None:
+            timer.stop()
+
+    def _show_progress(self) -> None:
+        from time import monotonic
+
+        self._progress_shown_at = monotonic()
+        done, total = self._progress
         self._controls.set_status("dirt.running", done=done, total=total)
         self._update_title()
 
@@ -249,6 +283,7 @@ class DirtController(QObject):
         thread = self._thread
         self._thread = None
         self._controls.set_running(False)
+        self._stop_progress_timer()
         self._partial_timer.stop()
         self._partial_timer.setInterval(PARTIAL_REFRESH_MS)
         self._update_title()
@@ -258,6 +293,7 @@ class DirtController(QObject):
     def _found(self, results: dict, signature: tuple) -> None:
         self._results = {str(model_id): dict(frames) for model_id, frames in dict(results).items()}
         self._result_signature = signature
+        self._stop_progress_timer()
         self._partial_timer.stop()
         self._show_summary()
         self.refresh_views()

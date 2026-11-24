@@ -3948,7 +3948,7 @@ class KarakalPresenter(QObject):
             self._active_processing_keys.update(normalized_keys)
         else:
             self._active_processing_keys.difference_update(normalized_keys)
-        self._update_processing_visuals(state)
+        self._schedule_processing_visuals(state)
 
     def _sync_current_analysis_context(self, state: ExtendMatrixTabState, *, auto_recompute: bool) -> None:
         options_changed = self._apply_global_analysis_context_to_state(state, update_frame_filter=True)
@@ -5894,6 +5894,7 @@ class KarakalPresenter(QObject):
             return
         labels = self._grid_inspection_error_type_labels()
         error_list.blockSignals(True)
+        error_list.setUpdatesEnabled(False)
         try:
             error_list.clear()
             for payload in visible_items:
@@ -5918,6 +5919,7 @@ class KarakalPresenter(QObject):
                 item.setToolTip(" | ".join(tooltip_parts) or label)
                 error_list.addItem(item)
         finally:
+            error_list.setUpdatesEnabled(True)
             error_list.blockSignals(False)
         counter.setText(self._t("grid_errors.counter", visible=len(visible_items), total=total_count))
         group = getattr(self, "grid_inspection_errors_group", None)
@@ -5931,7 +5933,7 @@ class KarakalPresenter(QObject):
     ) -> None:
         error_list = getattr(self, "grid_inspection_error_list", None)
         counter = getattr(self, "grid_inspection_error_counter", None)
-        if error_list is None or counter is None:
+        if error_list is None or counter is None or getattr(self, "_grid_errors_refresh_suppressed", False):
             return
         if state is None:
             state = self._current_tab_state()
@@ -8221,16 +8223,17 @@ class KarakalPresenter(QObject):
         *,
         replace_all: bool,
     ) -> None:
-        layers = (
-            {key: {} for key in self._grid_inspection_layer_keys()}
-            if replace_all
-            else {
-                key: dict(value)
-                for key, value in (getattr(state, "grid_inspection_payloads_by_layer", {}) or {}).items()
-                if key in self._grid_inspection_layer_keys()
-            }
-        )
-        for layer_key in self._grid_inspection_layer_keys():
+        layer_keys = self._grid_inspection_layer_keys()
+        existing = getattr(state, "grid_inspection_payloads_by_layer", None)
+        if replace_all:
+            layers = {key: {} for key in layer_keys}
+        elif isinstance(existing, dict) and all(key in layer_keys for key in existing):
+            # A streamed batch adds to the maps of the run in place: copying every finished frame
+            # per batch made long runs quadratic.
+            layers = existing
+        else:
+            layers = {key: dict(value) for key, value in (existing or {}).items() if key in layer_keys}
+        for layer_key in layer_keys:
             layers.setdefault(layer_key, {})
         changed = {key: {} for key in self._grid_inspection_layer_keys()}
         for record_key, payload in payloads.items():
@@ -8247,26 +8250,39 @@ class KarakalPresenter(QObject):
         model_id = str(getattr(state, "grid_inspection_model_id", "") or "")
         if model_id:
             by_model = dict(getattr(state, "grid_inspection_payloads_by_model", {}) or {})
-            stored = dict(by_model.get(model_id) or {})
-            for layer_key, payload_map in layers.items():
-                stored[layer_key] = dict(payload_map)
+            stored = by_model.get(model_id)
+            if replace_all or not isinstance(stored, dict):
+                stored = dict(stored or {})
+                for layer_key, payload_map in layers.items():
+                    stored[layer_key] = dict(payload_map)
+            else:
+                for layer_key, batch_map in changed.items():
+                    if batch_map:
+                        stored.setdefault(layer_key, {}).update(batch_map)
             by_model[model_id] = stored
             state.grid_inspection_payloads_by_model = by_model
+        defer_batch = not replace_all and self._defer_live_ui()
+        state.grid_inspection_layer = "unified"
+        if defer_batch:
+            # Deferred / off: nothing reads the unified map mid-run; the finished handler builds it
+            # once from the layers instead of merging it per batch.
+            state.grid_inspection_results_ready = any(bool(value) for value in layers.values())
+            return
         if replace_all:
             self._grid_streaming_unified = None
             unified_payloads = self._unified_grid_payloads_for_keys(
                 layers, {key for layer in layers.values() for key in layer}
             )
+            state.grid_inspection_payload_by_key = dict(unified_payloads)
         else:
             # Streaming batches merge only their own frames; re-merging every
             # finished frame per batch made long runs quadratic.
             unified_payloads = self._streaming_unified_grid_payloads(layers, {str(key) for key in payloads})
-        state.grid_inspection_layer = "unified"
-        state.grid_inspection_payload_by_key = dict(unified_payloads)
+            state.grid_inspection_payload_by_key = unified_payloads
+            # The percentile caches are keyed by the identity of this map, which now stays the same.
+            state.percentile_cache.clear()
+            state.repeated_percentile_cache.clear()
         state.grid_inspection_results_ready = bool(unified_payloads) or any(bool(value) for value in layers.values())
-        # Mid-run streaming: keep state, skip painting when live UI is deferred.
-        if not replace_all and self._defer_live_ui():
-            return
         self._sync_grid_inspection_layer_tabs(state)
         views = self._grid_inspection_views()
         unified_view = views.get("unified")
@@ -8296,12 +8312,17 @@ class KarakalPresenter(QObject):
         multi_model_run = bool(getattr(self, "_active_multi_model_run_ids", ()) or ()) or bool(
             getattr(self, "_active_grid_pair_only", False)
         )
-        if multi_model_run and isinstance(payloads, dict):
-            self._apply_multi_model_finished_payloads(state, payloads)
-        else:
-            payload_map = {str(key): value for key, value in payloads.items()} if isinstance(payloads, dict) else {}
-            self._apply_grid_inspection_worker_payloads(state, payload_map, replace_all=True)
         pair_only = bool(getattr(self, "_active_grid_pair_only", False))
+        # The summary refresh below fills the error list once; the apply steps must not fill it first.
+        self._grid_errors_refresh_suppressed = not pair_only
+        try:
+            if multi_model_run and isinstance(payloads, dict):
+                self._apply_multi_model_finished_payloads(state, payloads)
+            else:
+                payload_map = {str(key): value for key, value in payloads.items()} if isinstance(payloads, dict) else {}
+                self._apply_grid_inspection_worker_payloads(state, payload_map, replace_all=True)
+        finally:
+            self._grid_errors_refresh_suppressed = False
         self._active_multi_model_run_ids = ()
         self._active_grid_pair_only = False
         self._refresh_pair_matrix()
@@ -8435,8 +8456,15 @@ class KarakalPresenter(QObject):
             return
         by_model = getattr(state, "grid_inspection_payloads_by_model", {}) or {}
         layer_keys = self._grid_inspection_layer_keys()
-        layers = {key: dict((state.grid_inspection_payloads_by_layer or {}).get(key) or {}) for key in layer_keys}
-        layers[PAIR_MARKS_LAYER] = dict((state.grid_inspection_payloads_by_layer or {}).get(PAIR_MARKS_LAYER) or {})
+        existing = state.grid_inspection_payloads_by_layer
+        if isinstance(existing, dict) and all(key in layer_keys or key == PAIR_MARKS_LAYER for key in existing):
+            # The maps of the run grow in place: copying every finished frame per batch was quadratic.
+            layers = existing
+            for key in (*layer_keys, PAIR_MARKS_LAYER):
+                layers.setdefault(key, {})
+        else:
+            layers = {key: dict((existing or {}).get(key) or {}) for key in layer_keys}
+            layers[PAIR_MARKS_LAYER] = dict((existing or {}).get(PAIR_MARKS_LAYER) or {})
         changed: dict[str, dict[str, object]] = {key: {} for key in layer_keys}
         stored = by_model.get(selection) or {}
         for frame_key in changed_keys:
@@ -8448,11 +8476,14 @@ class KarakalPresenter(QObject):
                 changed[layer_key][frame_key] = value
         state.grid_inspection_payloads_by_layer = layers
         active_layer = str(getattr(state, "grid_inspection_layer", "") or "")
-        if active_layer in changed and changed[active_layer]:
-            state.grid_inspection_payload_by_key = dict(layers.get(active_layer, {}) or {})
         state.grid_inspection_results_ready = True
         if self._defer_live_ui():
+            # The finished handler shows the layer once; no per-batch copy of it meanwhile.
             return
+        if active_layer in changed and changed[active_layer]:
+            state.grid_inspection_payload_by_key = layers[active_layer]
+            state.percentile_cache.clear()
+            state.repeated_percentile_cache.clear()
         views = self._grid_inspection_views()
         unified_view = views.get("unified")
         if unified_view is not None:
@@ -8545,6 +8576,13 @@ class KarakalPresenter(QObject):
         self._grid_streaming_unified = None
         state = self._active_compute_state
         if state is not None:
+            layers = getattr(state, "grid_inspection_payloads_by_layer", None) or {}
+            if not state.grid_inspection_payload_by_key and any(layers.get(key) for key in layers):
+                # A deferred run does not keep the unified map while it works: build it from the layers.
+                state.grid_inspection_payload_by_key = self._unified_grid_payloads_for_keys(
+                    {key: value for key, value in layers.items() if key in self._grid_inspection_layer_keys()},
+                    {frame for key, value in layers.items() if key in self._grid_inspection_layer_keys() for frame in value},
+                )
             state.grid_inspection_results_ready = bool(state.grid_inspection_payload_by_key)
             state.processing_state_by_key.clear()
             state.matrix_view.set_processing_keys(set())
@@ -8559,7 +8597,7 @@ class KarakalPresenter(QObject):
         self._active_progress_current = int(current)
         self._active_progress_total = int(total)
         self._active_progress_key = str(key or "")
-        if self._active_compute_state is not None and not self._active_processing_keys:
+        if self._active_compute_state is not None and not self._active_processing_keys and not self._defer_live_ui():
             fallback_keys = {str(key)} if key else set()
             self._active_compute_state.matrix_view.set_processing_keys(fallback_keys)
             if self._worker_kind == "grid_inspection":

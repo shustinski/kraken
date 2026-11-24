@@ -102,6 +102,9 @@ class NormalBankConfig:
     # A drawn cell this close to the frame edge was cut by it (an operator outlines a cut cell
     # with a small gap), so it is neither a shape nor a size example.
     markup_edge_margin_px: int = 4
+    # Session bank: soft network masks end 1-3 px before the frame edge, so a piece this close to
+    # it is a cut cell too and never a normal example.
+    session_edge_margin_px: int = 3
     # Tolerance of a markup bank: this quantile of the network cells' distances to the drawn cells.
     markup_tolerance_quantile: float = 0.90
     # Fewer measured network cells than this leave the tolerance of the drawn cells alone.
@@ -174,8 +177,10 @@ def _greedy_coreset(points: np.ndarray, size: int) -> np.ndarray:
     squared = (q * q).sum(axis=1)
 
     def to_point(index: int) -> np.ndarray:
+        # Squared distances: the root is monotone, so the farthest point and the nearest-centre
+        # minimum are the same without a square root per point and step.
         b = q[index : index + 1]
-        return np.sqrt(np.maximum(squared[:, None] + (b * b).sum(axis=1)[None, :] - 2.0 * q @ b.T, 0.0))[:, 0]
+        return np.maximum(squared[:, None] + (b * b).sum(axis=1)[None, :] - 2.0 * q @ b.T, 0.0)[:, 0]
 
     chosen = [first]
     nearest = to_point(first)
@@ -523,10 +528,18 @@ def build_normal_bank(
         frame_area = typical_cell_area(components)
         zones = preliminary_zones(components, cell_area=frame_area or None, config=conductor_config)
         excluded = excluded_from_bank(components, zones)
+        rows, cols = components.labels.shape[:2]
+        edge = max(0, int(cfg.session_edge_margin_px))
+
+        def near_edge(item: CellComponent, rows: int = rows, cols: int = cols, edge: int = edge) -> bool:
+            x, y, w, h = item.bbox
+            return x <= edge or y <= edge or x + w >= cols - edge or y + h >= rows - edge
+
         seeds = [
             item
             for item in components.components
             if not item.touches_border
+            and not near_edge(item)
             and item.area >= cfg.min_seed_area
             and item.label not in excluded
             and item.edge_softness < cfg.max_edge_softness

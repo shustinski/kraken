@@ -127,7 +127,7 @@ from .repository_shared import (
     wait,
 )
 from .profiling import activate_profiler
-from .findings import findings_from_attention_issues, findings_from_payload, sort_findings
+from .findings import Finding, findings_from_attention_issues, findings_from_payload, sort_findings
 from .topology_events import topology_findings, topology_metrics
 from .photo_consistency import photo_findings
 from .confidence_maps import resolve_confidence_encoding
@@ -1099,8 +1099,8 @@ def _analyze_record_payload(
         )
         disagreement = float(np.mean(1.0 - agreement_scores, dtype=np.float64)) if agreement_scores.size else 0.0
         model_model_score = float(np.mean(agreement_scores, dtype=np.float64)) if agreement_scores.size else 1.0
-    topology_payload: list[dict[str, object]] = []
-    photo_payload: list[dict[str, object]] = []
+    topology_payload: list[Finding] = []
+    photo_payload: list[Finding] = []
     photo_values: dict[str, float] = {}
     want_topology = include_pairwise_metrics and len(masks_by_model) >= 2
     want_photo = bool(extra.get("photo_check")) and bool(record.original_path)
@@ -1109,16 +1109,15 @@ def _analyze_record_payload(
     )
     if want_topology:
         with profile_stage("validation.topology", frame_id=record.key):
-            topology_payload = [
-                finding.to_dict()
-                for finding in _frame_topology_findings(
+            topology_payload = list(
+                _frame_topology_findings(
                     record,
                     model_specs,
                     resolved_geometry_mode,
                     point_match_radius=float(point_match_radius),
                     masks=full_masks,
                 )
-            ]
+            )
     if want_photo:
         with profile_stage("validation.photo", frame_id=record.key):
             found, photo_values = _frame_photo_findings(
@@ -1128,7 +1127,7 @@ def _analyze_record_payload(
                 encoding=str(extra.get("confidence_encoding") or "auto"),
                 masks=full_masks,
             )
-            photo_payload = [finding.to_dict() for finding in found]
+            photo_payload = list(found)
     pair_metric_values = _configured_pair_metric_values(
         _normalized_comparison_pairs(comparison_pairs),
         pairwise_rows,

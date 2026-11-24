@@ -90,9 +90,11 @@ class CellErrorConfig:
     hole_share: float = 0.03
     hole_min_px: int = 24
     # Clipped by the frame: a strip along the edge from this share to this many cells long.
-    edge_min_along: float = 0.25
+    # Network masks fade out 1-3 px before the frame edge, so "touching" means within edge_margin_px.
+    edge_min_along: float = 0.15
     edge_max_along: float = 1.25
-    edge_min_solidity: float = 0.80
+    edge_min_solidity: float = 0.55
+    edge_margin_px: int = 3
     # How far uncertainty moves the score; never across the error threshold.
     confidence_weight: float = 0.25
     conductor: ConductorConfig = field(default_factory=ConductorConfig)
@@ -123,6 +125,9 @@ class ErrorRegion:
     touches_border: bool = False
     # Pixels of the object inside its box, packed (np.packbits) to keep runs compact.
     mask_bits: bytes = b""
+    # Outer outline in frame pixels, corners only (what cv2.CHAIN_APPROX_SIMPLE gives), taken from
+    # the component's own contour so the adapter does not trace the mask again. None: not known.
+    outline: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     def mask(self) -> np.ndarray:
         x, y, w, h = self.bbox
@@ -258,6 +263,22 @@ def _confidence_features(uncertainty: np.ndarray, piece: np.ndarray, x0: int, y0
     }
 
 
+def corner_points(contour: np.ndarray) -> np.ndarray | None:
+    """Corners of a closed pixel chain: the points where its step direction changes.
+
+    The same points cv2.CHAIN_APPROX_SIMPLE keeps of a CHAIN_APPROX_NONE contour.
+    """
+
+    pts = np.asarray(contour).reshape(-1, 2)
+    if len(pts) == 0:
+        return None
+    if len(pts) < 3:
+        return pts
+    step = np.roll(pts, -1, axis=0) - pts
+    keep = (step != np.roll(step, 1, axis=0)).any(axis=1)
+    return pts[keep] if keep.any() else pts
+
+
 @dataclass(slots=True)
 class _Verdict:
     component: CellComponent
@@ -335,18 +356,37 @@ class _FrameJudge:
     def clipped_by_edge(self, item: CellComponent) -> bool:
         """A strip along the frame edge that a cell cut by the frame leaves (decision Н5)."""
 
-        if not item.touches_border or item.solidity < self.cfg.edge_min_solidity:
+        sides = set(self.near_border_sides(item))
+        if not sides or item.solidity < self.cfg.edge_min_solidity:
             return False
-        sides = set(item.border_sides)
         horizontal = bool(sides & {"left", "right"})
         vertical = bool(sides & {"top", "bottom"})
-        width_cells = item.width / max(1.0, self.bank.cell_width)
+        width_cells = item.width / max(1.0, self.w_hi / 1.12 if self.bank.width_variable else self.bank.cell_width)
         height_cells = item.height / max(1.0, self.h_hi / 1.12 if self.bank.height_variable else self.bank.cell_height)
         if horizontal and vertical:
-            return width_cells <= 1.0 + 0.1 and height_cells <= 1.0 + 0.1
+            return width_cells <= 1.15 and height_cells <= 1.15
         if horizontal:
-            return width_cells <= 1.1 and self.cfg.edge_min_along <= height_cells <= self.cfg.edge_max_along
-        return height_cells <= 1.1 and self.cfg.edge_min_along <= width_cells <= self.cfg.edge_max_along
+            return width_cells <= 1.15 and self.cfg.edge_min_along <= height_cells <= self.cfg.edge_max_along
+        return height_cells <= 1.15 and self.cfg.edge_min_along <= width_cells <= self.cfg.edge_max_along
+
+    def near_border_sides(self, item: CellComponent) -> tuple[str, ...]:
+        """Frame sides the piece touches, or comes within edge_margin_px of (soft mask edges)."""
+
+        if item.border_sides:
+            return item.border_sides
+        rows, cols = self.components.labels.shape[:2]
+        margin = max(0, int(self.cfg.edge_margin_px))
+        x, y, w, h = item.bbox
+        sides = []
+        if x <= margin:
+            sides.append("left")
+        if y <= margin:
+            sides.append("top")
+        if x + w >= cols - margin:
+            sides.append("right")
+        if y + h >= rows - margin:
+            sides.append("bottom")
+        return tuple(sides)
 
     def size_deviation(self, item: CellComponent) -> float:
         def outside(value: float, low: float, high: float) -> float:
@@ -641,7 +681,8 @@ def analyze_cell_errors(
             continue
         if item.label in near:
             verdict.reasons.append("near_conductor")
-        if item.touches_border:
+        near_border = bool(judge.near_border_sides(item))
+        if near_border:
             verdict.reasons.append("touches_frame_border")
         distance = judge.distance(item) if item.area >= max(8, int(0.15 * bank.cell_area)) else float("inf")
         verdict.features.update(
@@ -663,7 +704,7 @@ def analyze_cell_errors(
             verdict.score = merge_score
             verdict.reasons.extend(merge_reasons)
             continue
-        if item.touches_border:
+        if near_border:
             # A cell cut by the frame is not judged by size or outline (decision Н5).
             if judge.clipped_by_edge(item) or judge.cell_like(item):
                 continue
@@ -682,10 +723,7 @@ def analyze_cell_errors(
             size_off = not judge.full_size(item)
             size_dev = judge.size_deviation(item)
             shape_ratio = distance / judge.shape_limit
-            deviation, deep = judge.template_deep(item)
-            verdict.features.update(
-                {"size_deviation": size_dev, "shape_ratio": shape_ratio, "template_deviation": deviation, "template_deep_pixels": float(deep)}
-            )
+            verdict.features.update({"size_deviation": size_dev, "shape_ratio": shape_ratio})
             reasons = []
             if size_off:
                 if not judge.w_lo <= item.width <= judge.w_hi:
@@ -765,8 +803,11 @@ def analyze_cell_errors(
         ids = [item.component.label for item in members]
         # One piece (almost every region) is a plain comparison: np.isin costs far more per call.
         piece = labels[y0:y1, x0:x1] == ids[0] if len(ids) == 1 else np.isin(labels[y0:y1, x0:x1], ids)
-        area = int(np.count_nonzero(piece))
-        ys, xs = np.nonzero(piece)
+        areas = [int(item.component.area) for item in members]
+        area = sum(areas)
+        cx = sum(a * item.component.centroid[0] for a, item in zip(areas, members)) / float(max(1, area))
+        cy = sum(a * item.component.centroid[1] for a, item in zip(areas, members)) / float(max(1, area))
+        outline = corner_points(members[0].component.contour) if len(members) == 1 else None
         score, extra = confidence_adjusted(score, features, error_class != ec.OK)
         bucket.append(
             ErrorRegion(
@@ -774,14 +815,15 @@ def analyze_cell_errors(
                 error_class=int(error_class),
                 score=float(score),
                 bbox=(int(x0), int(y0), int(x1 - x0), int(y1 - y0)),
-                centroid=(float(x0 + xs.mean()), float(y0 + ys.mean())),
+                centroid=(float(cx), float(cy)),
                 pixel_area=area,
                 component_ids=tuple(sorted(int(value) for value in ids)),
                 reasons=tuple(dict.fromkeys(reasons + extra)),
                 evidence_sources=tuple(sources),
                 feature_snapshot=tuple((key, float(value)) for key, value in sorted(features.items())),
-                touches_border=any(item.component.touches_border for item in members),
+                touches_border=any(bool(judge.near_border_sides(item.component)) for item in members),
                 mask_bits=_pack(piece),
+                outline=outline,
             )
         )
 

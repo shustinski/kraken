@@ -17,6 +17,33 @@ from kraken_hub.presentation.qt.parts.event_matches_node import _RemoteSignalBri
 
 
 class ConstructionMixin:
+    def open_czi_viewer(self) -> None:
+        from kraken_hub.presentation.qt.czi_viewer import CziViewerWindow
+
+        viewer = getattr(self, "_czi_viewer", None)
+        if viewer is None:
+            viewer = CziViewerWindow(self.shell)
+            self._czi_viewer = viewer
+        viewer.show()
+        viewer.raise_()
+
+    def generate_thumbnails(self, all_layers: bool) -> None:
+        project_id = self._project_id
+        workspace = self._workspace
+        if project_id is None or workspace is None:
+            return
+        layer_id = None if all_layers else getattr(workspace, "_selected_layer_id", None)
+        if not all_layers and layer_id is None:
+            self.shell.statusBar().showMessage("Выберите слой для генерации миниатюр", 6000)
+            return
+        try:
+            count = self.service.regenerate_matrix_tiles(project_id, layer_id=layer_id)
+            workspace.matrix_view.reload_generated_thumbnails()
+        except Exception as exc:
+            self._error(str(exc))
+            return
+        self.shell.statusBar().showMessage(f"Подготовка миниатюр запущена: {count} сл.", 10000)
+
     def open_electrical(self) -> None:
         from kraken_hub.presentation.qt.electrical_dialog import ElectricalDialog
 
@@ -159,6 +186,8 @@ class ConstructionMixin:
         self.catalog_page.propertiesRequested.connect(self.show_project_properties)
         self.catalog_page.selectionChanged.connect(self._sync_project_permissions)
         self.shell.layersRequested.connect(self.open_layer_manager)
+        self.shell.thumbnailsRequested.connect(self.generate_thumbnails)
+        self.shell.cziViewerRequested.connect(self.open_czi_viewer)
         self.shell.workPlanningRequested.connect(self.open_work_planning)
         self.shell.multilayerRequested.connect(self.open_multilayer)
         self.shell.electricalRequested.connect(self.open_electrical)

@@ -16,6 +16,8 @@ class LayerMatrixActionHost(Protocol):
 
     def can_assign_work(self) -> bool: ...
 
+    def can_open_in_contour(self) -> bool: ...
+
     def vector_file_for(self, x: int, y: int) -> object | None: ...
 
 
@@ -41,6 +43,7 @@ class LayerFrameMatrixWidget(FrameMatrixWidget):
     def frame_actions(self, context: FrameContext) -> Sequence[FrameMatrixAction]:
         return (
             FrameMatrixAction("export_files", _export_title),
+            FrameMatrixAction("open_in_contour", "Открыть в Contour", self._can_open_in_contour),
             FrameMatrixAction("assign_work", "Выдать работу…", self._can_assign_work),
             FrameMatrixAction("vector_properties", "Свойства вектора…", self._has_vector_file),
             FrameMatrixAction("frame_properties", "Свойства кадра…", lambda ctx: _selected_count(ctx) == 1),
@@ -49,6 +52,10 @@ class LayerFrameMatrixWidget(FrameMatrixWidget):
     def _can_assign_work(self, context: FrameContext) -> bool:
         host = self._action_host
         return bool(_selected_count(context) and host is not None and host.can_assign_work())
+
+    def _can_open_in_contour(self, context: FrameContext) -> bool:
+        host = self._action_host
+        return bool(_selected_count(context) and host is not None and host.can_open_in_contour())
 
     def _has_vector_file(self, context: FrameContext) -> bool:
         host = self._action_host

@@ -9,6 +9,7 @@ from kraken_core.frame_matrix.prepared_tiles import (
     content_stamp,
     grid_size,
     pyramid_for,
+    regenerate_layer_pyramids,
     schedule_key,
     tile_build_scope,
 )
@@ -276,6 +277,22 @@ class MatrixViewportMixin:
 
     def prepare_matrix_tiles(self, project_id, *, layer_id, representation_ids=()) -> None:
         self._prepared_pyramid(project_id, layer_id, representation_ids).build_now()
+
+    def regenerate_matrix_tiles(self, project_id, *, layer_id=None) -> int:
+        project = self.get_project(project_id)
+        if project is None:
+            raise ValueError("Project does not exist")
+        layers = self.list_layers(project_id)
+        selected = [layer for layer in layers if layer_id is None or str(layer.id) == str(layer_id)]
+        if layer_id is not None and not selected:
+            raise ValueError("Layer does not exist")
+        for layer in selected:
+            identifier = str(layer.id)
+            regenerate_layer_pyramids(
+                self, project_id, identifier,
+                lambda identifier=identifier: self._prepared_pyramid(project_id, identifier, ()),
+            )
+        return len(selected)
 
     def matrix_mosaic(
         self,

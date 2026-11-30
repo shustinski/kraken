@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from threading import Event
 from typing import Any, Protocol
 
 from .models import MatrixAssetRef, MatrixItem, MatrixViewportRequest, MatrixViewportResult
@@ -11,6 +12,20 @@ from .models import MatrixAssetRef, MatrixItem, MatrixViewportRequest, MatrixVie
 class CancellationToken(Protocol):
     @property
     def cancelled(self) -> bool: ...
+
+
+class CancellationFlag:
+    """Thread-safe cooperative cancellation shared by Qt and source adapters."""
+
+    def __init__(self) -> None:
+        self._event = Event()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def cancel(self) -> None:
+        self._event.set()
 
 
 class MatrixDataSource(Protocol):
@@ -54,6 +69,7 @@ class MatrixLodPolicy(Protocol):
 
 
 __all__ = [
+    "CancellationFlag",
     "CancellationToken",
     "MatrixAssetSource",
     "MatrixDataSource",

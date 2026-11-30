@@ -112,6 +112,8 @@ class ApplyViewportResultMixin:
         self.loadingChanged.emit(normalized)
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        if self._viewport_cancellation is not None:
+            self._viewport_cancellation.cancel()
         if self._thumbnail_batch_profile is not None:
             self._thumbnail_batch_profile.cancel()
             self._thumbnail_batch_profile = None

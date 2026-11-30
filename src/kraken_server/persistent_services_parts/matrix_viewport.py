@@ -4,11 +4,11 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 from kraken_core.frame_matrix.prepared_tiles import (
-    MatrixTileNotReady,
     building_tiles,
     content_stamp,
     grid_size,
     pyramid_for,
+    regenerate_layer_pyramids,
     schedule_key,
     tile_build_scope,
 )
@@ -350,6 +350,22 @@ class MatrixViewportMixin:
     def prepare_matrix_tiles(self, project_id: str, *, layer_id: str, representation_ids: Iterable[str] = ()) -> None:
         self._prepared_pyramid(project_id, layer_id, representation_ids).build_now()
 
+    def regenerate_matrix_tiles(self, project_id: str, *, layer_id: str | None = None) -> int:
+        project = self.get_project(project_id)
+        if project is None:
+            raise NotFoundError(project_id)
+        layers = self.list_layers(project_id)
+        selected = [layer for layer in layers if layer_id is None or str(layer["id"]) == str(layer_id)]
+        if layer_id is not None and not selected:
+            raise NotFoundError(layer_id)
+        for layer in selected:
+            identifier = str(layer["id"])
+            regenerate_layer_pyramids(
+                self, project_id, identifier,
+                lambda identifier=identifier: self._prepared_pyramid(project_id, identifier, ()),
+            )
+        return len(selected)
+
     def matrix_mosaic(
         self,
         project_id: str,
@@ -362,13 +378,6 @@ class MatrixViewportMixin:
         y2: int,
         orientation: str = "y_down",
     ) -> bytes:
-        try:
-            return self._prepared_pyramid(project_id, layer_id, representation_ids).read(
-                x1=int(x1),
-                y1=int(y1),
-                x2=int(x2),
-                y2=int(y2),
-                orientation=str(orientation),
-            )
-        except MatrixTileNotReady as exc:
-            raise NotFoundError("matrix tile is not prepared") from exc
+        return self._prepared_pyramid(project_id, layer_id, representation_ids).read(
+            x1=int(x1), y1=int(y1), x2=int(x2), y2=int(y2), orientation=str(orientation),
+        )

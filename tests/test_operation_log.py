@@ -61,6 +61,17 @@ def test_none_records_nothing() -> None:
     assert handler.messages == []
 
 
+def test_pending_mosaic_retry_does_not_fill_operation_log() -> None:
+    handler = _captured("high")
+    try:
+        record_http_request("GET", "/api/v1/projects/p/viewport-mosaic", 202)
+        record_http_request("GET", "/api/v1/projects/p/viewport-mosaic", 200)
+    finally:
+        LOGGER.removeHandler(handler)
+    assert len(handler.messages) == 1
+    assert "viewport-mosaic" in handler.messages[0]
+
+
 def test_low_records_successful_project_and_account_creation_only() -> None:
     handler = _captured("low")
     try:

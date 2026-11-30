@@ -23,6 +23,9 @@ class _Host:
     def can_assign_work(self) -> bool:
         return self.assign
 
+    def can_open_in_contour(self) -> bool:
+        return True
+
     def vector_file_for(self, x: int, y: int) -> object | None:
         return self.vector_file
 
@@ -42,6 +45,7 @@ def test_single_frame_actions(qapp):
 
     assert _visible(view, FrameSelection.single(1, 1)) == [
         ("export_files", "Выгрузить файлы кадра…"),
+        ("open_in_contour", "Открыть в Contour"),
         ("frame_properties", "Свойства кадра…"),
     ]
 
@@ -52,6 +56,7 @@ def test_multi_frame_selection_hides_frame_properties(qapp):
 
     assert _visible(view, FrameSelection((FrameRect(1, 1, 3, 1),))) == [
         ("export_files", "Выгрузить файлы выбранных кадров (3)…"),
+        ("open_in_contour", "Открыть в Contour"),
         ("assign_work", "Выдать работу…"),
     ]
 
@@ -62,6 +67,7 @@ def test_assign_work_and_vector_properties_follow_host(qapp):
 
     assert [action_id for action_id, _title in _visible(view, FrameSelection.single(1, 1))] == [
         "export_files",
+        "open_in_contour",
         "assign_work",
         "vector_properties",
         "frame_properties",

@@ -13,6 +13,7 @@ import hashlib
 import logging
 import os
 import queue
+import shutil
 import tempfile
 import threading
 from collections.abc import Callable, Iterable, Mapping
@@ -216,7 +217,10 @@ class PreparedTilePyramid:
         token = self._published_token()
         path = None if token is None else self._tile_path(token, orientation, x1, y1, x2, y2)
         if path is not None and path.is_file():
-            return path.read_bytes()
+            try:
+                return path.read_bytes()
+            except FileNotFoundError:
+                pass
         request = (str(orientation), int(x1), int(y1), int(x2), int(y2))
         if profiling.enabled(_TIMING):
             self._urgent_since.setdefault(request, perf_counter())
@@ -231,6 +235,33 @@ class PreparedTilePyramid:
                 self._build(generation)
                 if generation == self._generation:
                     return
+
+    def regenerate_now(self) -> None:
+        """Discard this layer's prepared tiles and previews, then rebuild."""
+        with self._run_lock:
+            with self._lock:
+                self._generation += 1
+                self._indexed = False
+                self._stamp = ""
+                self._urgent_pending.clear()
+                while not self._urgent.empty():
+                    self._urgent.get_nowait()
+            if self.directory.exists():
+                shutil.rmtree(self.directory)
+            while True:
+                generation = self._generation
+                self._build(generation)
+                if generation == self._generation:
+                    return
+
+    def regenerate(self) -> None:
+        def run() -> None:
+            try:
+                self.regenerate_now()
+            except Exception:
+                _LOGGER.exception("Matrix tile regeneration failed in %s", self.directory)
+
+        threading.Thread(target=run, name="matrix-tiles-regenerate", daemon=True).start()
 
     def ensure_started(self, *, force: bool = False) -> None:
         with self._lock:
@@ -427,7 +458,10 @@ class PreparedTilePyramid:
         path = self._current_path()
         if not path.is_file():
             return None
-        token = path.read_text(encoding="utf-8").strip()
+        try:
+            token = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return None
         return token or None
 
     def _publish(self, token: str) -> None:
@@ -452,10 +486,42 @@ def pyramid_for(
     found = store.get(key)
     if isinstance(found, PreparedTilePyramid):
         return found
-    directory = tile_root_for(owner) / _directory_name(key)
+    root = tile_root_for(owner)
+    directory = root / _directory_name(key[:2]) / _directory_name(key)
+    legacy = root / _directory_name(key)
+    if legacy.is_dir() and not legacy.is_symlink() and not directory.exists():
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            legacy.rename(directory)
+        except (FileExistsError, FileNotFoundError):
+            # Another process may have moved this cache while opening the same layer.
+            pass
     found = PreparedTilePyramid(directory, load_index, read_image, on_ready=on_ready)
     store[key] = found
     return found
+
+
+def regenerate_layer_pyramids(
+    owner: object,
+    project_id: object,
+    layer_id: object,
+    create_default: Callable[[], PreparedTilePyramid],
+) -> None:
+    """Remove persisted views of one layer, including views not opened this session."""
+    project, layer = str(project_id), str(layer_id)
+    store = getattr(owner, "_prepared_pyramids", {})
+    active = [pyramid for key, pyramid in tuple(store.items())
+              if key[0] == project and key[1] == layer]
+    if not active:
+        active = [create_default()]
+    scope = tile_root_for(owner) / _directory_name((project, layer))
+    active_paths = {pyramid.directory for pyramid in active}
+    if scope.is_dir():
+        for child in scope.iterdir():
+            if child not in active_paths and child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+    for pyramid in active:
+        pyramid.regenerate()
 
 
 def schedule_key(project_id: object, layer_id: object, representation_ids: Iterable[object]) -> tuple[object, ...]:

@@ -1,4 +1,5 @@
 """test_hub_manager_app: test matrix context menu."""
+
 from __future__ import annotations
 from types import SimpleNamespace
 import pytest
@@ -28,18 +29,14 @@ def test_matrix_context_menu_exports_and_opens_vector_properties(qapp) -> None:
     controller.shell = QWidget()
     series = SimpleNamespace(name="frame.cif", representation_id="vector-1")
     version = SimpleNamespace(filename="frame.cif")
-    controller._active_frame_files = lambda _x, _y: (
-        ("CIF", series, version),
-    )
+    controller._active_frame_files = lambda _x, _y: (("CIF", series, version),)
     controller._workspace = SimpleNamespace(
         vector_representation_combo=SimpleNamespace(currentData=lambda: "vector-1"),
     )
     exported = []
     opened = []
     controller._export_selected_frame_files = exported.append
-    controller._show_frame_file_properties = (
-        lambda *values: opened.append(values)
-    )
+    controller._show_frame_file_properties = lambda *values: opened.append(values)
     context = SimpleNamespace(
         x=2,
         y=3,
@@ -90,3 +87,85 @@ def test_matrix_context_menu_preserves_review_action(qapp) -> None:
     controller._on_matrix_frame_action("assign_work", context)
 
     assert requested == [True]
+
+
+def test_matrix_context_menu_opens_selected_frames_in_contour(qapp) -> None:
+    controller = object.__new__(DesktopController)
+    selected = []
+    controller._open_selected_frames_in_contour = selected.append
+    context = SimpleNamespace(selection=FrameSelection((FrameRect(2, 3, 3, 3),)))
+
+    controller._on_matrix_frame_action("open_in_contour", context)
+
+    assert selected == [context]
+
+
+def test_selected_frames_are_staged_for_contour(qapp, tmp_path, monkeypatch) -> None:
+    controller = object.__new__(DesktopController)
+    controller._project_id = "project-1"
+    controller._workspace = SimpleNamespace(
+        image_representation_combo=SimpleNamespace(currentData=lambda: "image-1"),
+        vector_representation_combo=SimpleNamespace(currentData=lambda: "vector-1"),
+    )
+    controller._action_availability = lambda _action: (True, "")
+    controller._frames_per_row_arguments = lambda: ("--frames-per-row", "70")
+    controller._error = pytest.fail
+    messages = []
+    controller.shell = SimpleNamespace(
+        statusBar=lambda: SimpleNamespace(showMessage=lambda *args: messages.append(args)),
+    )
+    exports = []
+    controller.service = SimpleNamespace(
+        export_artifact_version=lambda _project, version, destination: (
+            exports.append((version.filename, destination)),
+            destination.write_bytes(b"file"),
+        ),
+    )
+    controller._active_frame_files = lambda x, y: (
+        ("image", SimpleNamespace(representation_id="image-1"), SimpleNamespace(filename=f"{x}_{y}.png")),
+        ("vector", SimpleNamespace(representation_id="vector-1"), SimpleNamespace(filename=f"{x}_{y}.cif")),
+    )
+    launches = []
+    controller._launch_managed_plugin = lambda plugin, *, arguments: (
+        launches.append((plugin, arguments)) or SimpleNamespace(wait=lambda: None)
+    )
+    monkeypatch.setattr(
+        "kraken_hub.presentation.qt.parts.show_matrix_context_menu.mkdtemp",
+        lambda **_kwargs: str(tmp_path / "stage"),
+    )
+    (tmp_path / "stage").mkdir()
+    context = SimpleNamespace(selection=FrameSelection((FrameRect(2, 3, 3, 3),)))
+
+    controller._open_selected_frames_in_contour(context)
+
+    assert [item[0] for item in exports] == ["2_3.png", "2_3.cif", "3_3.png", "3_3.cif"]
+    assert launches == [
+        (
+            "contour",
+            (
+                "--input-dir",
+                str(tmp_path / "stage" / "images"),
+                "--frames-per-row",
+                "70",
+                "--cif-dir",
+                str(tmp_path / "stage" / "vectors"),
+            ),
+        )
+    ]
+    assert len(messages) == 1
+
+    errors = []
+    controller._error = errors.append
+    controller._active_frame_files = lambda _x, _y: ()
+    empty_stage = tmp_path / "empty-stage"
+    empty_stage.mkdir()
+    monkeypatch.setattr(
+        "kraken_hub.presentation.qt.parts.show_matrix_context_menu.mkdtemp",
+        lambda **_kwargs: str(empty_stage),
+    )
+
+    controller._open_selected_frames_in_contour(context)
+
+    assert errors == ["У выбранных кадров нет доступных изображений."]
+    assert len(launches) == 1
+    assert not empty_stage.exists()

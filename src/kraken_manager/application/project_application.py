@@ -806,6 +806,9 @@ class ProjectApplication:
             orientation=orientation,
         )
 
+    def regenerate_matrix_tiles(self, project_id: ProjectId | str, *, layer_id: LayerId | str | None = None) -> int:
+        return self._project_operations(project_id).regenerate_matrix_tiles(project_id, layer_id=layer_id)
+
     def migrate_legacy_work_orders(
         self, *, principal: object, project_id: object, expected_plan_digest: object, idempotency_key: object
     ) -> object:

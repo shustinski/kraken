@@ -75,6 +75,9 @@ def request_rank(method: str, path: str) -> int:
 
 
 def should_record(method: str, path: str, status_code: int) -> bool:
+    if (method.upper() == "GET" and status_code == 202
+            and path.split("?", 1)[0].rstrip("/").endswith("/viewport-mosaic")):
+        return False
     required = request_rank(method, path)
     if _threshold.rank < required:
         return False

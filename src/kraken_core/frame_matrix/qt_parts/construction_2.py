@@ -19,7 +19,7 @@ from kraken_core.frame_matrix.models import (
     MatrixViewportRequest,
     MatrixViewportResult,
 )
-from kraken_core.frame_matrix.ports import MatrixAssetSource, MatrixDataSource, MatrixLayerRenderer
+from kraken_core.frame_matrix.ports import CancellationFlag, MatrixAssetSource, MatrixDataSource, MatrixLayerRenderer
 from kraken_core.frame_matrix.qt_renderers import DEFAULT_RENDERERS
 from kraken_core.frame_matrix.storage import StoreNamespace, StorePolicy, ThumbnailKey, ThumbnailStore
 
@@ -29,6 +29,7 @@ from kraken_core.frame_matrix.qt_parts.background_resources import MatrixBackgro
 
 class Construction2Mixin:
     _MAX_DECODED_THUMBNAILS = 4096
+    _MAX_DECODED_THUMBNAIL_BYTES = 64 * 1024 * 1024
 
     def __init__(
         self,
@@ -55,6 +56,7 @@ class Construction2Mixin:
         self.destroyed.connect(self._background_resources.close)
         weakref.finalize(self, self._background_resources.close)
         self._viewport_future: Future[MatrixViewportResult] | None = None
+        self._viewport_cancellation: CancellationFlag | None = None
         self._viewport_future_signature: tuple[object, ...] | None = None
         self._last_applied_signature: tuple[object, ...] | None = None
         self._viewport_request_deferred = False
@@ -88,6 +90,8 @@ class Construction2Mixin:
         *,
         asset_source: MatrixAssetSource | None = None,
     ) -> None:
+        if self._viewport_cancellation is not None:
+            self._viewport_cancellation.cancel()
         if data_source is not self._data_source:
             self._decoded_thumbnails.clear()
             self._cell_thumbnail_keys.clear()
@@ -113,6 +117,8 @@ class Construction2Mixin:
         data_source: MatrixDataSource | None = None,
         asset_source: MatrixAssetSource | None = None,
     ) -> None:
+        if self._viewport_cancellation is not None:
+            self._viewport_cancellation.cancel()
         previous_session = self._matrix_session
         same_project = previous_session is not None and previous_session.namespace == session.namespace
         same_content = (
@@ -187,15 +193,24 @@ class Construction2Mixin:
             self.viewport().update()
 
     def clear_thumbnail_cache(self) -> None:
+        if self._thumbnail_cache is not None:
+            self._thumbnail_cache.change_generation()
         self._decoded_thumbnails.clear()
         if self._thumbnail_cache is not None:
             self._thumbnail_cache.clear_ram()
         if self._thumbnail_store is None:
             return
-        try:
-            self._thumbnail_store.clear_namespace()
-        except Exception as exc:
-            self.errorOccurred.emit(str(exc))
+        self._thumbnail_store.clear_namespace()
+
+    def reload_generated_thumbnails(self) -> None:
+        self.clear_thumbnail_cache()
+        self._asset_futures.clear()
+        self._mosaic_futures.clear()
+        self._mosaic_images.clear()
+        self._cell_thumbnail_keys.clear()
+        self._last_applied_signature = None
+        self.clear_cells()
+        self._schedule_viewport_request(immediate=True)
 
     def _cached_thumbnail(self, key: ThumbnailKey) -> QPixmap | None:
         pixmap = self._decoded_thumbnails.get(key)
@@ -206,8 +221,15 @@ class Construction2Mixin:
     def _remember_thumbnail(self, key: ThumbnailKey, pixmap: QPixmap) -> None:
         self._decoded_thumbnails[key] = pixmap
         self._decoded_thumbnails.move_to_end(key)
-        while len(self._decoded_thumbnails) > self._MAX_DECODED_THUMBNAILS:
-            self._decoded_thumbnails.popitem(last=False)
+        retained_bytes = sum(
+            image.width() * image.height() * max(1, image.depth()) // 8 for image in self._decoded_thumbnails.values()
+        )
+        while self._decoded_thumbnails and (
+            len(self._decoded_thumbnails) > self._MAX_DECODED_THUMBNAILS
+            or retained_bytes > self._MAX_DECODED_THUMBNAIL_BYTES
+        ):
+            _old_key, old_image = self._decoded_thumbnails.popitem(last=False)
+            retained_bytes -= old_image.width() * old_image.height() * max(1, old_image.depth()) // 8
 
     def semantic_lod(self) -> LodBand:
         session = self._matrix_session
@@ -226,6 +248,10 @@ class Construction2Mixin:
     def _schedule_viewport_request(self, *_args: object, immediate: bool = False) -> None:
         if self._background_resources.closed or self._data_source is None or self._matrix_session is None:
             return
+        if self._viewport_cancellation is not None and self._viewport_future_signature != self._request_signature(
+            self._current_viewport_request()
+        ):
+            self._viewport_cancellation.cancel()
         self._viewport_request_timer.start(0 if immediate else 60)
 
     def _visible_matrix_bounds(self) -> MatrixBounds:
@@ -291,12 +317,14 @@ class Construction2Mixin:
             self._thumbnail_batch_profile = profiling.begin_thumbnail_batch()
         batch = self._thumbnail_batch_profile
         source = self._data_source
+        cancellation = CancellationFlag()
+        self._viewport_cancellation = cancellation
         if batch is None:
-            self._viewport_future = self._viewport_executor.submit(source.load_viewport, request, None)
+            self._viewport_future = self._viewport_executor.submit(source.load_viewport, request, cancellation)
         else:
 
             def load_viewport():
-                return source.load_viewport(request, None)
+                return source.load_viewport(request, cancellation)
 
             self._viewport_future = self._viewport_executor.submit(batch.profile_call, load_viewport)
         self._set_loading(True)

@@ -160,3 +160,88 @@ def test_cache_coordinator_deduplicates_inflight_requests() -> None:
     assert first.result(timeout=3).payload == b"encoded"
     assert calls == 1
     coordinator.close()
+
+
+def test_cache_coordinator_limits_retained_payload_bytes() -> None:
+    store = MemoryThumbnailStore()
+    store.open(StoreNamespace("tests", project="byte-budget"))
+    coordinator = ThumbnailCacheCoordinator(store, ram_items=10, ram_bytes=10, workers=1)
+    try:
+        for index in range(4):
+            coordinator._remember(ThumbnailRecord(_key(index), bytes([index]) * 6))
+        assert coordinator.ram_bytes <= 10
+        assert len(coordinator._ram) == 1
+        assert coordinator.get(_key(3)).payload == bytes([3]) * 6
+        coordinator._remember(ThumbnailRecord(_key(4), b"x" * 11))
+        assert coordinator.ram_bytes <= 10
+    finally:
+        coordinator.close()
+
+
+def test_cache_close_releases_retained_payloads() -> None:
+    store = MemoryThumbnailStore()
+    store.open(StoreNamespace("tests", project="close-budget"))
+    coordinator = ThumbnailCacheCoordinator(store, workers=1)
+    coordinator._remember(ThumbnailRecord(_key(1), b"x" * 100))
+    coordinator.close()
+    assert coordinator.ram_bytes == 0
+    assert not coordinator._ram
+
+
+def test_generation_change_cancels_queued_work_immediately() -> None:
+    store = MemoryThumbnailStore()
+    store.open(StoreNamespace("tests", project="cancel"))
+    coordinator = ThumbnailCacheCoordinator(store, workers=1)
+    started = threading.Event()
+    release = threading.Event()
+    produced = []
+
+    def blocking() -> bytes:
+        started.set()
+        release.wait(timeout=3)
+        return b"old"
+
+    try:
+        active = coordinator.request(_key(1), blocking)
+        assert started.wait(timeout=3)
+        queued = coordinator.request(_key(2), lambda: produced.append(2) or b"old")
+        coordinator.change_generation()
+        assert queued.cancelled()
+        release.set()
+        assert active.cancelled()
+        assert coordinator.request(_key(2), lambda: b"new").result(timeout=3).payload == b"new"
+        assert produced == []
+    finally:
+        release.set()
+        coordinator.close()
+
+
+def test_cache_queue_keeps_new_viewport_work_ahead_of_obsolete_prefetch() -> None:
+    store = MemoryThumbnailStore()
+    store.open(StoreNamespace("tests", project="queue-budget"))
+    coordinator = ThumbnailCacheCoordinator(store, workers=1, max_pending=2)
+    started = threading.Event()
+    release = threading.Event()
+    produced: list[str] = []
+
+    def blocking() -> bytes:
+        started.set()
+        release.wait(timeout=3)
+        return b"busy"
+
+    try:
+        running = coordinator.request(_key(0), blocking)
+        assert started.wait(timeout=3)
+        obsolete = coordinator.request(_key(1), lambda: produced.append("obsolete") or b"old", priority=100)
+        current = coordinator.request(_key(2), lambda: produced.append("current") or b"new", priority=0)
+        next_current = coordinator.request(_key(3), lambda: produced.append("next") or b"new", priority=1)
+        assert obsolete.cancelled()
+        assert coordinator.pending_count <= 2
+        release.set()
+        assert running.result(timeout=3).payload == b"busy"
+        assert current.result(timeout=3).payload == b"new"
+        assert next_current.result(timeout=3).payload == b"new"
+        assert produced == ["current", "next"]
+    finally:
+        release.set()
+        coordinator.close()

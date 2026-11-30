@@ -37,8 +37,8 @@ if ('Server' -in $Targets) {
 Push-Location $PSScriptRoot
 try {
     foreach ($Target in $Targets) {
-        & $PythonExecutable -c 'from scipy.ndimage import label; import numpy, PIL, PyQt6, psutil'
-        if ($LASTEXITCODE -ne 0) { throw 'Install agent/registration/electrical extras and PyQt6 before building; an incomplete distribution is not accepted' }
+        & $PythonExecutable -c 'from scipy.ndimage import label; import numpy, PIL, PyQt6, psutil; import czifile, imagecodecs, tifffile'
+        if ($LASTEXITCODE -ne 0) { throw 'Install agent/registration/electrical/czi extras and PyQt6 before building; an incomplete distribution is not accepted' }
         & $PythonExecutable -m PyInstaller --noconfirm --clean --distpath $OutputRoot --workpath (Join-Path $RepositoryRoot "build\pyinstaller-$($Target.ToLowerInvariant())") "Kraken$Target.spec"
         if ($LASTEXITCODE -ne 0) { throw "Kraken $Target packaging failed with exit code $LASTEXITCODE" }
     }

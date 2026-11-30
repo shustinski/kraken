@@ -14,6 +14,8 @@ analysis = Analysis(
         + collect_submodules("kraken_hub")
         + collect_submodules("kraken_manager")
         + collect_submodules("kraken_agent")
+        + collect_submodules("czifile")
+        + collect_submodules("imagecodecs")
         + ["keyring.backends.Windows", "contour.resources"]
     ),
     hookspath=[],

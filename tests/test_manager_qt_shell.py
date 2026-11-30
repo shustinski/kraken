@@ -52,6 +52,49 @@ def test_project_manager_shell_has_stable_navigation_and_replaceable_pages(qapp)
     assert shell.current_page_key() == "statistics"
 
 
+def test_thumbnail_menu_targets_current_or_all_layers(qapp):
+    shell = ProjectManagerShell()
+    requested = []
+    shell.thumbnailsRequested.connect(requested.append)
+    assert not shell.thumbnails_menu.isEnabled()
+    shell.open_project_tab("p-1", "Project", QWidget())
+    assert shell.thumbnails_menu.isEnabled()
+    actions = shell.thumbnails_menu.actions()
+    assert [action.text() for action in actions] == [
+        "Генерировать для текущего слоя", "Генерировать для всех слоёв",
+    ]
+    for action in actions:
+        action.trigger()
+    assert requested == [False, True]
+
+
+def test_thumbnail_command_passes_selected_layer_and_refreshes_open_matrix(qapp):
+    from types import SimpleNamespace
+
+    from kraken_hub.presentation.qt.parts.construction import ConstructionMixin
+
+    calls = []
+
+    class Service:
+        def regenerate_matrix_tiles(self, project_id, *, layer_id=None):
+            calls.append((project_id, layer_id))
+            return 2
+
+    class Matrix:
+        def reload_generated_thumbnails(self):
+            calls.append("reload")
+
+    controller = SimpleNamespace(
+        _project_id="project",
+        _workspace=SimpleNamespace(_selected_layer_id="first", matrix_view=Matrix()),
+        service=Service(),
+        shell=ProjectManagerShell(),
+    )
+    ConstructionMixin.generate_thumbnails(controller, False)
+    ConstructionMixin.generate_thumbnails(controller, True)
+    assert calls == [("project", "first"), "reload", ("project", None), "reload"]
+
+
 def test_shell_rail_exposes_section_buttons_in_order(qapp):
     shell = ProjectManagerShell()
     assert list(shell.rail_actions) == [

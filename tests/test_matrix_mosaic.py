@@ -127,9 +127,7 @@ def test_widget_requests_one_mosaic_for_the_visible_tile(qapp):
     view = FrameMatrixWidget(4, 1, asset_source=Assets(), thumbnail_store=MemoryThumbnailStore())
     view.set_session(MatrixSession("mosaic", 4, 1))
     request = view._current_viewport_request()
-    items = tuple(
-        MatrixItem(f"frame-{x}", x, 1, asset=MatrixAssetRef(f"asset-{x}", "1")) for x in range(1, 5)
-    )
+    items = tuple(MatrixItem(f"frame-{x}", x, 1, asset=MatrixAssetRef(f"asset-{x}", "1")) for x in range(1, 5))
     view._apply_viewport_result(MatrixViewportResult(request, items=items, source_revision="rev"))
     for _key, (_generation, future) in view._mosaic_futures.items():
         future.result(timeout=3)
@@ -261,13 +259,156 @@ def test_prepared_tile_notifies_when_requested_tile_becomes_ready(tmp_path):
     from kraken_core.frame_matrix.prepared_tiles import PreparedTilePyramid
 
     notices = []
-    pyramid = PreparedTilePyramid(tmp_path / "tiles", lambda: ("rev", 32, 32, ()),
-                                  lambda _cell: None, on_ready=lambda: notices.append(True))
+    pyramid = PreparedTilePyramid(
+        tmp_path / "tiles", lambda: ("rev", 32, 32, ()), lambda _cell: None, on_ready=lambda: notices.append(True)
+    )
     pyramid.build_now()
     baseline = len(notices)
     pyramid._urgent.put(("y_down", 3, 5, 3, 5))
     pyramid.build_now()
     assert len(notices) > baseline
+
+
+def test_regenerate_removes_old_tiles_and_previews_before_rebuilding(tmp_path):
+    from kraken_core.frame_matrix.prepared_tiles import PreparedTilePyramid
+
+    reads = []
+    pyramid = PreparedTilePyramid(
+        tmp_path / "tiles",
+        lambda: ("rev", 1, 1, ({"x": 1, "y": 1, "asset_sha256": "aabb"},)),
+        lambda _cell: reads.append(True) or None,
+    )
+    pyramid.build_now()
+    initial_reads = len(reads)
+    old_tile = next(pyramid.directory.rglob("*.png"))
+    preview = pyramid._preview_path("aabb")
+    preview.parent.mkdir(parents=True, exist_ok=True)
+    preview.write_bytes(b"old preview")
+
+    pyramid.regenerate_now()
+
+    assert not preview.exists()
+    assert old_tile.is_file()
+    assert len(reads) == initial_reads * 2
+
+
+def test_remote_unprepared_tile_is_a_retry_not_an_image_error():
+    from types import SimpleNamespace
+
+    from kraken_core.frame_matrix.prepared_tiles import MatrixTileNotReady
+    from kraken_hub.infrastructure.remote.parts.remove_layer_pipeline_action import RemoveLayerPipelineActionMixin
+
+    class Http:
+        def iter_bytes(self, *_args, **_kwargs):
+            return iter(())
+
+    class Client(RemoveLayerPipelineActionMixin):
+        _http = Http()
+        auth = SimpleNamespace(access_token="token")
+
+    with pytest.raises(MatrixTileNotReady):
+        Client().matrix_mosaic("project", layer_id="layer", x1=1, y1=1, x2=1, y2=1)
+
+
+def test_server_reports_unprepared_tile_as_accepted_retry():
+    from fastapi.testclient import TestClient
+
+    from kraken_core.frame_matrix.prepared_tiles import MatrixTileNotReady
+    from kraken_server.app import create_app
+    from kraken_server.services import InMemoryServerServices
+
+    class Services(InMemoryServerServices):
+        def matrix_mosaic(self, *_args, **_kwargs):
+            raise MatrixTileNotReady("matrix tile is not prepared")
+
+        def regenerate_matrix_tiles(self, *_args, **_kwargs):
+            return 1
+
+    client = TestClient(create_app(services=Services(), development=True))
+    created = client.post(
+        "/api/v1/projects",
+        headers={"Authorization": "Bearer developer", "Idempotency-Key": "tiles-project"},
+        json={"name": "Tiles", "width": 1, "height": 1},
+    )
+    assert created.status_code == 201, created.text
+    project_id = created.json()["project_id"]
+    response = client.get(
+        f"/api/v1/projects/{project_id}/viewport-mosaic",
+        headers={"Authorization": "Bearer developer"},
+        params={"layer_id": "layer", "x1": 1, "y1": 1, "x2": 1, "y2": 1, "pending": "accepted"},
+    )
+    assert response.status_code == 202
+    assert response.content == b""
+    legacy = client.get(
+        f"/api/v1/projects/{project_id}/viewport-mosaic",
+        headers={"Authorization": "Bearer developer"},
+        params={"layer_id": "layer", "x1": 1, "y1": 1, "x2": 1, "y2": 1},
+    )
+    assert legacy.status_code == 404
+    regenerate = client.post(
+        f"/api/v1/projects/{project_id}/thumbnails/regenerate",
+        headers={"Authorization": "Bearer developer"},
+        params={"layer_id": "layer"},
+    )
+    assert regenerate.status_code == 202, regenerate.text
+    assert regenerate.json() == {"layers": 1}
+
+
+def test_regeneration_targets_only_selected_layer_and_all_its_active_views(tmp_path):
+    from kraken_core.frame_matrix.prepared_tiles import _directory_name
+    from kraken_server.persistent_services_parts.matrix_viewport import MatrixViewportMixin as ServerMatrix
+
+    class Pyramid:
+        def __init__(self, directory):
+            self.calls = 0
+            self.directory = directory
+
+        def regenerate(self):
+            self.calls += 1
+
+    first, filtered, other = (Pyramid(tmp_path / name) for name in ("first", "filtered", "other"))
+
+    class Service(ServerMatrix):
+        _prepared_pyramids = {
+            ("project", "first", ()): first,
+            ("project", "first", ("image",)): filtered,
+            ("project", "other", ()): other,
+        }
+
+        def get_project(self, _project_id):
+            return {"id": "project"}
+
+        def list_layers(self, _project_id):
+            return [{"id": "first"}, {"id": "other"}]
+
+    service = Service()
+    service.matrix_tile_root = tmp_path
+    unopened = tmp_path / _directory_name(("project", "first")) / "unopened-view"
+    unopened.mkdir(parents=True)
+    (unopened / "old.png").write_bytes(b"old")
+    assert service.regenerate_matrix_tiles("project", layer_id="first") == 1
+    assert not unopened.exists()
+    assert (first.calls, filtered.calls, other.calls) == (1, 1, 0)
+    assert service.regenerate_matrix_tiles("project") == 2
+    assert (first.calls, filtered.calls, other.calls) == (2, 2, 1)
+
+
+def test_existing_flat_tile_cache_moves_into_layer_scope(tmp_path):
+    from types import SimpleNamespace
+
+    from kraken_core.frame_matrix.prepared_tiles import _directory_name, pyramid_for, schedule_key
+
+    key = schedule_key("project", "layer", ("image",))
+    old = tmp_path / _directory_name(key)
+    old.mkdir()
+    (old / "current").write_text("old-token", encoding="utf-8")
+    owner = SimpleNamespace(matrix_tile_root=tmp_path)
+
+    pyramid = pyramid_for(owner, key, lambda: ("rev", 1, 1, ()), lambda _cell: None)
+
+    assert pyramid.directory == tmp_path / _directory_name(("project", "layer")) / _directory_name(key)
+    assert (pyramid.directory / "current").read_text(encoding="utf-8") == "old-token"
+    assert not old.exists()
 
 
 def test_tile_wake_cancels_pending_backoff_retry(qtbot):
@@ -295,6 +436,107 @@ def test_mosaic_level_follows_zoom_below_the_graphics_tile(qapp):
     view.set_zoom_factor(0.05)
     assert view._mosaic_tile_cells() == view._effective_tile_cells()
     view.close()
+
+
+def test_decoded_thumbnails_obey_byte_and_item_budgets(qapp):
+    from PyQt6.QtGui import QPixmap
+
+    view = FrameMatrixWidget(4, 4)
+    view._MAX_DECODED_THUMBNAILS = 10
+    view._MAX_DECODED_THUMBNAIL_BYTES = 8_000
+    try:
+        for index in range(4):
+            view._remember_thumbnail(_key_for_budget(index), QPixmap(40, 40))
+        assert len(view._decoded_thumbnails) == 1
+        assert _key_for_budget(3) in view._decoded_thumbnails
+    finally:
+        view.close()
+
+
+def _key_for_budget(index: int):
+    from kraken_core.frame_matrix.storage import ThumbnailKey
+
+    return ThumbnailKey(f"budget-{index}", "r", 0, 40, 40)
+
+
+def test_mosaic_retention_bounds_coarse_levels(qapp):
+    from PyQt6.QtGui import QPixmap
+    from kraken_core.frame_matrix.qt_parts.poll_background_results import _trim_fine_mosaics
+
+    images = {}
+    for index in range(10):
+        images[(index, 0, 16, "r", "y_down")] = QPixmap(40, 40)
+    _trim_fine_mosaics(images, 16, limit=4, max_bytes=16_000)
+    assert len(images) <= 2
+    assert (9, 0, 16, "r", "y_down") in images
+
+
+def test_gui_poll_stops_after_time_budget(qapp):
+    import time
+    from concurrent.futures import Future
+    from kraken_core.frame_matrix.storage import ThumbnailRecord
+
+    view = FrameMatrixWidget(8, 8)
+    view._MAX_GUI_POLL_MS = 5
+    for index in range(5):
+        future = Future()
+        future.set_result(ThumbnailRecord(_key_for_budget(index), b"invalid"))
+        view._asset_futures[(index + 1, 1)] = (view._viewport_generation, future)
+    original = view._cached_thumbnail
+
+    def slow_lookup(key):
+        time.sleep(0.01)
+        return original(key)
+
+    view._cached_thumbnail = slow_lookup
+    try:
+        view._poll_background_results()
+        assert len(view._asset_futures) >= 4
+    finally:
+        view.close()
+
+
+def test_cancelled_thumbnail_is_not_reported_as_load_failure(qapp):
+    from concurrent.futures import Future
+
+    view = FrameMatrixWidget(4, 4)
+    future = Future()
+    future.cancel()
+    view._asset_futures[(1, 1)] = (view._viewport_generation, future)
+    errors = []
+    view._report_matrix_error = errors.append
+    try:
+        view._poll_background_results()
+        assert not errors
+        assert not view._asset_futures
+    finally:
+        view.close()
+
+
+def test_viewport_source_receives_cooperative_cancellation(qapp):
+    import threading
+
+    started = threading.Event()
+    cancelled = threading.Event()
+
+    class Source:
+        def load_viewport(self, request, cancellation=None):
+            started.set()
+            if cancellation is not None:
+                while not cancellation.cancelled:
+                    cancelled.wait(0.01)
+                cancelled.set()
+            return MatrixViewportResult(request)
+
+    view = FrameMatrixWidget(8, 8, data_source=Source())
+    try:
+        view.set_session(MatrixSession("cancel-view", 8, 8))
+        view._request_visible_viewport()
+        assert started.wait(timeout=2)
+        view.set_data_source(None)
+        assert cancelled.wait(timeout=2)
+    finally:
+        view.close()
 
 
 def test_close_zoom_paints_one_cell_mosaics_over_the_graphics_tile(qapp):

@@ -16,7 +16,8 @@ from kraken_server.interface.http.tile_timing import TIMING
 from kraken_core.frame_matrix import profiling
 from time import perf_counter
 from kraken_server.interface.session import SessionPrincipal
-from kraken_server.services import ValidationError
+from kraken_server.services import NotFoundError, ValidationError
+from kraken_core.frame_matrix.prepared_tiles import MatrixTileNotReady
 
 
 def register(ctx: HttpContext) -> None:
@@ -64,6 +65,7 @@ def register(ctx: HttpContext) -> None:
         x2: int,
         y2: int,
         orientation: str = "y_down",
+        pending: str = "",
         representation_id: list[str] = Query(default=[]),
         _: SessionPrincipal = Depends(project_reader),
     ) -> Response:
@@ -82,16 +84,25 @@ def register(ctx: HttpContext) -> None:
                 orientation=orientation,
             )
             outcome, size = "ready", len(payload)
-        except Exception as exc:
-            if "not prepared" in str(exc):
-                outcome = "not_ready"
-            raise
+        except MatrixTileNotReady:
+            outcome = "not_ready"
+            if pending == "accepted":
+                return Response(status_code=202)
+            raise NotFoundError("matrix tile is not prepared") from None
         finally:
             profiling.timing(
                 TIMING, "tile_read", side="server", rect=f"{x1}:{y1}:{x2}:{y2}", orientation=orientation,
                 result=outcome, bytes=size, ms=(perf_counter() - started) * 1000,
             )
         return Response(content=payload, media_type="image/png")
+
+    @app.post(f"{API_PREFIX}/projects/{{project_id}}/thumbnails/regenerate", status_code=202)
+    def regenerate_thumbnails(
+        project_id: str,
+        layer_id: str | None = None,
+        _: SessionPrincipal = Depends(shared_mutation_actor),
+    ) -> dict[str, int]:
+        return {"layers": backend.regenerate_matrix_tiles(project_id, layer_id=layer_id)}
 
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/frames")
     def frame_states(

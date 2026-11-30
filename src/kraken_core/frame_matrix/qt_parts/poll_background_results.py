@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 import logging
+from concurrent.futures import CancelledError
 from queue import Empty
+from time import perf_counter
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QPixmap
 
@@ -14,6 +16,7 @@ from kraken_core.frame_matrix.qt_parts.viewport_tile_item import FrameCellData
 
 class PollBackgroundResultsMixin:
     _MAX_THUMBNAILS_PER_POLL = 32
+    _MAX_GUI_POLL_MS = 8
     _matrix_log = logging.getLogger("kraken.matrix")
 
     def _poll_background_results(self) -> None:
@@ -26,6 +29,7 @@ class PollBackgroundResultsMixin:
     def _apply_background_results(self) -> None:
         if self._background_resources.closed:
             return
+        deadline = perf_counter() + self._MAX_GUI_POLL_MS / 1000.0
         while True:
             try:
                 error = self._background_resources.errors.get_nowait()
@@ -38,7 +42,11 @@ class PollBackgroundResultsMixin:
             completed_signature = self._viewport_future_signature
             self._viewport_future_signature = None
             try:
+                if future.cancelled():
+                    raise CancelledError()
                 result = future.result()
+            except CancelledError:
+                pass
             except Exception as exc:
                 self._report_matrix_error(exc)
             else:
@@ -54,13 +62,15 @@ class PollBackgroundResultsMixin:
         completed_cells = []
         processed = 0
         for coordinate, (generation, asset_future) in tuple(self._asset_futures.items()):
-            if processed >= self._MAX_THUMBNAILS_PER_POLL:
+            if processed >= self._MAX_THUMBNAILS_PER_POLL or (processed and perf_counter() >= deadline):
                 break
             if not asset_future.done():
                 continue
             processed += 1
             self._asset_futures.pop(coordinate, None)
             if generation != self._viewport_generation:
+                continue
+            if asset_future.cancelled():
                 continue
             try:
                 record = asset_future.result()
@@ -99,7 +109,7 @@ class PollBackgroundResultsMixin:
             self.update_cells(completed_cells)
             if self._thumbnail_batch_profile is not None:
                 self._thumbnail_batch_completed += len(completed_cells)
-        self._apply_mosaic_results()
+        self._apply_mosaic_results(deadline=deadline)
         batch = self._thumbnail_batch_profile
         if (
             batch is not None
@@ -143,9 +153,11 @@ class PollBackgroundResultsMixin:
             self._matrix_log.error("Matrix error: %s", message)
         self.errorOccurred.emit(message)
 
-    def _apply_mosaic_results(self) -> None:
+    def _apply_mosaic_results(self, *, deadline: float | None = None) -> None:
         changed = False
         for key, (generation, asset_future) in tuple(self._mosaic_futures.items()):
+            if deadline is not None and perf_counter() >= deadline:
+                break
             if not asset_future.done():
                 continue
             self._mosaic_futures.pop(key, None)
@@ -196,7 +208,10 @@ class PollBackgroundResultsMixin:
         if profiling.enabled("matrix_tile_timing"):
             futures = getattr(self, "_mosaic_futures", {})
             profiling.timing(
-                "matrix_tile_timing", "retry_scheduled", side="client", delay_ms=delay,
+                "matrix_tile_timing",
+                "retry_scheduled",
+                side="client",
+                delay_ms=delay,
                 next_delay_ms=int(getattr(self, "_mosaic_retry_delay_ms", delay)),
                 waiting=sum(1 for _generation, future in futures.values() if not future.done()),
             )
@@ -211,7 +226,10 @@ class PollBackgroundResultsMixin:
 
     def _retry_mosaics_now(self) -> None:
         profiling.timing(
-            "matrix_tile_timing", "retry_now", side="client", reason="tiles_ready_wake",
+            "matrix_tile_timing",
+            "retry_now",
+            side="client",
+            reason="tiles_ready_wake",
             backoff_ms=int(getattr(self, "_mosaic_retry_delay_ms", _MOSAIC_RETRY_MS)),
         )
         self._mosaic_retry_generation = getattr(self, "_mosaic_retry_generation", 0) + 1
@@ -254,9 +272,19 @@ def _transient_mosaic_error(exc: BaseException) -> bool:
     return False
 
 
-def _trim_fine_mosaics(images: dict, base_cells: int, limit: int = _FINE_MOSAIC_LIMIT) -> None:
-    """Keep only the newest close-zoom mosaics; coarse levels stay for fallback."""
+def _trim_fine_mosaics(
+    images: dict,
+    base_cells: int,
+    limit: int = _FINE_MOSAIC_LIMIT,
+    max_bytes: int = 64 * 1024 * 1024,
+) -> None:
+    """Bound both fine and coarse decoded mosaics, retaining recent fallbacks."""
 
     fine = [key for key in images if len(key) >= 3 and int(key[2]) < int(base_cells)]
     for key in fine[: max(0, len(fine) - int(limit))]:
         images.pop(key, None)
+    retained_bytes = sum(image.width() * image.height() * max(1, image.depth()) // 8 for image in images.values())
+    while images and (len(images) > limit or retained_bytes > max_bytes):
+        oldest = next(iter(images))
+        image = images.pop(oldest)
+        retained_bytes -= image.width() * image.height() * max(1, image.depth()) // 8

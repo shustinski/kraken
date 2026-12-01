@@ -6,9 +6,13 @@ import base64
 import json
 import math
 from collections import deque
+from collections.abc import Callable
+from uuid import uuid4
+from weakref import WeakKeyDictionary
 
+from PyQt6 import sip
 from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QObject, QPoint, Qt, QTimer
-from PyQt6.QtGui import QAction
+from PyQt6.QtGui import QAction, QInputMethodEvent
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
@@ -26,6 +30,15 @@ from PyQt6.QtWidgets import (
 
 MAX_NODES = 2000
 _ACTIVE_ENDPOINTS: set[str] = set()
+_OBJECT_IDENTITIES: WeakKeyDictionary[QObject, str] = WeakKeyDictionary()
+
+
+def _object_identity(obj: QObject) -> str:
+    identity = _OBJECT_IDENTITIES.get(obj)
+    if identity is None:
+        identity = uuid4().hex
+        _OBJECT_IDENTITIES[obj] = identity
+    return identity
 
 
 def _text(widget: QWidget) -> str:
@@ -61,6 +74,7 @@ def _walk(window: QWidget, window_index: int) -> tuple[list[dict], dict[str, tup
         nodes.append(
             {
                 "id": key,
+                "instance_id": _object_identity(widget),
                 "class": type(widget).__name__,
                 "object_name": widget.objectName(),
                 "text": _text(widget),
@@ -89,6 +103,7 @@ def _walk(window: QWidget, window_index: int) -> tuple[list[dict], dict[str, tup
         nodes.append(
             {
                 "id": key,
+                "instance_id": _object_identity(action),
                 "class": "QAction",
                 "object_name": action.objectName(),
                 "text": action.text(),
@@ -164,12 +179,14 @@ class _InteractionRecorder(QObject):
 class InspectorBridge:
     """Local authenticated request endpoint, constructed in QApplication's thread."""
 
-    def __init__(self, socket_name: str, token: str) -> None:
+    def __init__(self, socket_name: str, token: str, *, active: Callable[[], bool] | None = None) -> None:
         if not socket_name or not token:
             raise ValueError("socket name and token are required")
         if socket_name in _ACTIVE_ENDPOINTS:
             raise RuntimeError("Inspector endpoint already active")
         self._token = token
+        self._active = active or (lambda: True)
+        self._closed = False
         self._server = QLocalServer()
         if not self._server.listen(socket_name):
             raise RuntimeError(f"Inspector endpoint unavailable: {self._server.errorString()}")
@@ -181,6 +198,9 @@ class InspectorBridge:
         QApplication.instance().installEventFilter(self._recorder)
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         QApplication.instance().removeEventFilter(self._recorder)
         for socket in tuple(self._connections):
             socket.disconnectFromServer()
@@ -203,6 +223,9 @@ class InspectorBridge:
                 socket.disconnectFromServer()
             return
         raw = bytes(socket.readLine())
+        if len(raw) > 65536:
+            socket.disconnectFromServer()
+            return
         try:
             request = json.loads(raw)
             if not isinstance(request, dict):
@@ -218,12 +241,19 @@ class InspectorBridge:
     def _dispatch(self, request: dict) -> dict:
         if request.get("token") != self._token:
             return {"error": "unauthorized"}
+        if self._closed or not self._active():
+            return {"error": "disabled"}
         operation = request.get("op")
         windows = _windows()
         if operation == "inspect":
             return {
                 "windows": [
-                    {"id": f"w{index}", "title": window.windowTitle(), "nodes": _walk(window, index)[0]}
+                    {
+                        "id": f"w{index}",
+                        "instance_id": _object_identity(window),
+                        "title": window.windowTitle(),
+                        "nodes": _walk(window, index)[0],
+                    }
                     for index, window in enumerate(windows)
                 ]
             }
@@ -263,6 +293,13 @@ class InspectorBridge:
                 return {"error": "unsupported_target"}
             if action == "type" and not isinstance(target, (QLineEdit, QTextEdit, QPlainTextEdit, QComboBox)):
                 return {"error": "unsupported_target"}
+            if (
+                action == "type"
+                and isinstance(target, QComboBox)
+                and not target.isEditable()
+                and target.findText(value) < 0
+            ):
+                return {"error": "unsupported_value"}
             if action == "type" and isinstance(target, QLineEdit) and target.echoMode() != QLineEdit.EchoMode.Normal:
                 return {"error": "sensitive_field"}
             if action == "key" and value not in {"Enter", "Escape", "Tab", "Backspace"}:
@@ -276,6 +313,8 @@ class InspectorBridge:
         return {"error": "unknown_operation"}
 
     def _perform(self, target: QWidget | QAction, host: QWidget, action: str, value: str, x: float, y: float) -> None:
+        if self._closed or not self._active() or sip.isdeleted(target) or sip.isdeleted(host):
+            return
         receiver = host if isinstance(target, QAction) else target
         if isinstance(target, QAbstractItemView):
             receiver = target.viewport()
@@ -300,7 +339,13 @@ class InspectorBridge:
             return
         if action == "type":
             target.setFocus()
-            QTest.keyClicks(target, value)
+            if isinstance(target, QComboBox) and not target.isEditable():
+                target.setCurrentIndex(target.findText(value))
+            else:
+                editor = target.lineEdit() if isinstance(target, QComboBox) else target
+                event = QInputMethodEvent()
+                event.setCommitString(value)
+                QApplication.sendEvent(editor, event)
         elif action == "key":
             target.setFocus()
             keys = {

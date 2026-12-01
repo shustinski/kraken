@@ -76,6 +76,7 @@ def run_manager_gui(
     if session is None:
         return 1
     startup_profile = profiling.begin_region("main_window")
+    live_host = None
     try:
         _connect_saved_server(None, service, session.principal)
         if inspector_socket and os.environ.get("KRAKEN_INSPECTOR_SERVER_USERNAME"):
@@ -93,6 +94,16 @@ def run_manager_gui(
             session_summary = f"{session.principal.display_name}\nЛокальная сессия"
         shell = ProjectManagerShell()
         shell.set_session_summary(session_summary)
+        if not inspector_socket:
+            from kraken_inspector.live_host import LiveControlHost
+            from kraken_hub.presentation.qt.parts.live_control_ui import (
+                install_live_control_action,
+                with_live_plugin_context,
+            )
+
+            live_host = LiveControlHost("hub")
+            install_live_control_action(shell, live_host)
+            plugin_launcher = with_live_plugin_context(plugin_launcher, live_host)
         from kraken_hub.presentation.qt.manager_app import DesktopController
 
         shell._desktop_controller = DesktopController(  # keep Qt slots alive
@@ -186,5 +197,7 @@ def run_manager_gui(
             if inspector is not None:
                 inspector.close()
     finally:
+        if live_host is not None:
+            live_host.close()
         if startup_profile is not None:
             startup_profile.finish(ready=False)

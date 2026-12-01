@@ -103,11 +103,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _run_desktop_ui(*, ui_only: bool, workspace_session=None) -> None:
     from neuralimage.controller import AppController
+    from kraken_inspector.live_host import plugin_live_control
 
     controller = AppController(ui_only=ui_only)
     if workspace_session is not None:
         workspace_session.attach(controller)
-    controller.exec()
+    with plugin_live_control("neuralimage"):
+        controller.exec()
 
 
 def main(argv: Sequence[str] | None = None) -> None:

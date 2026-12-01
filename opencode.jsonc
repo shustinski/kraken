@@ -7,7 +7,14 @@
         "command": ["D:\\code\\kraken\\.venv\\Scripts\\python.exe", "-m", "kraken_inspector", "--workspace", "D:\\code\\kraken"],
         "cwd": "D:\\code\\kraken",
         "protocol": "legacy",
-        "timeout": 60000
+        "timeout": {"startup": 60000, "catalog": 60000, "execution": 120000}
+      },
+      "kraken_live": {
+        "type": "local",
+        "command": ["D:\\code\\kraken\\.venv\\Scripts\\python.exe", "-m", "kraken_inspector.live_main"],
+        "cwd": "D:\\code\\kraken",
+        "protocol": "legacy",
+        "timeout": {"startup": 60000, "catalog": 60000, "execution": 120000}
       }
     }
   }

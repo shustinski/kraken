@@ -931,7 +931,10 @@ class NeuralImageTrainSession:
         action.triggered.connect(return_model)
         menu.addAction(action)
         setattr(window, "_kraken_return_action", action)
-        controller.exec()
+        from kraken_inspector.live_host import plugin_live_control
+
+        with plugin_live_control("neuralimage"):
+            controller.exec()
 
 
 def load_session_from_values(

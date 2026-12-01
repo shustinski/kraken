@@ -104,6 +104,8 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         show_started_at = perf_counter()
         window.show()
+        from kraken_inspector.live_host import plugin_live_control
+
         if startup_profile is not None:
             startup_profile.mark_interval("window_show", show_started_at)
             event_loop_started_at = perf_counter()
@@ -115,7 +117,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             from PyQt6.QtCore import QTimer
 
             QTimer.singleShot(0, _finish_startup_profile)
-        app.exec()
+        with plugin_live_control("contour"):
+            app.exec()
         from PyQt6.QtCore import QEvent
 
         window.deleteLater()

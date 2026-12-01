@@ -8,6 +8,7 @@ import subprocess
 import sys
 from importlib import metadata as importlib_metadata
 from pathlib import Path
+from typing import Mapping
 from urllib import parse as urlparse
 
 from kraken_core.plugins import (
@@ -90,6 +91,7 @@ def launch_plugin(
     plugin: PluginMetadata,
     *,
     arguments: tuple[str, ...] = (),
+    live_environment: Mapping[str, str] | None = None,
 ) -> subprocess.Popen:
     profile = profiling.begin_region("plugin_launch", label=plugin.id)
     started = False
@@ -107,6 +109,9 @@ def launch_plugin(
             env = dict(**os.environ)
             python_paths = [str(root / "src"), str(root / "plugins" / plugin.id / "src")]
             env["PYTHONPATH"] = os.pathsep.join(python_paths + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+        if live_environment and plugin.id in {"contour", "neuralimage"}:
+            env = dict(os.environ) if env is None else env
+            env.update(live_environment)
         command = build_launch_command(plugin, root=root, arguments=arguments)
         if profile is not None:
             profile.checkpoint("command_ready")

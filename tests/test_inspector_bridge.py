@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from uuid import uuid4
 
 from PyQt6.QtNetwork import QLocalSocket
@@ -68,6 +71,49 @@ def test_bridge_requires_unique_endpoint(qtbot) -> None:
             raise AssertionError("second bridge stole first endpoint")
     finally:
         bridge.close()
+
+
+def test_live_bridge_rejects_requests_after_revocation(qtbot) -> None:
+    app = QApplication.instance()
+    name = f"kraken-inspector-test-{uuid4().hex}"
+    enabled = [True]
+    bridge = InspectorBridge(name, "secret", active=lambda: enabled[0])
+    try:
+        assert "windows" in _request(app, name, {"token": "secret", "op": "inspect"})
+        enabled[0] = False
+        assert _request(app, name, {"token": "secret", "op": "inspect"})["error"] == "disabled"
+    finally:
+        bridge.close()
+
+
+def test_queued_click_does_not_run_after_control_is_revoked(qtbot) -> None:
+    app = QApplication.instance()
+    window = QMainWindow()
+    button = QPushButton("Save", window)
+    window.setCentralWidget(button)
+    qtbot.addWidget(window)
+    window.show()
+    clicked = []
+    button.clicked.connect(lambda: clicked.append(True))
+    enabled = [True]
+    bridge = InspectorBridge(f"kraken-inspector-test-{uuid4().hex}", "secret", active=lambda: enabled[0])
+    closed = False
+    try:
+        node = next(
+            node
+            for node in bridge._dispatch({"token": "secret", "op": "inspect"})["windows"][0]["nodes"]
+            if node["text"] == "Save"
+        )
+        queued = bridge._dispatch({"token": "secret", "op": "action", "id": node["id"], "action": "click"})
+        assert queued["scheduled"] is True
+        enabled[0] = False
+        bridge.close()
+        closed = True
+        app.processEvents()
+        assert clicked == []
+    finally:
+        if not closed:
+            bridge.close()
 
 
 def test_menu_action_uses_visible_menu_path(qtbot) -> None:
@@ -186,3 +232,22 @@ def test_custom_widget_accepts_point_click(qtbot) -> None:
         assert abs(points[0].y() / canvas.height() - 0.75) < 0.05
     finally:
         bridge.close()
+
+
+def test_cyrillic_input_does_not_crash_qt_process() -> None:
+    script = (
+        "from PyQt6.QtWidgets import QApplication,QLineEdit\n"
+        "from kraken_inspector.bridge import InspectorBridge\n"
+        "app=QApplication([])\n"
+        "field=QLineEdit()\n"
+        "field.show()\n"
+        "InspectorBridge._send_event(field,field,'type','тест',0.5,0.5)\n"
+        "assert field.text()=='тест',repr(field.text())\n"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", script],
+        env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+        capture_output=True,
+        timeout=10,
+    )
+    assert process.returncode == 0, process.stderr.decode("utf-8", errors="replace")

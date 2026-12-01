@@ -1,5 +1,7 @@
 # Kraken Inspector
 
+Для подключения к уже открытой рабочей сессии Kraken Hub, Contour и NeuralImage используйте отдельный [Kraken Live MCP](live-mcp.md).
+
 Development-only MCP server for exploring a real, isolated Kraken Hub. Start OpenCode in this checkout; `opencode.jsonc` launches `kraken_inspector` from the repository venv. For another MCP client, run `D:\code\kraken\.venv\Scripts\python.exe -m kraken_inspector --workspace D:\code\kraken` over JSON-lines stdio.
 
 For a server-backed run, call `start_server` with `postgres_bin` set to the directory containing `initdb.exe` and `pg_ctl.exe` (on this machine: `C:\Program Files\PostgreSQL\18\bin`). It creates a new PostgreSQL cluster, migrates it, starts the production Kraken Server composition, and registers a disposable account. Then call `launch_hub`. Without `start_server`, `launch_hub` starts a local Hub. Both modes use a new data and settings directory under `.tmp-tests/inspector` plus a random local socket and token.

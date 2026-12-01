@@ -273,10 +273,8 @@ def keep_thin_valley_components(seams: np.ndarray, max_radius: float) -> np.ndar
     count, labels = cv2.connectedComponents(binary, connectivity=8)
     if count <= 1:
         return seams
-    thickest = np.zeros(count, dtype=np.float64)
-    # connectedComponents returns CV_32S labels by default.
-    np.maximum.at(thickest, cast(NDArray[np.int32], labels).ravel(), dist.ravel())
-    keep = thickest <= float(max_radius)
+    thick_labels = labels[dist > float(max_radius)]
+    keep = np.bincount(thick_labels, minlength=count) == 0
     keep[0] = False
     return np.where(keep[labels], 255, 0).astype(np.uint8)
 

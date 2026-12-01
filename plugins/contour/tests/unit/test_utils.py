@@ -5,12 +5,26 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 
-from contour.utils import _imread_unicode_safe, scan_image_files
+from contour.utils import _imread_unicode_safe, ensure_binary_mask, scan_image_files
 
 
 class UtilsTests(unittest.TestCase):
+    def test_binary_mask_normalization_avoids_unique_on_large_masks(self) -> None:
+        mask = np.tile(np.array([0, 255], dtype=np.uint8), (2000, 1000))
+        with patch("contour.utils.np.unique", side_effect=AssertionError("expensive unique")):
+            result = ensure_binary_mask(mask)
+        np.testing.assert_array_equal(result, mask)
+
+    def test_binary_mask_normalization_preserves_two_level_and_otsu_behavior(self) -> None:
+        two_levels = np.array([[20, 70], [70, 20]], dtype=np.uint8)
+        np.testing.assert_array_equal(ensure_binary_mask(two_levels), np.full((2, 2), 255, dtype=np.uint8))
+        multilevel = np.array([[0, 20, 120, 255]], dtype=np.uint8)
+        _, expected = cv2.threshold(multilevel, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        np.testing.assert_array_equal(ensure_binary_mask(multilevel), expected)
+
     def test_imread_unicode_safe_skips_cv2_imread_for_non_ascii_paths(self) -> None:
         image_path = Path("D:/OZI/Нейронка/jpg/sample.jpg")
         decoded = np.zeros((2, 2), dtype=np.uint8)

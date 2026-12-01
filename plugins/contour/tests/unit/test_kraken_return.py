@@ -172,6 +172,30 @@ def test_cancel_or_failed_save_does_not_publish(tmp_path, workspace, choice, sav
     window.close()
 
 
+def test_closing_the_window_publishes_saved_cifs(tmp_path):
+    session = _session(tmp_path)
+    cif = session.output_directory / "a.cif"
+    cif.write_bytes(OLD_CIF)
+    editor = _Editor(cif, TransitionPromptChoice.DISCARD)
+    editor.dirty = False
+    window = _ReturnWindow(editor)
+    session.attach_return_action(window)
+    window.close()
+    result = PluginResultManifest.from_json(session.result_manifest_path.read_text(encoding="utf-8"))
+    assert result.outcome == "succeeded"
+    assert result.outputs[0].sha256 == hashlib.sha256(OLD_CIF).hexdigest()
+
+
+def test_closing_without_cifs_leaves_the_result_missing(tmp_path):
+    session = _session(tmp_path)
+    editor = _Editor(session.output_directory / "a.cif", TransitionPromptChoice.DISCARD)
+    editor.dirty = False
+    window = _ReturnWindow(editor)
+    session.attach_return_action(window)
+    window.close()
+    assert not session.result_manifest_path.exists()
+
+
 @pytest.mark.parametrize(
     "choice,expected",
     [

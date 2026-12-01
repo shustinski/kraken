@@ -33,10 +33,11 @@ def detect_metalization(
     config: MetalRecoveryConfig,
     *,
     source_image: np.ndarray | None = None,
+    defer_debug: bool = False,
 ) -> MetalDetectionResult:
     """Recognize conductors and preserve topology with an automatic dual-path mode."""
     if _requested_segmentation_strategy(config) != "auto":
-        return _detect_metalization_explicit(image, config, source_image=source_image)
+        return _detect_metalization_explicit(image, config, source_image=source_image, defer_debug=defer_debug)
 
     if image.ndim == 3:
         gray = cv2.cvtColor(ensure_uint8(image), cv2.COLOR_BGR2GRAY)
@@ -163,10 +164,12 @@ def detect_metalization(
             reference=selected,
             defer_debug=True,
         )
-        selected = materialize_debug_images(local_refined)
+        selected = local_refined
         selected_strategy = "local_adaptive_source_refined"
-        selected.debug_images.update(axis_gradient_debug_images(gray))
-    else:
+        if not defer_debug:
+            materialize_debug_images(selected)
+            selected.debug_images.update(axis_gradient_debug_images(gray))
+    elif not defer_debug:
         materialize_debug_images(selected)
 
     selected.params_snapshot = {

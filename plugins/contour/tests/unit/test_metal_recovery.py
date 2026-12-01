@@ -38,6 +38,22 @@ def test_detect_metalization_finds_bright_bar() -> None:
     assert result.debug_images.get("metal_binary_mask") is not None
 
 
+@pytest.mark.parametrize("strategy", ["gradient_watershed", "auto"])
+def test_deferred_debug_preserves_recognition_without_building_debug(strategy: str) -> None:
+    img = np.zeros((80, 120), dtype=np.uint8)
+    img[20:60, 20:100] = 200
+    config = MetalRecoveryConfig(segmentation_strategy=strategy, min_area=20.0, min_perimeter=10.0)
+
+    regular = detect_metalization(img, config)
+    deferred = detect_metalization(img, config, defer_debug=True)
+
+    assert [polygon.to_dict() for polygon in deferred.accepted] == [
+        polygon.to_dict() for polygon in regular.accepted
+    ]
+    assert "metal_binary_mask" in deferred.debug_images
+    assert "metal_gradient_x" not in deferred.debug_images
+
+
 def test_detect_metalization_includes_axis_gradient_debug_images() -> None:
     img = np.zeros((48, 64), dtype=np.uint8)
     img[:, 24:40] = 240

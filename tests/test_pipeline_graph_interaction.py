@@ -185,6 +185,35 @@ def test_delete_pipeline_step_writes_a_profile(tmp_path, monkeypatch):
     assert refreshed == ["updated board"]
 
 
+def test_continue_partial_remote_job_reopens_contour():
+    controller = LayerManagerActionMixin()
+    controller._project_id = "project"
+    job = SimpleNamespace(
+        id="job",
+        project_id="project",
+        layer_id="layer",
+        capability="frames.vectorize.v1",
+        state=SimpleNamespace(value="partial"),
+    )
+    launched = []
+    controller.service = SimpleNamespace(
+        plugin_job=lambda *_args: job,
+        is_remote_project=lambda _project_id: True,
+    )
+    controller.agent_runtime = SimpleNamespace(
+        interactive_registry=lambda _capability: "contour",
+        execution_registry=lambda _capability: "headless",
+    )
+    controller._action_availability = lambda _action: (True, "")
+    controller._error = pytest.fail
+    controller.import_partial_agent_job = lambda _job: pytest.fail("partial continue must not import")
+    controller._run_remote_interactive_job = lambda *args, **kwargs: launched.append((args, kwargs))
+    controller._layer_manager_action(
+        "layer", PipelineNode("job", "Step", "job", details={"job_id": "job"}), "continue_pipeline_step"
+    )
+    assert launched == [((job,), {"registry": "contour"})]
+
+
 def test_continue_opens_existing_waiting_job():
     controller = LayerManagerActionMixin()
     controller._project_id = "project"

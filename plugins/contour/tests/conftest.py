@@ -23,6 +23,7 @@ FAST_TEST_FILES = frozenset(
     {
         "test_app_startup.py",
         "test_application_window_sizing.py",
+        "test_batch_discards_polygons.py",
         "test_batch_memory.py",
         "test_batch_pause.py",
         "test_batch_processor.py",
@@ -40,6 +41,7 @@ FAST_TEST_FILES = frozenset(
         "test_recognition_file_switch.py",
         "test_i18n.py",
         "test_icon_set.py",
+        "test_kraken_return.py",
         "test_local_batch_resume.py",
         "test_logging.py",
         "test_processing_v2.py",

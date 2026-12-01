@@ -156,8 +156,13 @@ def ensure_binary_mask(image: np.ndarray) -> np.ndarray:
         gray = cv2.cvtColor(gray, cv2.COLOR_BGRA2GRAY)
     elif gray.ndim == 3:
         gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
-    unique_values = np.unique(gray)
-    if unique_values.size <= 2:
+    if gray.size == 0:
+        return np.where(gray > 0, 255, 0).astype(np.uint8)
+    if gray.ndim == 2:
+        histogram = cv2.calcHist([gray], [0], None, [256], [0, 256])
+        if np.count_nonzero(histogram) <= 2:
+            return cv2.compare(gray, 0, cv2.CMP_GT)
+    elif np.unique(gray).size <= 2:
         return np.where(gray > 0, 255, 0).astype(np.uint8)
     _, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
     return mask

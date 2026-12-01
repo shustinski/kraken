@@ -145,7 +145,7 @@ def _process_image_path_impl(
         raise_if_preview_cancelled()
         phase_started = perf_counter()
         polygons, mask, metal_debug_extra, metal_overlays = _run_structural_metal_recovery(
-            source, preprocessed, contour_settings
+            source, preprocessed, contour_settings, include_debug=include_images_in_result
         )
         if timing is not None:
             timing.contour_extraction_ms += (perf_counter() - phase_started) * 1000.0
@@ -188,7 +188,7 @@ def _process_image_path_impl(
             debug_gradient_maps = {**base_metal_maps, **extra_maps}
         except Exception:  # pragma: no cover - defensive: debug never breaks processing
             debug_gradient_maps = dict(base_metal_maps)
-    if metal_debug_extra and "mask" not in debug_gradient_maps:
+    if include_images_in_result and metal_debug_extra and "mask" not in debug_gradient_maps:
         debug_gradient_maps["mask"] = ensure_binary_mask(mask)
     recognition_base = [polygon.clone() for polygon in polygons]
     polygons = offset_conductor_polygons(

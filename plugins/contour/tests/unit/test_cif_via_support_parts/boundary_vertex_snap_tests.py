@@ -83,3 +83,47 @@ class BoundaryVertexSnapTests(unittest.TestCase):
             + (neighbor[1][1] - center_hole[neighbor[3]][1]) ** 2,
             2500.0,
         )
+
+    def test_slit_search_skips_segments_that_cross_outside_material(self) -> None:
+        from shapely import make_valid
+        from shapely.geometry import LineString
+        from shapely.geometry import Polygon as ShapelyPolygon
+
+        from contour.serializers import _ring_with_orientation, _select_vertex_slit_for_hole
+
+        # Narrow gap: dozens of vertices on the opposite arm are closer than any
+        # vertex of this arm, but the straight slit leaves the metal.
+        right_arm = [(36.0, float(y)) for y in range(40, 200)]
+        outer = _ring_with_orientation(
+            [
+                (0.0, 0.0),
+                (100.0, 0.0),
+                (100.0, 200.0),
+                *reversed(right_arm),
+                (30.0, 40.0),
+                (30.0, 200.0),
+                (0.0, 200.0),
+            ],
+            positive_area=True,
+        )
+        hole = _ring_with_orientation(
+            [(18.0, 150.0), (26.0, 150.0), (26.0, 158.0), (18.0, 158.0)],
+            positive_area=False,
+        )
+        parent_solid = make_valid(ShapelyPolygon(outer, holes=[hole]))
+        covers_calls = {"count": 0}
+        original_covers = parent_solid.covers
+
+        class _CountingSolid:
+            boundary = parent_solid.boundary
+
+            @staticmethod
+            def covers(other: object) -> bool:
+                covers_calls["count"] += 1
+                return bool(original_covers(other))
+
+        selected = _select_vertex_slit_for_hole(hole, _CountingSolid(), outer=outer)
+        self.assertIsNotNone(selected)
+        self.assertLess(selected[1][0], 31.0)
+        self.assertTrue(original_covers(LineString([selected[1], hole[selected[3]]])))
+        self.assertLess(covers_calls["count"], 40)

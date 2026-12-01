@@ -105,12 +105,16 @@ def test_contour_batch_request_preserves_server_loader_across_serialization(monk
         save_options={"save_cif": True},
         display_settings={},
         image_loader=AssetImageLoader(source, tmp_path / "virtual"),
+        profile_functions=True,
     )
     restored = pickle.loads(pickle.dumps(request))
     result = process_batch_chunk(restored)
     assert len(result.metadata) == 1
     assert result.metadata[0].error is None
     assert result.metadata[0].saved_files["cif"]
+    assert len(result.asset_profiles) == 1
+    assert result.asset_profiles[0].bytes_received == len(image_bytes())
+    assert result.asset_profiles[0].decode_ms >= 0
     assert not path.exists()
 
 

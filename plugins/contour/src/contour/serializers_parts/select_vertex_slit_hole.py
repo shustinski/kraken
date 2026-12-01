@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from math import floor
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -13,6 +14,123 @@ from contour.serializers_parts.boundary_vertices_by_distance import (
     _rightmost_point_index,
 )
 from contour.serializers_parts.module_state import _BOUNDARY_SNAP_NEIGHBOR_WINDOW
+
+_BOUNDARY_CELL_PX = 32.0
+_BOUNDARY_ORIENTATION_EPS = 1e-9
+_CACHED_BOUNDARY_GEOMETRY: object | None = None
+_CACHED_BOUNDARY_INDEX: "_BoundaryEdgeIndex | None" = None
+
+
+class _BoundaryEdgeIndex:
+    """Edges of one polygon boundary, grouped so a slit can reject crossings locally."""
+
+    def __init__(self, geometry: object) -> None:
+        self._edges: list[tuple[float, float, float, float]] = []
+        self._overflow: list[int] = []
+        self._cells: dict[tuple[int, int], list[int]] = {}
+        boundary = getattr(geometry, "boundary", None)
+        if boundary is None or boundary.is_empty:
+            return
+        for line in _boundary_lines(boundary):
+            coordinates = list(line.coords)
+            for start, end in zip(coordinates, coordinates[1:], strict=False):
+                self._add_edge(float(start[0]), float(start[1]), float(end[0]), float(end[1]))
+
+    def crosses(self, start: tuple[float, float], end: tuple[float, float]) -> bool:
+        """True when the open segment properly crosses a boundary edge.
+
+        A crossing cannot be covered by the polygon. Touches and collinear
+        overlaps stay undecided so the exact cover test still runs.
+        """
+        if not self._edges:
+            return False
+        seen: set[int] = set()
+        for edge_index in self._candidate_edges(start, end):
+            if edge_index in seen:
+                continue
+            seen.add(edge_index)
+            if _segments_properly_cross(start, end, self._edges[edge_index]):
+                return True
+        return False
+
+    def _add_edge(self, x1: float, y1: float, x2: float, y2: float) -> None:
+        edge_index = len(self._edges)
+        self._edges.append((x1, y1, x2, y2))
+        ix0, ix1, iy0, iy1 = _cell_span(x1, y1, x2, y2)
+        span = (ix1 - ix0 + 1) * (iy1 - iy0 + 1)
+        if span > 48:
+            self._overflow.append(edge_index)
+            return
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                self._cells.setdefault((ix, iy), []).append(edge_index)
+
+    def _candidate_edges(self, start: tuple[float, float], end: tuple[float, float]) -> list[int]:
+        ix0, ix1, iy0, iy1 = _cell_span(start[0], start[1], end[0], end[1])
+        found = list(self._overflow)
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                found.extend(self._cells.get((ix, iy), ()))
+        return found
+
+
+def _boundary_lines(boundary: object) -> list[object]:
+    geometry_type = getattr(boundary, "geom_type", "")
+    if geometry_type == "LineString":
+        return [boundary]
+    if geometry_type == "MultiLineString":
+        return list(boundary.geoms)
+    if geometry_type == "GeometryCollection":
+        lines: list[object] = []
+        for part in boundary.geoms:
+            lines.extend(_boundary_lines(part))
+        return lines
+    return []
+
+
+def _cell_span(x1: float, y1: float, x2: float, y2: float) -> tuple[int, int, int, int]:
+    inverse = 1.0 / _BOUNDARY_CELL_PX
+    return (
+        floor(min(x1, x2) * inverse),
+        floor(max(x1, x2) * inverse),
+        floor(min(y1, y2) * inverse),
+        floor(max(y1, y2) * inverse),
+    )
+
+
+def _boundary_edge_index(geometry: object) -> _BoundaryEdgeIndex:
+    global _CACHED_BOUNDARY_GEOMETRY, _CACHED_BOUNDARY_INDEX
+    if _CACHED_BOUNDARY_GEOMETRY is geometry and _CACHED_BOUNDARY_INDEX is not None:
+        return _CACHED_BOUNDARY_INDEX
+    index = _BoundaryEdgeIndex(geometry)
+    _CACHED_BOUNDARY_GEOMETRY = geometry
+    _CACHED_BOUNDARY_INDEX = index
+    return index
+
+
+def _orientation(start: tuple[float, float], end: tuple[float, float], point: tuple[float, float]) -> float:
+    return (end[0] - start[0]) * (point[1] - start[1]) - (end[1] - start[1]) * (point[0] - start[0])
+
+
+def _segments_properly_cross(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    edge: tuple[float, float, float, float],
+) -> bool:
+    other_start = (edge[0], edge[1])
+    other_end = (edge[2], edge[3])
+    first = _orientation(start, end, other_start)
+    second = _orientation(start, end, other_end)
+    third = _orientation(other_start, other_end, start)
+    fourth = _orientation(other_start, other_end, end)
+    if (
+        abs(first) <= _BOUNDARY_ORIENTATION_EPS
+        or abs(second) <= _BOUNDARY_ORIENTATION_EPS
+        or abs(third) <= _BOUNDARY_ORIENTATION_EPS
+        or abs(fourth) <= _BOUNDARY_ORIENTATION_EPS
+    ):
+        return False
+    return (first > 0.0) != (second > 0.0) and (third > 0.0) != (fourth > 0.0)
 
 
 def _select_vertex_slit_for_hole(
@@ -31,6 +149,7 @@ def _select_vertex_slit_for_hole(
 
     from shapely.geometry import LineString
 
+    boundary_edges = _boundary_edge_index(parent_solid)
     targets: list[tuple[int, list[tuple[float, float]]]] = [(-1, outer)]
     if linked_hole_rings:
         targets.extend(linked_hole_rings)
@@ -76,6 +195,8 @@ def _select_vertex_slit_for_hole(
                 distance_squared = _point_distance_squared(hole_anchor, target_anchor)
                 if best is not None and distance_squared >= best[0]:
                     break
+                if boundary_edges.crosses(hole_anchor, target_anchor):
+                    continue
                 if not parent_solid.covers(LineString([target_anchor, hole_anchor])):
                     continue
                 best = (

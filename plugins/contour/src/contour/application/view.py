@@ -646,6 +646,15 @@ class ContourMainView(QMainWindow):
             if getattr(self._widget, "_closing", False):
                 QTimer.singleShot(50, self.close)
             return
+        session = getattr(self, "_kraken_session", None)
+        publish = getattr(session, "publish_saved_results", None)
+        if publish is not None:
+            try:
+                publish()
+            except OSError:
+                import logging
+
+                logging.getLogger(__name__).exception("Could not write the Kraken result while closing Contour")
         self._save_window_layout()
         super().closeEvent(event)
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -15,6 +16,7 @@ from contour.vision.metal_recovery.gradient_watershed import (
     gradient_watershed_mask,
     intensity_class_limits,
     keep_rim_lined_seeds,
+    keep_thin_valley_components,
     narrow_valley_seeds,
 )
 from contour.vision.metal_recovery.seeded_segmentation import (
@@ -42,6 +44,18 @@ REGRESSION_CONFIG = GradientWatershedConfig(
     valley_span_px=5,
     valley_depth=45.0,
 )
+
+
+def test_keep_thin_valley_components_avoids_per_pixel_maximum(monkeypatch) -> None:
+    seams = np.zeros((32, 32), dtype=np.uint8)
+    seams[2:20, 2:3] = 255
+    seams[2:20, 10:20] = 255
+    monkeypatch.setattr(np, "maximum", SimpleNamespace(at=lambda *_args: pytest.fail("expensive maximum.at")))
+
+    result = keep_thin_valley_components(seams, max_radius=2.0)
+
+    assert np.array_equal(result[2:20, 2:3], seams[2:20, 2:3])
+    assert not np.any(result[:, 10:20])
 
 
 def _rim_lit_trace(canvas: np.ndarray, x0: int, x1: int) -> None:

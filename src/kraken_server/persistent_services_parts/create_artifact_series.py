@@ -1,5 +1,6 @@
 """persistent_services: create artifact series."""
 from __future__ import annotations
+import threading
 from collections.abc import Iterable, Mapping
 from typing import Any
 from uuid import uuid4
@@ -27,6 +28,27 @@ from kraken_server.persistent_services_parts.layer_source_scan import _project_i
 
 
 class CreateArtifactSeriesMixin:
+    _version_cache_init = threading.Lock()
+
+    def _artifact_version_cache(self) -> tuple[dict[tuple[str, str], dict[str, Any]], threading.Lock]:
+        cache = getattr(self, "_artifact_version_read_cache", None)
+        if cache is None:
+            with self._version_cache_init:
+                cache = getattr(self, "_artifact_version_read_cache", None)
+                if cache is None:
+                    cache = {}
+                    self._artifact_version_read_cache = cache
+                    self._artifact_version_read_lock = threading.Lock()
+        return cache, self._artifact_version_read_lock
+
+    @staticmethod
+    def _copy_version_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+        copied = dict(payload)
+        blob = copied.get("blob")
+        if isinstance(blob, Mapping):
+            copied["blob"] = dict(blob)
+        return copied
+
     def list_artifact_series(
         self,
         project_id: str,
@@ -78,6 +100,12 @@ class CreateArtifactSeriesMixin:
         return None if value is None else encode_model(value)
 
     def get_artifact_version(self, project_id: str, version_id: str) -> dict[str, Any]:
+        cache, lock = self._artifact_version_cache()
+        key = (project_id, version_id)
+        with lock:
+            cached = cache.get(key)
+        if cached is not None:
+            return self._copy_version_payload(cached)
         self.get_project(project_id)
         try:
             identifier = ArtifactVersionId(validate_uuid(version_id, field="version_id"))
@@ -89,7 +117,12 @@ class CreateArtifactSeriesMixin:
         series = self.projections.get_artifact_series(version.series_id)
         if series is None or str(series.project_id) != project_id:
             raise NotFoundError("Artifact version was not found in this project")
-        return encode_model(version)
+        encoded = encode_model(version)
+        with lock:
+            if len(cache) >= 8192:
+                cache.clear()
+            cache[key] = encoded
+        return self._copy_version_payload(encoded)
 
     def create_artifact_series(
         self,

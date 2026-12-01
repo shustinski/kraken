@@ -12,6 +12,7 @@ import zipfile
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
+from time import perf_counter
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
@@ -429,17 +430,23 @@ def build_http_context(
         return identity, project_id
 
     def agent_identity(request: Request, authorization: str | None = Header(default=None)) -> Any:
-        if not authorization or not authorization.startswith("Bearer "):
-            raise HTTPException(status_code=401, detail="Agent authentication required")
-        token = authorization.removeprefix("Bearer ").strip()
-        identity = None if agent_token_store is None else agent_token_store.resolve(token)
-        if identity is None and not token.startswith("kat_") and request.path_params.get("job_id"):
-            return desktop_identity(request, principal(authorization), str(request.path_params["job_id"]))[0]
-        if identity is None:
-            raise HTTPException(status_code=401, detail="Agent token is invalid or revoked")
-        from dataclasses import replace
-        note_agent(identity.name)
-        return replace(identity, lease_claim=request.headers.get("X-Kraken-Lease-Claim"))
+        profiling = request.headers.get("X-Kraken-Profile-Input") == "1"
+        started = perf_counter() if profiling else 0.0
+        try:
+            if not authorization or not authorization.startswith("Bearer "):
+                raise HTTPException(status_code=401, detail="Agent authentication required")
+            token = authorization.removeprefix("Bearer ").strip()
+            identity = None if agent_token_store is None else agent_token_store.resolve(token)
+            if identity is None and not token.startswith("kat_") and request.path_params.get("job_id"):
+                return desktop_identity(request, principal(authorization), str(request.path_params["job_id"]))[0]
+            if identity is None:
+                raise HTTPException(status_code=401, detail="Agent token is invalid or revoked")
+            from dataclasses import replace
+            note_agent(identity.name)
+            return replace(identity, lease_claim=request.headers.get("X-Kraken-Lease-Claim"))
+        finally:
+            if profiling:
+                request.state.kraken_input_auth_ms = (perf_counter() - started) * 1000.0
 
     def command_context(
         actor: SessionPrincipal,

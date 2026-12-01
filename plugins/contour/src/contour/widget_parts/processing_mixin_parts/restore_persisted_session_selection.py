@@ -25,20 +25,13 @@ class RestorePersistedSessionSelectionMixin:
         install_produced_recognition_for_switch(self._workspace, catalog, image_path)
 
     def _on_batch_result(self: Any, result) -> None:
-        polygons = list(getattr(result, "polygons", []) or [])
-        if not getattr(result, "error", None):
-            self._remember_produced_recognition(result.image_path, polygons)
-            current = self._workspace.current_image_path
-            if current and str(Path(current)) == str(Path(result.image_path)):
-                self._show_produced_recognition_for_current_file(result.image_path)
-                if hasattr(self, "_sync_current_state_views"):
-                    self._sync_current_state_views(preserve_view=True, sync_neighbors=False)
-        self.imageProcessed.emit(result.image_path, polygons)
+        # Polygons stay in the CIF written for this frame. Keeping them here
+        # retains every recognized frame until the job can no longer finish.
         self._append_log(
             self._tr(
                 "batch_result_log",
                 image_name=Path(result.image_path).name,
-                count=int(getattr(result, "polygon_count", len(polygons))),
+                count=int(getattr(result, "polygon_count", 0)),
             )
         )
 
@@ -60,7 +53,14 @@ class RestorePersistedSessionSelectionMixin:
             from contour.managed_batch_ui import on_managed_batch_finished
 
             on_managed_batch_finished(self)
+        self._reload_recognized_vectors()
         self.batchFinished.emit()
+
+    def _reload_recognized_vectors(self: Any) -> None:
+        output = self.output_dir_edit.text().strip()
+        if not output or not Path(output).is_dir():
+            return
+        self.set_cif_directory(output)
 
     def _on_batch_error(self: Any, image_path: str, message: str) -> None:
         self._append_log(self._tr("batch_error_log", image_name=Path(image_path).name, message=message))

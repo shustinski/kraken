@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import cProfile
 import gc
 import os
+import pstats
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import perf_counter
 from typing import Any
 
 import cv2
 import numpy as np
+from kraken_core.asset_source import AssetDownloadProfile
 
 from .application.processing import (
     BatchFrameTiming,
@@ -18,6 +21,7 @@ from .application.processing import (
     SaveOptions,
 )
 from .application.use_cases.processing import process_image_path_timed
+from .infrastructure.image_source import AssetImageLoader
 from .pipeline import PreprocessingPipeline
 from .utils import load_image_color
 
@@ -32,6 +36,7 @@ class BatchChunkRequest:
     save_options: dict[str, Any]
     display_settings: dict[str, Any]
     image_loader: Callable[[str], np.ndarray] | None = None
+    profile_functions: bool = False
 
 
 @dataclass(slots=True)
@@ -52,6 +57,8 @@ class BatchChunkResult:
     chunk_id: int
     metadata: list[BatchImageMetadata] = field(default_factory=list)
     diagnostics: BatchChunkDiagnostics | None = None
+    function_stats: list[tuple[tuple[str, int, str], int, int, float, float]] = field(default_factory=list)
+    asset_profiles: list[AssetDownloadProfile] = field(default_factory=list)
 
 
 def configure_worker_runtime() -> None:
@@ -96,7 +103,14 @@ def process_batch_chunk(
     contour_settings = ContourExtractionSettings.from_dict(request.contour_settings)
     save_options = SaveOptions.from_dict(request.save_options)
     display_settings = DisplaySettings.from_dict(request.display_settings)
+    asset_profiles: list[AssetDownloadProfile] = []
+    image_loader = request.image_loader or load_image_color
+    if request.profile_functions and isinstance(image_loader, AssetImageLoader):
+        image_loader = replace(image_loader, profile_callback=asset_profiles.append)
 
+    profiler = cProfile.Profile() if request.profile_functions else None
+    if profiler is not None:
+        profiler.enable()
     for image_path in request.image_paths:
         if cancel_event is not None and cancel_event.is_set():
             break
@@ -110,13 +124,12 @@ def process_batch_chunk(
                 save_options=save_options,
                 display_settings=display_settings,
                 pipeline=pipeline,
-                image_loader=request.image_loader or load_image_color,
+                image_loader=image_loader,
             )
             metadata.append(
                 BatchImageMetadata(
                     image_path=image_path,
                     polygon_count=len(result.polygons),
-                    polygons=[polygon.clone() for polygon in result.polygons],
                     saved_files=dict(result.saved_files),
                     timing=timing,
                     worker_pid=worker_pid,
@@ -137,6 +150,15 @@ def process_batch_chunk(
             busy_ms += (perf_counter() - frame_started) * 1000.0
             _increment_batch_progress(progress_counter, progress_lock)
 
+    if profiler is not None:
+        profiler.disable()
+        function_stats = [
+            (key, calls, primitive_calls, own_seconds, cumulative_seconds)
+            for key, (calls, primitive_calls, own_seconds, cumulative_seconds, _callers)
+            in pstats.Stats(profiler).stats.items()
+        ]
+    else:
+        function_stats = []
     gc.collect()
     wall_ms = (perf_counter() - wall_started) * 1000.0
     cpu_after = _cpu_times(process)
@@ -151,7 +173,13 @@ def process_batch_chunk(
         cpu_user_seconds=_cpu_delta(cpu_before, cpu_after, 0),
         cpu_system_seconds=_cpu_delta(cpu_before, cpu_after, 1),
     )
-    return BatchChunkResult(chunk_id=request.chunk_id, metadata=metadata, diagnostics=diagnostics)
+    return BatchChunkResult(
+        chunk_id=request.chunk_id,
+        metadata=metadata,
+        diagnostics=diagnostics,
+        function_stats=function_stats,
+        asset_profiles=asset_profiles,
+    )
 
 
 def _current_process() -> Any | None:

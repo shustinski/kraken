@@ -330,6 +330,22 @@ class ContourKrakenSession:
         _atomic_write(self.result_manifest_path, resolved.to_json())
         return resolved
 
+    def publish_saved_results(self) -> bool:
+        """Write result.json from CIFs already on disk, including a partial set.
+
+        Closing the window is the end of the interactive job. Kraken reads
+        result.json after the process exits, so a close without the return
+        action would otherwise fail with a missing-file error.
+        """
+        path = self.result_manifest_path
+        if path.exists() or path.is_symlink():
+            return False
+        try:
+            self.write_result()
+        except KrakenBridgeError:
+            return False
+        return True
+
     def attach_return_action(self, window: object) -> None:
         """Install an explicit UI callback without coupling to project storage."""
 
@@ -338,6 +354,7 @@ class ContourKrakenSession:
 
         if not isinstance(window, QMainWindow):
             raise TypeError("Contour Kraken bridge requires a QMainWindow")
+        window._kraken_session = self
         window._pending_persisted_session_restore = False
         # Staging names contain coordinates, not unique numeric frame suffixes.
         # Always use the manifest identity, including for local Agent jobs.

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 import logging
 import mimetypes
@@ -42,6 +43,16 @@ from .jobs import DurableJobStore, StagingWorkspace
 from .runner import PluginRegistry, SubprocessPluginRunner
 
 LOGGER = logging.getLogger(__name__)
+_OUTPUT_UPLOAD_BATCH = 64
+_OUTPUT_UPLOAD_PARALLEL = 8
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingOutput:
+    output_id: str
+    sha256: str
+    path: Path
+    size_bytes: int
 
 
 class ServerAgentWorker:
@@ -220,6 +231,84 @@ class ServerAgentWorker:
                     "upload_token": str(transfer["token"]),
                 },
             )
+
+    def _publish_plugin_outputs(self, job_id: str, workspace: StagingWorkspace, outputs: Any) -> None:
+        pending: list[_PendingOutput] = []
+        for output in outputs:
+            relative_path = getattr(output, "relative_path", None)
+            sha256 = getattr(output, "sha256", None)
+            output_id = getattr(output, "output_id", getattr(output, "asset_id", None))
+            if not relative_path or not sha256 or not output_id:
+                continue
+            path = workspace.path / relative_path
+            with open_regular_read(path, root=workspace.path) as stream:
+                size_bytes = os.fstat(stream.fileno()).st_size
+            pending.append(_PendingOutput(str(output_id), str(sha256), path, size_bytes))
+        for start in range(0, len(pending), _OUTPUT_UPLOAD_BATCH):
+            self._upload_output_batch(job_id, workspace, pending[start : start + _OUTPUT_UPLOAD_BATCH])
+
+    def _upload_output_batch(self, job_id: str, workspace: StagingWorkspace, items: list[_PendingOutput]) -> None:
+        endpoint = f"/api/v1/agent/jobs/{job_id}/output-upload-batches"
+        payload = {
+            "items": [
+                {"output_id": item.output_id, "sha256": item.sha256, "size_bytes": item.size_bytes} for item in items
+            ]
+        }
+        try:
+            transfer = self._request("POST", endpoint, payload)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            self._upload_outputs_individually(job_id, workspace, items)
+            return
+        if str(transfer.get("mode", "proxy")) != "gateway":
+            self._upload_outputs_individually(job_id, workspace, items)
+            return
+        tickets = {str(row["output_id"]): row for row in transfer.get("items", [])}
+        if set(tickets) != {item.output_id for item in items}:
+            raise RuntimeError("Server returned upload tickets for a different batch")
+
+        def send(item: _PendingOutput) -> dict[str, Any]:
+            ticket = tickets[item.output_id]
+            self._put_gateway_blob(str(ticket["url"]), str(ticket["token"]), item, workspace.path)
+            return {
+                "output_id": item.output_id,
+                "sha256": item.sha256,
+                "size_bytes": item.size_bytes,
+                "upload_token": str(ticket["token"]),
+            }
+
+        workers = min(_OUTPUT_UPLOAD_PARALLEL, len(items))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            completed = list(pool.map(send, items))
+        self._request("POST", endpoint + "/complete", {"items": completed})
+
+    def _upload_outputs_individually(
+        self, job_id: str, workspace: StagingWorkspace, items: list[_PendingOutput]
+    ) -> None:
+        for item in items:
+            self._upload(
+                f"/api/v1/agent/jobs/{job_id}/outputs/{item.output_id}?"
+                + urllib.parse.urlencode({"sha256": item.sha256}),
+                item.path,
+                staging_root=workspace.path,
+            )
+
+    def _put_gateway_blob(self, url: str, token: str, item: _PendingOutput, root: Path) -> None:
+        with open_regular_read(item.path, root=root) as stream:
+            request = urllib.request.Request(
+                url,
+                data=stream,
+                method="PUT",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(item.size_bytes),
+                },
+            )
+            with urllib.request.urlopen(request, timeout=120) as response:
+                response.read()
 
     def _transport_manifest(self, manifest: PluginJobManifestV1, workspace: StagingWorkspace) -> PluginJobManifest:
         stream_inputs = manifest.parameters.get("input_transport") == "server"
@@ -622,17 +711,7 @@ class ServerAgentWorker:
                 self._request("POST", f"/api/v1/agent/jobs/{job_id}/publications", result.to_payload())
                 return self._request("POST", f"/api/v1/agent/jobs/{job_id}/complete", {})
             outputs = getattr(result, "outputs", getattr(result, "results", ()))
-            for output in outputs:
-                relative_path = getattr(output, "relative_path", None)
-                sha256 = getattr(output, "sha256", None)
-                output_id = getattr(output, "output_id", getattr(output, "asset_id", None))
-                if relative_path and sha256 and output_id:
-                    self._upload(
-                        f"/api/v1/agent/jobs/{job_id}/outputs/{output_id}?"
-                        + urllib.parse.urlencode({"sha256": sha256}),
-                        workspace.path / relative_path,
-                        staging_root=workspace.path,
-                    )
+            self._publish_plugin_outputs(job_id, workspace, outputs)
             self._request(
                 "POST",
                 f"/api/v1/agent/jobs/{job_id}/publications",

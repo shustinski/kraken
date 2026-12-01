@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -62,6 +63,10 @@ class PostgresAgentGateway:
             sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         )
         self.admission = QueueAdmission(self.jobs, resource_budget or QueueResourceBudget.from_environment())
+        # Job payloads are immutable after enqueue and can list every frame.
+        # Download of one frame must not reload and revalidate that document.
+        self._job_manifest_cache: dict[str, tuple[str, str, Any]] = {}
+        self._job_manifest_lock = threading.Lock()
         self.publications = sa.Table(
             "agent_job_publications",
             self.metadata,
@@ -325,6 +330,55 @@ class PostgresAgentGateway:
             ),
         }
 
+    def resume_partial(self, agent: AgentIdentity, *, job_id: str, seconds: int = 60) -> dict[str, Any] | None:
+        """Lease a finished desktop attempt again so the user can keep working.
+
+        The previous publication is dropped. Contour republishes whatever is
+        complete after this attempt, and a still-live lease is left alone.
+        """
+        import sqlalchemy as sa
+
+        with self.engine.begin() as connection:
+            self.admission.lock(connection)
+            now = datetime.now(UTC)
+            row = connection.execute(
+                sa.select(self.jobs).where(self.jobs.c.job_id == job_id).with_for_update()
+            ).mappings().one_or_none()
+            if row is None or row["state"] not in {"completed", "failed", "queued", "leased"}:
+                return None
+            until = row["lease_until"]
+            if until is not None and until.tzinfo is None:
+                until = until.replace(tzinfo=UTC)
+            if row["state"] == "leased" and until is not None and until > now:
+                return None
+            lease_until = now + timedelta(seconds=max(15, min(int(seconds), 300)))
+            claim = secrets.token_urlsafe(32)
+            connection.execute(sa.delete(self.publications).where(self.publications.c.job_id == job_id))
+            connection.execute(
+                sa.update(self.jobs)
+                .where(self.jobs.c.job_id == job_id)
+                .values(
+                    state="leased",
+                    lease_owner=agent.token_id,
+                    lease_claim=claim,
+                    lease_until=lease_until,
+                    lease_attempts=self.jobs.c.lease_attempts + 1,
+                    last_error=None,
+                    updated_at=now,
+                )
+            )
+            enqueue_notice(connection, str(row["project_id"]), "job.state_changed", "job", job_id)
+            payload = row["payload"]
+            execution_state = row["execution_state"]
+        return {
+            "job_id": str(job_id),
+            "lease_until": lease_until.isoformat(),
+            "lease_claim": claim,
+            "manifest": dict(payload.get("native_manifest", payload)),
+            "execution_state": dict(execution_state or {}),
+            "result_ready": False,
+        }
+
     def save_execution_state(self, job_id: str, agent: AgentIdentity, payload: dict) -> None:
         import sqlalchemy as sa
         from kraken_core.job_recovery import execution_state
@@ -480,28 +534,61 @@ class PostgresAgentGateway:
         }
 
     def manifest(self, job_id: str, agent: AgentIdentity):
+        cached = self._cached_manifest(job_id, agent)
+        if cached is not None and self._lease_is_current(job_id, agent):
+            return cached
         with self.engine.connect() as connection:
             payload = self._require_lease(connection, job_id, agent, lock=False)
+        decoded = self._decode_job_payload(payload)
+        with self._job_manifest_lock:
+            self._job_manifest_cache[job_id] = (agent.token_id, agent.lease_claim or "", decoded)
+        return decoded
+
+    def _cached_manifest(self, job_id: str, agent: AgentIdentity) -> Any | None:
+        with self._job_manifest_lock:
+            cached = self._job_manifest_cache.get(job_id)
+        if cached is None:
+            return None
+        owner, claim, decoded = cached
+        if owner != agent.token_id or claim != agent.lease_claim:
+            return None
+        return decoded
+
+    def _lease_is_current(self, job_id: str, agent: AgentIdentity) -> bool:
+        import sqlalchemy as sa
+
+        self._require_lease_claim(agent)
+        with self.engine.connect() as connection:
+            row = connection.execute(
+                sa.select(
+                    self.jobs.c.state,
+                    self.jobs.c.lease_owner,
+                    self.jobs.c.lease_claim,
+                    self.jobs.c.lease_until,
+                ).where(self.jobs.c.job_id == job_id)
+            ).mappings().one_or_none()
+        self._reject_stale_lease(row, agent)
+        return True
+
+    @staticmethod
+    def _decode_job_payload(payload: Mapping[str, Any]) -> Any:
         if payload.get("kind") == "analysis":
             from kraken_core.analysis_run_protocol import AnalysisPartitionJobManifest
 
             return AnalysisPartitionJobManifest.from_payload(payload["native_manifest"])
         if payload.get("kind") == "stitch":
             from kraken_core.plugin_protocol import PluginJobManifestV2
+
             return PluginJobManifestV2.from_dict(payload["native_manifest"])
         return decode_model(PluginJobManifestV1, payload)
 
-    def _require_lease(
-        self, connection: Any, job_id: str, agent: AgentIdentity, *, lock: bool = True
-    ) -> dict[str, Any]:
-        import sqlalchemy as sa
-
+    @staticmethod
+    def _require_lease_claim(agent: AgentIdentity) -> None:
         if not agent.lease_claim:
             raise PermissionError("Lease claim required: update the Agent/Hub client and acquire a new lease")
-        statement = sa.select(self.jobs).where(self.jobs.c.job_id == job_id)
-        if lock:
-            statement = statement.with_for_update()
-        row = connection.execute(statement).mappings().one_or_none()
+
+    @staticmethod
+    def _reject_stale_lease(row: Mapping[str, Any] | None, agent: AgentIdentity) -> None:
         expiry = None if row is None else row["lease_until"]
         if expiry is not None and expiry.tzinfo is None:
             expiry = expiry.replace(tzinfo=UTC)
@@ -516,6 +603,18 @@ class PostgresAgentGateway:
             or expiry <= datetime.now(UTC)
         ):
             raise PermissionError("Agent lease expired or claim superseded; acquire a new lease")
+
+    def _require_lease(
+        self, connection: Any, job_id: str, agent: AgentIdentity, *, lock: bool = True
+    ) -> dict[str, Any]:
+        import sqlalchemy as sa
+
+        self._require_lease_claim(agent)
+        statement = sa.select(self.jobs).where(self.jobs.c.job_id == job_id)
+        if lock:
+            statement = statement.with_for_update()
+        row = connection.execute(statement).mappings().one_or_none()
+        self._reject_stale_lease(row, agent)
         return dict(row["payload"])
 
     def _enqueue_job_notice(self, connection: Any, job_id: str) -> None:
@@ -590,58 +689,85 @@ class PostgresAgentGateway:
             raise RuntimeError("Stored Agent output size does not match the completed upload")
         return self._record_output(job_id, output_id, StoredContent(reference, already_existed=True), agent)
 
+    def register_outputs(
+        self,
+        job_id: str,
+        agent: AgentIdentity,
+        items: list[tuple[str, str, int]],
+    ) -> dict[str, Any]:
+        """Register a batch of blobs already stored by the gateway, in one lease check."""
+        if not items:
+            raise RuntimeError("An output batch is empty")
+        self.manifest(job_id, agent)
+        staged: list[tuple[str, BlobRef]] = []
+        for output_id, digest, size_bytes in items:
+            reference = self.blobs.stat(BlobRef(digest, int(size_bytes)))
+            if reference.sha256 != digest or reference.size_bytes != int(size_bytes):
+                raise RuntimeError("Stored Agent output size does not match the completed upload")
+            staged.append((output_id, reference))
+        with self.engine.begin() as connection:
+            self._require_lease(connection, job_id, agent)
+            for output_id, reference in staged:
+                self._write_output(connection, job_id, output_id, reference.sha256, reference.size_bytes)
+        return {"registered": len(staged)}
+
     def _record_output(
         self, job_id: str, output_id: str, stored: StoredContent, agent: AgentIdentity
+    ) -> dict[str, Any]:
+        with self.engine.begin() as connection:
+            self._require_lease(connection, job_id, agent)
+            return self._write_output(
+                connection, job_id, output_id, stored.blob.sha256, stored.blob.size_bytes
+            )
+
+    def _write_output(
+        self, connection: Any, job_id: str, output_id: str, sha256: str, size_bytes: int
     ) -> dict[str, Any]:
         import sqlalchemy as sa
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-        with self.engine.begin() as connection:
-            self._require_lease(connection, job_id, agent)
-            existing = (
-                connection.execute(
-                    sa.select(self.outputs.c.sha256, self.outputs.c.size_bytes).where(
-                        self.outputs.c.job_id == job_id,
-                        self.outputs.c.output_id == output_id,
-                    )
+        existing = (
+            connection.execute(
+                sa.select(self.outputs.c.sha256, self.outputs.c.size_bytes).where(
+                    self.outputs.c.job_id == job_id,
+                    self.outputs.c.output_id == output_id,
                 )
-                .mappings()
-                .one_or_none()
             )
-            if existing is not None:
-                if (
-                    str(existing["sha256"]) != stored.blob.sha256
-                    or int(existing["size_bytes"]) != stored.blob.size_bytes
-                ):
-                    raise RuntimeError("An output ID was already published with different content")
-                return {
-                    "sha256": str(existing["sha256"]),
-                    "size_bytes": int(existing["size_bytes"]),
-                }
+            .mappings()
+            .one_or_none()
+        )
+        if existing is not None:
+            if str(existing["sha256"]) != sha256 or int(existing["size_bytes"]) != size_bytes:
+                raise RuntimeError("An output ID was already published with different content")
+            return {"sha256": str(existing["sha256"]), "size_bytes": int(existing["size_bytes"])}
+        values = {
+            "job_id": job_id,
+            "output_id": output_id,
+            "sha256": sha256,
+            "size_bytes": size_bytes,
+            "created_at": datetime.now(UTC),
+        }
+        if connection.dialect.name == "postgresql":
             connection.execute(
                 pg_insert(self.outputs)
-                .values(
-                    job_id=job_id,
-                    output_id=output_id,
-                    sha256=stored.blob.sha256,
-                    size_bytes=stored.blob.size_bytes,
-                    created_at=datetime.now(UTC),
-                )
+                .values(**values)
                 .on_conflict_do_nothing(index_elements=[self.outputs.c.job_id, self.outputs.c.output_id])
             )
-            persisted = (
-                connection.execute(
-                    sa.select(self.outputs.c.sha256, self.outputs.c.size_bytes).where(
-                        self.outputs.c.job_id == job_id,
-                        self.outputs.c.output_id == output_id,
-                    )
+        else:
+            connection.execute(sa.insert(self.outputs).values(**values))
+        persisted = (
+            connection.execute(
+                sa.select(self.outputs.c.sha256, self.outputs.c.size_bytes).where(
+                    self.outputs.c.job_id == job_id,
+                    self.outputs.c.output_id == output_id,
                 )
-                .mappings()
-                .one()
             )
-            if str(persisted["sha256"]) != stored.blob.sha256 or int(persisted["size_bytes"]) != stored.blob.size_bytes:
-                raise RuntimeError("An output ID was already published with different content")
-        return {"sha256": stored.blob.sha256, "size_bytes": stored.blob.size_bytes}
+            .mappings()
+            .one()
+        )
+        if str(persisted["sha256"]) != sha256 or int(persisted["size_bytes"]) != size_bytes:
+            raise RuntimeError("An output ID was already published with different content")
+        return {"sha256": sha256, "size_bytes": size_bytes}
 
     def finish(
         self, job_id: str, agent: AgentIdentity, *, failed: bool, error: str = "", import_result: Any = None

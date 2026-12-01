@@ -78,8 +78,10 @@ def test_exact_model_download_and_ticket_are_claim_fenced_with_real_postgres(dat
     queue.submit(value)
     old = leased(client, authorization)
     base = f"/api/v1/agent/jobs/{value.job_id}/inputs/{model['id']}"
-    response = client.get(base, headers=old)
+    response = client.get(base, headers={**old, "X-Kraken-Profile-Input": "1"})
     assert response.status_code == 200 and response.content == content
+    assert len(response.headers["X-Kraken-Transfer-Id"]) == 32
+    assert float(response.headers["X-Kraken-Input-Prepare-Ms"]) >= 0
     ticket = client.get(base + "/download-ticket", headers=old)
     assert ticket.status_code == 200 and ticket.json() == {"mode": "proxy", "media_type": "application/x-pytorch"}
     unknown = f"/api/v1/agent/jobs/{value.job_id}/inputs/{uuid4()}"

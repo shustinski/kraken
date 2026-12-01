@@ -382,6 +382,14 @@ def processing_profiling_enabled() -> bool:
     return profiling_enabled("processing")
 
 
+def batch_recognition_profiling_enabled() -> bool:
+    return profiling_enabled("batch_recognition")
+
+
+def batch_recognition_group_size() -> int:
+    return config_int("profiling", "batch_recognition_group_size", 50, minimum=1)
+
+
 def thumbnail_profiling_enabled() -> bool:
     return profiling_enabled("thumbnail")
 

@@ -186,13 +186,12 @@ class MutateArtifactSeriesMixin:
     ) -> Iterator[bytes]:
         version_payload = self.get_artifact_version(project_id, version_id)
         blob = version_payload.get("blob")
-        if not isinstance(blob, Mapping):
+        if not isinstance(blob, Mapping) or not blob.get("sha256"):
             raise ValidationError("External artifact versions do not have managed bytes")
-        reference = self.projections.get_artifact_version(
-            ArtifactVersionId(validate_uuid(version_id, field="version_id"))
-        )
-        assert reference is not None and reference.blob is not None
-        return self.uow_factory.blobs.iter_bytes(reference.blob, chunk_size=chunk_size)
+        from kraken_manager.domain.artifacts import BlobRef
+
+        reference = BlobRef(sha256=str(blob["sha256"]), size_bytes=int(blob.get("size_bytes", 0)))
+        return self.uow_factory.blobs.iter_bytes(reference, chunk_size=chunk_size)
 
     def list_review_batches(
         self, project_id: str, *, active_only: bool = False

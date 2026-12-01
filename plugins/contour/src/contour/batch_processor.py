@@ -14,6 +14,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+from kraken_core.asset_source import AssetDownloadProfile
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
 from .application.processing import (
@@ -27,6 +28,12 @@ from .application.processing import (
 from .application.use_cases.processing import process_image_path as run_image_processing
 from .batch_worker import BatchChunkRequest, BatchChunkResult, configure_worker_runtime, process_batch_chunk
 from .i18n import active_language, tr
+from .infrastructure.profiling import (
+    batch_recognition_group_size,
+    batch_recognition_profiling_enabled,
+    profiling_top_lines,
+    write_profile_report,
+)
 from .pipeline import PreprocessingPipeline
 
 _LOGGER = logging.getLogger(__name__)
@@ -117,6 +124,129 @@ class BatchRunSummary:
         diagnostics = chunk.diagnostics
         if diagnostics is not None and diagnostics.frame_count > 0:
             self.utilizations.append(diagnostics.utilization)
+
+
+@dataclass(slots=True)
+class BatchRecognitionProfile:
+    group_size: int = 50
+    started_at: float = field(default_factory=perf_counter)
+    completed: int = 0
+    group_start: int = 1
+    errors: int = 0
+    timings: list[BatchFrameTiming] = field(default_factory=list)
+    function_stats: dict[tuple[str, int, str], list[float]] = field(default_factory=dict)
+    asset_profiles: list[AssetDownloadProfile] = field(default_factory=list)
+    slowest_load_path: str = ""
+    slowest_load_ms: float = 0.0
+
+    def add_chunk(self, chunk: BatchChunkResult, *, now: float | None = None) -> str | None:
+        if not chunk.metadata:
+            return None
+        for item in chunk.metadata:
+            self.completed += 1
+            if item.error:
+                self.errors += 1
+            else:
+                self.timings.append(item.timing)
+                if item.timing.image_loading_ms > self.slowest_load_ms:
+                    self.slowest_load_ms = item.timing.image_loading_ms
+                    self.slowest_load_path = item.image_path
+        for key, calls, primitive_calls, own_seconds, cumulative_seconds in chunk.function_stats:
+            totals = self.function_stats.setdefault(key, [0.0, 0.0, 0.0, 0.0])
+            totals[0] += calls
+            totals[1] += primitive_calls
+            totals[2] += own_seconds
+            totals[3] += cumulative_seconds
+        self.asset_profiles.extend(chunk.asset_profiles)
+        if self.completed - self.group_start + 1 < self.group_size:
+            return None
+        return self.finish(now=now)
+
+    def finish(self, *, now: float | None = None) -> str | None:
+        count = self.completed - self.group_start + 1
+        if count <= 0:
+            return None
+        finished_at = perf_counter() if now is None else now
+        wall_seconds = max(1e-6, finished_at - self.started_at)
+        timings = self.timings
+        success_count = len(timings)
+
+        def average(name: str) -> str:
+            return f"{sum(getattr(timing, name) for timing in timings) / max(1, success_count):.1f}"
+
+        summary = _diagnostic_line(
+            "batch_recognition_profile",
+            frames=f"{self.group_start}-{self.completed}",
+            count=count,
+            successful=success_count,
+            errors=self.errors,
+            wall_ms=f"{wall_seconds * 1000:.1f}",
+            throughput_fps=f"{count / wall_seconds:.2f}",
+            avg_frame_ms=average("total_frame_ms"),
+            max_frame_ms=f"{max((timing.total_frame_ms for timing in timings), default=0.0):.1f}",
+            avg_load_ms=average("image_loading_ms"),
+            max_load_ms=f"{self.slowest_load_ms:.1f}",
+            slowest_load_image=repr(self.slowest_load_path),
+            avg_threshold_ms=average("threshold_ms"),
+            avg_morphology_ms=average("morphology_ms"),
+            avg_contour_ms=average("contour_extraction_ms"),
+            avg_postprocessing_ms=average("postprocessing_ms"),
+            avg_save_ms=average("saving_ms"),
+        )
+        ranked = sorted(self.function_stats.items(), key=lambda item: item[1][3], reverse=True)
+        top_lines = profiling_top_lines("batch_recognition", 20)
+        lines = [summary, "[contour batch functions] sort=cumulative calls own_ms cumulative_ms function"]
+        for (filename, line, name), (calls, _primitive, own, cumulative) in ranked[:top_lines]:
+            lines.append(f"{int(calls):7d} {own * 1000:9.1f} {cumulative * 1000:13.1f} {filename}:{line}({name})")
+        if self.asset_profiles:
+            transfers = self.asset_profiles
+            def server_average(name: str) -> str:
+                values = [value for item in transfers if (value := getattr(item, name)) is not None]
+                return f"{sum(values) / len(values):.1f}" if values else "n/a"
+
+            def server_value(item: AssetDownloadProfile, name: str) -> str:
+                value = getattr(item, name)
+                return "n/a" if value is None else f"{value:.1f}"
+
+            lines.append(
+                "[contour asset downloads] "
+                f"count={len(transfers)} bytes={sum(item.bytes_received for item in transfers)} "
+                f"avg_headers_ms={sum(item.headers_ms for item in transfers) / len(transfers):.1f} "
+                f"avg_body_ms={sum(item.body_ms for item in transfers) / len(transfers):.1f} "
+                f"avg_read_ms={sum(item.read_ms for item in transfers) / len(transfers):.1f} "
+                f"avg_hash_ms={sum(item.hash_ms for item in transfers) / len(transfers):.1f} "
+                f"avg_decode_ms={sum(item.decode_ms for item in transfers) / len(transfers):.1f} "
+                f"avg_server_prepare_ms={server_average('server_prepare_ms')} "
+                f"avg_server_auth_ms={server_average('server_auth_ms')} "
+                f"avg_server_manifest_ms={server_average('server_manifest_ms')} "
+                f"avg_server_metadata_ms={server_average('server_metadata_ms')} "
+                f"avg_server_stream_setup_ms={server_average('server_stream_setup_ms')}"
+            )
+            for item in sorted(transfers, key=lambda value: value.headers_ms + value.body_ms, reverse=True)[:5]:
+                lines.append(
+                    "[contour asset download] "
+                    f"id={item.transfer_id or 'n/a'} path={item.relative_path!r} "
+                    f"bytes={item.bytes_received} headers_ms={item.headers_ms:.1f} "
+                    f"body_ms={item.body_ms:.1f} read_ms={item.read_ms:.1f} "
+                    f"hash_ms={item.hash_ms:.1f} "
+                    f"server_prepare_ms={server_value(item, 'server_prepare_ms')} "
+                    f"server_auth_ms={server_value(item, 'server_auth_ms')} "
+                    f"server_manifest_ms={server_value(item, 'server_manifest_ms')} "
+                    f"server_metadata_ms={server_value(item, 'server_metadata_ms')} "
+                    f"server_stream_setup_ms={server_value(item, 'server_stream_setup_ms')} "
+                    f"verify_ms={item.verify_ms:.1f} decode_ms={item.decode_ms:.1f} "
+                    f"error={item.error or 'none'}"
+                )
+        report = "\n".join(lines)
+        self.group_start = self.completed + 1
+        self.started_at = finished_at
+        self.errors = 0
+        self.timings = []
+        self.function_stats = {}
+        self.asset_profiles = []
+        self.slowest_load_path = ""
+        self.slowest_load_ms = 0.0
+        return report
 
 
 def configure_batch_runtime() -> None:
@@ -259,8 +389,14 @@ class BatchQueueRunnable(QRunnable):
         last_progress_emit = 0.0
         last_emitted_completed = -1
         summary = BatchRunSummary()
+        profile_functions = batch_recognition_profiling_enabled()
+        recognition_profile = (
+            BatchRecognitionProfile(group_size=batch_recognition_group_size(), started_at=started_at)
+            if profile_functions
+            else None
+        )
         futures: dict[Any, int] = {}
-        chunks = self._build_chunk_requests()
+        chunks = self._build_chunk_requests(profile_functions=profile_functions)
 
         manager = None
         try:
@@ -351,6 +487,11 @@ class BatchQueueRunnable(QRunnable):
                             self.signals.error.emit("", f"Chunk {chunk_id} failed: {exc}")
                             chunk_result = BatchChunkResult(chunk_id=chunk_id)
                         summary.add(chunk_result)
+                        if recognition_profile is not None:
+                            report = recognition_profile.add_chunk(chunk_result)
+                            if report is not None:
+                                self.signals.log.emit(report)
+                                write_profile_report(report)
                         for item in chunk_result.metadata:
                             completed += 1
                             if item.error:
@@ -384,12 +525,17 @@ class BatchQueueRunnable(QRunnable):
             self.signals.error.emit("", str(exc))
             self.stop()
         finally:
+            if recognition_profile is not None:
+                report = recognition_profile.finish()
+                if report is not None:
+                    self.signals.log.emit(report)
+                    write_profile_report(report)
             if manager is not None:
                 with contextlib.suppress(Exception):
                     manager.shutdown()
             self.signals.finished.emit()
 
-    def _build_chunk_requests(self) -> list[BatchChunkRequest]:
+    def _build_chunk_requests(self, *, profile_functions: bool = False) -> list[BatchChunkRequest]:
         requests: list[BatchChunkRequest] = []
         settings_payload = self.contour_settings.to_dict()
         save_payload = self.save_options.to_dict()
@@ -410,6 +556,7 @@ class BatchQueueRunnable(QRunnable):
                     save_options=dict(save_payload),
                     display_settings=dict(display_payload),
                     image_loader=self.image_loader,
+                    profile_functions=profile_functions,
                 )
             )
             start += size

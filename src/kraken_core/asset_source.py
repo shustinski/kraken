@@ -10,6 +10,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import perf_counter
 from typing import BinaryIO, Protocol
 from urllib.parse import quote, urlparse
 
@@ -42,6 +43,25 @@ class FileAssetSource:
             yield stream
 
 
+@dataclass(slots=True)
+class AssetDownloadProfile:
+    relative_path: str = ""
+    transfer_id: str = ""
+    headers_ms: float = 0.0
+    body_ms: float = 0.0
+    read_ms: float = 0.0
+    hash_ms: float = 0.0
+    verify_ms: float = 0.0
+    decode_ms: float = 0.0
+    server_prepare_ms: float | None = None
+    server_auth_ms: float | None = None
+    server_manifest_ms: float | None = None
+    server_metadata_ms: float | None = None
+    server_stream_setup_ms: float | None = None
+    bytes_received: int = 0
+    error: str = ""
+
+
 @dataclass(frozen=True)
 class ServerAssetSource:
     base_url: str
@@ -62,7 +82,9 @@ class ServerAssetSource:
             raise ValueError("Server asset access requires a token, job and positive size limit")
 
     @contextmanager
-    def open(self, relative_path: str) -> Iterator[BinaryIO]:
+    def open(self, relative_path: str, *, profile: AssetDownloadProfile | None = None) -> Iterator[BinaryIO]:
+        if profile is not None:
+            profile.relative_path = relative_path
         item = self.inputs[relative_path]
         version_id = item.artifact_version_id
         expected_sha256 = item.sha256
@@ -75,18 +97,62 @@ class ServerAssetSource:
         headers = {"Authorization": f"Bearer {self.token}"}
         if self.lease_claim:
             headers["X-Kraken-Lease-Claim"] = self.lease_claim
+        if profile is not None:
+            headers["X-Kraken-Profile-Input"] = "1"
         request = urllib.request.Request(endpoint, headers=headers)
         digest = hashlib.sha256()
         # Image decoders and archive readers need seek; this is a temporary
         # memory cache of one verified input, never a local project directory.
-        with io.BytesIO() as cached:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                while chunk := response.read(1024 * 1024):
-                    if cached.tell() + len(chunk) > self.maximum_input_bytes:
-                        raise ValueError(f"Input exceeds stream size limit: {relative_path}")
-                    digest.update(chunk)
-                    cached.write(chunk)
-            if digest.hexdigest() != expected_sha256:
-                raise ValueError(f"Input checksum mismatch: {relative_path}")
-            cached.seek(0)
-            yield cached
+        try:
+            with io.BytesIO() as cached:
+                headers_started = perf_counter() if profile is not None else 0.0
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    if profile is not None:
+                        profile.headers_ms = (perf_counter() - headers_started) * 1000.0
+                        response_headers = getattr(response, "headers", {})
+                        profile.transfer_id = response_headers.get("X-Kraken-Transfer-Id", "")
+                        for name, header in (
+                            ("server_prepare_ms", "X-Kraken-Input-Prepare-Ms"),
+                            ("server_auth_ms", "X-Kraken-Input-Auth-Ms"),
+                            ("server_manifest_ms", "X-Kraken-Input-Manifest-Ms"),
+                            ("server_metadata_ms", "X-Kraken-Input-Metadata-Ms"),
+                            ("server_stream_setup_ms", "X-Kraken-Input-Stream-Setup-Ms"),
+                        ):
+                            raw_value = response_headers.get(header)
+                            if raw_value is not None:
+                                try:
+                                    setattr(profile, name, float(raw_value))
+                                except ValueError:
+                                    pass
+                    body_started = perf_counter() if profile is not None else 0.0
+                    try:
+                        while True:
+                            read_started = perf_counter() if profile is not None else 0.0
+                            chunk = response.read(1024 * 1024)
+                            if profile is not None:
+                                profile.read_ms += (perf_counter() - read_started) * 1000.0
+                            if not chunk:
+                                break
+                            if profile is not None:
+                                profile.bytes_received += len(chunk)
+                            if cached.tell() + len(chunk) > self.maximum_input_bytes:
+                                raise ValueError(f"Input exceeds stream size limit: {relative_path}")
+                            hash_started = perf_counter() if profile is not None else 0.0
+                            digest.update(chunk)
+                            if profile is not None:
+                                profile.hash_ms += (perf_counter() - hash_started) * 1000.0
+                            cached.write(chunk)
+                    finally:
+                        if profile is not None:
+                            profile.body_ms = (perf_counter() - body_started) * 1000.0
+                verify_started = perf_counter() if profile is not None else 0.0
+                if digest.hexdigest() != expected_sha256:
+                    raise ValueError(f"Input checksum mismatch: {relative_path}")
+                if profile is not None:
+                    profile.verify_ms = (perf_counter() - verify_started) * 1000.0
+                cached.seek(0)
+                yield cached
+        except Exception as exc:
+            if profile is not None:
+                profile.error = type(exc).__name__
+            raise

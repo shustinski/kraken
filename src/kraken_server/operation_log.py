@@ -405,6 +405,8 @@ _ACTIONS: dict[tuple[str, str], str] = {
     ("POST", _J + "/outputs/{output_id}"): "агент выгружает результат",
     ("POST", _J + "/outputs/{output_id}/upload-ticket"): "агент запрашивает ссылку для выгрузки результата",
     ("POST", _J + "/outputs/{output_id}/upload-complete"): "агент завершил выгрузку результата",
+    ("POST", _J + "/output-upload-batches"): "агент запрашивает пакет ссылок для выгрузки результатов",
+    ("POST", _J + "/output-upload-batches/complete"): "агент завершил пакетную выгрузку результатов",
     ("POST", _J + "/complete"): "агент завершил задачу",
     ("POST", _J + "/fail"): "агент сообщает об ошибке задачи",
     # projects

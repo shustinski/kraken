@@ -395,8 +395,14 @@ class SubprocessPluginRunner:
             allowed_return_codes = {0, 3, 130} if isinstance(manifest, AnalysisPartitionJobManifest) else {0}
             if process.returncode not in allowed_return_codes:
                 raise RuntimeError(f"Plugin exited with code {process.returncode}")
-            with open_regular_read(result_path, root=workspace.path) as result_stream:
-                raw_result = result_stream.read(self._MAX_RESULT_MANIFEST_BYTES + 1)
+            try:
+                with open_regular_read(result_path, root=workspace.path) as result_stream:
+                    raw_result = result_stream.read(self._MAX_RESULT_MANIFEST_BYTES + 1)
+            except FileNotFoundError as exc:
+                raise RuntimeError(
+                    "Contour закрыт без файла результата. "
+                    "В меню Kraken выберите «Вернуть результаты в Kraken» перед закрытием окна."
+                ) from exc
             if len(raw_result) > self._MAX_RESULT_MANIFEST_BYTES:
                 raise ValueError("Plugin result manifest is too large")
             result = parse_result_json(raw_result.decode("utf-8"))

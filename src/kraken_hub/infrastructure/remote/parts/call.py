@@ -52,7 +52,10 @@ class CallMixin:
                 request_arguments["timeout"] = timeout
             return self._http.request(method, path, **request_arguments)
         except RemoteServerError as exc:
-            if exc.status == 409 and exc.code == "revision.conflict":
+            # Only an optimistic-lock failure is "someone else saved". Other
+            # 409s, such as a partial result waiting for confirmation, must
+            # keep the server's own explanation.
+            if exc.status == 409 and exc.code == "revision.conflict" and exc.problem.get("actual_revision") is not None:
                 project_id = ""
                 parts = [part for part in path.split("?")[0].split("/") if part]
                 if "projects" in parts and parts.index("projects") + 1 < len(parts):

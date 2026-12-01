@@ -205,6 +205,7 @@ def _widget(job, *, threshold=1, confirm=True):
         _display_settings=None,
         batch_chunk_size=4,
         output_dir_edit=SimpleNamespace(text=lambda: str(job.output_directory)),
+        set_cif_directory=lambda path: None,
         _workspace=SimpleNamespace(image_paths=[str(path) for path in job.input_paths]),
     )
     widget._append_log = widget.logs.append

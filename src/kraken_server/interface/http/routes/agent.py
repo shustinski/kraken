@@ -4,13 +4,61 @@ from __future__ import annotations
 
 import re
 import tempfile
+import logging
+from collections.abc import Iterable, Iterator
+from time import perf_counter
 from typing import Any
+from uuid import uuid4
 
 from fastapi import Request
 
 from kraken_server.interface.http.context import HttpContext
 from kraken_server.interface.http.prefix import API_PREFIX
 from kraken_server.services import ValidationError
+
+_LOGGER = logging.getLogger(__name__)
+_OUTPUT_BATCH_LIMIT = 256
+
+
+def output_batch_items(payload: dict[str, Any], transfer_identity: Any) -> list[tuple[str, str, int, dict[str, Any]]]:
+    """Validate one upload batch. Each item is (output_id, sha256, size_bytes, raw)."""
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not items or len(items) > _OUTPUT_BATCH_LIMIT:
+        raise ValidationError(f"An output batch must contain 1 to {_OUTPUT_BATCH_LIMIT} results")
+    parsed: list[tuple[str, str, int, dict[str, Any]]] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValidationError("Each output batch item must be an object")
+        output_id = str(item.get("output_id", "")).strip()
+        if not output_id or len(output_id) > 200 or "/" in output_id or "\\" in output_id:
+            raise ValidationError("A valid output id is required")
+        if output_id in seen:
+            raise ValidationError("An output batch contains a repeated output id")
+        seen.add(output_id)
+        digest, size_bytes = transfer_identity(item)
+        parsed.append((output_id, digest, size_bytes, item))
+    return parsed
+
+
+def _profile_input_chunks(
+    chunks: Iterable[bytes], *, transfer_id: str, job_id: str, version_id: str, prepare_ms: float
+) -> Iterator[bytes]:
+    started = perf_counter()
+    byte_count = 0
+    status = "complete"
+    try:
+        for chunk in chunks:
+            byte_count += len(chunk)
+            yield chunk
+    except BaseException:
+        status = "interrupted"
+        raise
+    finally:
+        _LOGGER.warning(
+            "[kraken input transfer] id=%s job=%s version=%s prepare_ms=%.1f stream_ms=%.1f bytes=%d status=%s",
+            transfer_id, job_id, version_id, prepare_ms, (perf_counter() - started) * 1000.0, byte_count, status,
+        )
 
 
 def register(ctx: HttpContext) -> None:
@@ -71,16 +119,38 @@ def register(ctx: HttpContext) -> None:
     def agent_job_input(
         job_id: str,
         version_id: str,
+        request: Request,
         agent: Any = Depends(agent_identity),
+        profile_input: str | None = Header(default=None, alias="X-Kraken-Profile-Input"),
     ) -> Any:
+        started = perf_counter() if profile_input == "1" else 0.0
         if agent_gateway is None:
             raise HTTPException(status_code=503, detail="Server agent queue is not configured")
+        manifest_started = perf_counter() if profile_input == "1" else 0.0
         manifest = agent_gateway.manifest(job_id, agent)
+        metadata_started = perf_counter() if profile_input == "1" else 0.0
         metadata = input_metadata(manifest, version_id)
+        stream_started = perf_counter() if profile_input == "1" else 0.0
+        chunks = backend.iter_artifact_bytes(str(manifest.project_id), version_id)
+        headers = {"X-Kraken-Filename": str(metadata.get("filename", version_id))}
+        if profile_input == "1":
+            transfer_id = uuid4().hex
+            prepare_ms = (perf_counter() - started) * 1000.0
+            headers["X-Kraken-Transfer-Id"] = transfer_id
+            headers["X-Kraken-Input-Prepare-Ms"] = f"{prepare_ms:.1f}"
+            auth_ms = getattr(request.state, "kraken_input_auth_ms", None)
+            if auth_ms is not None:
+                headers["X-Kraken-Input-Auth-Ms"] = f"{auth_ms:.1f}"
+            headers["X-Kraken-Input-Manifest-Ms"] = f"{(metadata_started - manifest_started) * 1000.0:.1f}"
+            headers["X-Kraken-Input-Metadata-Ms"] = f"{(stream_started - metadata_started) * 1000.0:.1f}"
+            headers["X-Kraken-Input-Stream-Setup-Ms"] = f"{(perf_counter() - stream_started) * 1000.0:.1f}"
+            chunks = _profile_input_chunks(
+                chunks, transfer_id=transfer_id, job_id=job_id, version_id=version_id, prepare_ms=prepare_ms
+            )
         return StreamingResponse(
-            backend.iter_artifact_bytes(str(manifest.project_id), version_id),
+            chunks,
             media_type=str(metadata.get("media_type", "application/octet-stream")),
-            headers={"X-Kraken-Filename": str(metadata.get("filename", version_id))},
+            headers=headers,
         )
 
     @app.get(f"{API_PREFIX}/agent/jobs/{{job_id}}/inputs/{{version_id}}/download-ticket")
@@ -204,6 +274,65 @@ def register(ctx: HttpContext) -> None:
             expected_sha256=digest,
             expected_size=size_bytes,
         )
+
+    @app.post(f"{API_PREFIX}/agent/jobs/{{job_id}}/output-upload-batches")
+    def agent_output_upload_batch(
+        job_id: str,
+        payload: dict[str, Any],
+        agent: Any = Depends(agent_identity),
+    ) -> dict[str, Any]:
+        if agent_gateway is None:
+            raise HTTPException(status_code=503, detail="Server agent queue is not configured")
+        items = output_batch_items(payload, transfer_identity)
+        if blob_gateway is None:
+            return {"mode": "proxy"}
+        manifest = agent_gateway.manifest(job_id, agent)
+        project_id = str(manifest.project_id)
+        tickets = []
+        for output_id, digest, size_bytes, _item in items:
+            ticket = blob_gateway.ticket(
+                "upload",
+                digest,
+                size_bytes,
+                context={
+                    "agent": agent.token_id,
+                    "claim": agent.lease_claim,
+                    "job": job_id,
+                    "output": output_id,
+                    "project": project_id,
+                },
+            )
+            tickets.append({"output_id": output_id, **ticket})
+        return {"mode": "gateway", "items": tickets}
+
+    @app.post(f"{API_PREFIX}/agent/jobs/{{job_id}}/output-upload-batches/complete")
+    def complete_agent_output_upload_batch(
+        job_id: str,
+        payload: dict[str, Any],
+        agent: Any = Depends(agent_identity),
+    ) -> dict[str, Any]:
+        if agent_gateway is None or blob_gateway is None:
+            raise HTTPException(status_code=503, detail="Blob Gateway is not configured")
+        items = output_batch_items(payload, transfer_identity)
+        manifest = agent_gateway.manifest(job_id, agent)
+        project_id = str(manifest.project_id)
+        staged: list[tuple[str, str, int]] = []
+        for output_id, digest, size_bytes, item in items:
+            try:
+                claims = blob_gateway.signer.verify(str(item.get("upload_token", "")), operation="upload")
+            except ValueError as exc:
+                raise HTTPException(status_code=401, detail=str(exc)) from exc
+            expected_context = {
+                "agent": agent.token_id,
+                "claim": agent.lease_claim,
+                "job": job_id,
+                "output": output_id,
+                "project": project_id,
+            }
+            if claims.get("digest") != digest or claims.get("size") != size_bytes or claims.get("ctx") != expected_context:
+                raise HTTPException(status_code=401, detail="Blob Gateway ticket does not match Agent output")
+            staged.append((output_id, digest, size_bytes))
+        return agent_gateway.register_outputs(job_id, agent, staged)
 
     @app.post(f"{API_PREFIX}/agent/jobs/{{job_id}}/complete")
     def complete_agent_job(

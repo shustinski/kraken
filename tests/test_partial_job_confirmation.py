@@ -260,3 +260,51 @@ def test_server_partial_confirmation_after_agent_lease_ends(tmp_path, monkeypatc
     assert repeated.status_code == 200, repeated.text
     assert repeated.json()["already_imported"] is True
     assert [item["id"] for item in repeated.json()["versions"]] == [item["id"] for item in approved.json()["versions"]]
+
+
+def test_partial_contour_job_reopens_without_importing(tmp_path, monkeypatch):
+    server, local, session, project, _layer, _target, gateway, job = _desktop_job(tmp_path, "frames.vectorize.v1")
+    monkeypatch.setattr(
+        "kraken_server.persistent_services_parts.import_agent_result.materialize_vector_result",
+        lambda *args, **kwargs: None,
+    )
+    app = create_app(
+        services=server,
+        agent_gateway=gateway,
+        session_resolver=lambda token: SessionPrincipal(str(session.principal.id), "local", token),
+    )
+    client = TestClient(app)
+    owner = {"Authorization": "Bearer owner"}
+    base = f"/api/v1/projects/{project.id}/jobs/{job['id']}"
+    leased = client.post(base + "/desktop-lease", headers=owner)
+    assert leased.status_code == 200, leased.text
+    worker = {**owner, "X-Kraken-Lease-Claim": leased.json()["job"]["lease_claim"]}
+    content = b"L M1; E;\n"
+    coordinate = next(local.plugin_jobs()[0].selection.iter_coordinates())
+    output = PluginFrameOutput(
+        output_id=str(uuid4()),
+        frame_id=str(coordinate.frame_id(project.id)),
+        relative_path="outputs/1_1.cif",
+        sha256=hashlib.sha256(content).hexdigest(),
+        media_type="application/x-cif",
+        role="vector",
+    )
+    agent_base = f"/api/v1/agent/jobs/{job['id']}"
+    assert client.post(
+        agent_base + f"/outputs/{output.output_id}?sha256={output.sha256}", headers=worker, content=content
+    ).status_code == 200
+    manifest = PluginResultManifest(
+        job_id=job["id"], outcome="partial", plugin_id="Contour", plugin_version="1", outputs=(output,)
+    )
+    assert client.post(agent_base + "/publications", headers=worker, json=manifest.to_dict()).status_code == 200
+    finished = client.post(agent_base + "/complete", headers=worker)
+    assert finished.status_code == 200, finished.text
+    reopened = client.post(base + "/desktop-lease", headers=owner)
+    assert reopened.status_code == 200, reopened.text
+    body = reopened.json()["job"]
+    assert body["result_ready"] is False
+    assert body["lease_claim"] != leased.json()["job"]["lease_claim"]
+    busy = client.post(base + "/desktop-lease", headers=owner)
+    assert busy.status_code == 409
+    assert busy.json()["detail"] == "The interactive job is already running"
+    assert local.plugin_jobs()[0].state.value == "partial"

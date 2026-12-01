@@ -61,6 +61,18 @@ def register(ctx: HttpContext) -> None:
         identity, actual_project_id = desktop_identity(request, actor, job_id)
         if actual_project_id != project_id:
             raise NotFoundError("Job was not found in the project")
+        projections = getattr(backend, "projections", None)
+        if projections is not None:
+            from kraken_manager.domain.common import PluginJobId
+
+            current = projections.get_plugin_job(PluginJobId(job_id))
+            if current is not None and current.state.value == "partial":
+                # The saved frames stay on disk. Re-open Contour for the rest
+                # instead of importing the incomplete result on this click.
+                lease = agent_gateway.resume_partial(identity, job_id=job_id, seconds=60)
+                if lease is None:
+                    raise ConflictError("The interactive job is already running")
+                return {"job": lease}
         lease = agent_gateway.lease(identity, job_id=job_id, seconds=60)
         if lease is None:
             raise ConflictError("The interactive job is already running or has finished")

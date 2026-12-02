@@ -9,9 +9,20 @@ import sys
 from uuid import uuid4
 
 from PyQt6.QtNetwork import QLocalSocket
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QDateTime, QPoint, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QLineEdit, QMainWindow, QPushButton, QWidget
+from PyQt6.QtWidgets import (
+    QApplication,
+    QGraphicsRectItem,
+    QGraphicsScene,
+    QGraphicsView,
+    QDateTimeEdit,
+    QLineEdit,
+    QMainWindow,
+    QPushButton,
+    QScrollBar,
+    QWidget,
+)
 
 from kraken_inspector.bridge import InspectorBridge
 
@@ -82,6 +93,61 @@ def test_live_bridge_rejects_requests_after_revocation(qtbot) -> None:
         assert "windows" in _request(app, name, {"token": "secret", "op": "inspect"})
         enabled[0] = False
         assert _request(app, name, {"token": "secret", "op": "inspect"})["error"] == "disabled"
+    finally:
+        bridge.close()
+
+
+def test_bridge_scrolls_visible_scrollbar(qtbot) -> None:
+    app = QApplication.instance()
+    window = QMainWindow()
+    scrollbar = QScrollBar(Qt.Orientation.Horizontal, window)
+    scrollbar.setObjectName("graphHorizontalScroll")
+    scrollbar.setRange(0, 100)
+    window.setCentralWidget(scrollbar)
+    qtbot.addWidget(window)
+    window.show()
+    bridge = InspectorBridge(f"kraken-inspector-test-{uuid4().hex}", "secret")
+    try:
+        node = next(
+            node
+            for node in bridge._dispatch({"token": "secret", "op": "inspect"})["windows"][0]["nodes"]
+            if node["object_name"] == "graphHorizontalScroll"
+        )
+        result = bridge._dispatch(
+            {"token": "secret", "op": "action", "id": node["id"], "action": "scroll", "value": "25"}
+        )
+        assert result["scheduled"] is True
+        app.processEvents()
+        assert scrollbar.value() == 25
+    finally:
+        bridge.close()
+
+
+def test_bridge_sets_valid_date_time_for_report_filter(qtbot) -> None:
+    app = QApplication.instance()
+    window = QMainWindow()
+    editor = QDateTimeEdit(QDateTime(2026, 11, 1, 8, 0), window)
+    editor.setObjectName("reportStart")
+    editor.setDisplayFormat("dd.MM.yyyy HH:mm")
+    window.setCentralWidget(editor)
+    qtbot.addWidget(window)
+    window.show()
+    bridge = InspectorBridge(f"kraken-inspector-test-{uuid4().hex}", "secret")
+    try:
+        node = next(
+            node for node in bridge._dispatch({"token": "secret", "op": "inspect"})["windows"][0]["nodes"]
+            if node["object_name"] == "reportStart"
+        )
+        result = bridge._dispatch(
+            {"token": "secret", "op": "action", "id": node["id"], "action": "type", "value": "02.12.2026 00:00"}
+        )
+        assert result["scheduled"] is True
+        app.processEvents()
+        assert editor.dateTime().toString(editor.displayFormat()) == "02.12.2026 00:00"
+        invalid = bridge._dispatch(
+            {"token": "secret", "op": "action", "id": node["id"], "action": "type", "value": "invalid"}
+        )
+        assert invalid["error"] == "unsupported_value"
     finally:
         bridge.close()
 
@@ -230,6 +296,44 @@ def test_custom_widget_accepts_point_click(qtbot) -> None:
         assert len(points) == 1
         assert abs(points[0].x() / canvas.width() - 0.25) < 0.05
         assert abs(points[0].y() / canvas.height() - 0.75) < 0.05
+    finally:
+        bridge.close()
+
+
+def test_right_click_opens_graphics_view_context_menu(qtbot) -> None:
+    app = QApplication.instance()
+    positions = []
+
+    class Node(QGraphicsRectItem):
+        def contextMenuEvent(self, event) -> None:
+            positions.append(event.scenePos())
+
+    window = QMainWindow()
+    canvas = QGraphicsView()
+    scene = QGraphicsScene(0, 0, 200, 100)
+    scene.addItem(Node(0, 0, 200, 100))
+    canvas.setScene(scene)
+    window.setCentralWidget(canvas)
+    window.resize(200, 100)
+    qtbot.addWidget(window)
+    window.show()
+    name = f"kraken-inspector-test-{uuid4().hex}"
+    bridge = InspectorBridge(name, "secret")
+    try:
+        nodes = _request(app, name, {"token": "secret", "op": "inspect"})["windows"][0]["nodes"]
+        target = next(node for node in nodes if node["class"] == "QGraphicsView")
+        response = _request(
+            app,
+            name,
+            {"token": "secret", "op": "action", "id": target["id"], "action": "right_click", "x": 0.25, "y": 0.75},
+        )
+        assert response["ok"]
+        qtbot.waitUntil(lambda: bool(positions), timeout=1000)
+        assert len(positions) == 1
+        expected = canvas.mapToScene(
+            QPoint(int(canvas.viewport().width() * 0.25), int(canvas.viewport().height() * 0.75))
+        )
+        assert positions[0] == expected
     finally:
         bridge.close()
 

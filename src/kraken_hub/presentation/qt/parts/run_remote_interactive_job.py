@@ -12,8 +12,11 @@ class RunRemoteInteractiveJobMixin:
     def _run_remote_interactive_job(self, job, *, registry) -> None:
         project_id = str(job.project_id)
         layer_id = str(job.layer_id)
+        live_host = getattr(self, "_live_control_host", None)
+        live_environment = live_host.environment() if live_host is not None else {}
+        launch_options = {"live_environment": live_environment} if live_environment else {}
         worker = _BackgroundCallThread(
-            lambda: self.service.run_interactive_job(project_id, job.id, registry=registry),
+            lambda: self.service.run_interactive_job(project_id, job.id, registry=registry, **launch_options),
             parent=self.shell,
         )
         workers = getattr(self, "_background_workers", None)

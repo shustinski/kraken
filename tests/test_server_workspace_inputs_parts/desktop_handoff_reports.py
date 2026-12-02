@@ -40,3 +40,29 @@ def test_desktop_handoff_reports_result_and_refreshes_on_qt_thread(qtbot, fails)
     assert calls[0][3] != qt_thread
     assert refreshed == ([] if fails else [qt_thread, qt_thread])
     assert bool(errors) is fails
+
+
+def test_desktop_handoff_passes_live_context_to_interactive_runner(qtbot):
+    from PyQt6.QtWidgets import QMainWindow
+
+    controller = object.__new__(DesktopController)
+    controller.shell = QMainWindow()
+    qtbot.addWidget(controller.shell)
+    controller._project_id = "project"
+    controller._workspace = None
+    controller.my_work_refresh = None
+    controller._background_workers = set()
+    controller._live_control_host = SimpleNamespace(environment=lambda: {"KRAKEN_LIVE_MCP_SESSION": "session-1"})
+    calls = []
+    controller.service = SimpleNamespace(
+        run_interactive_job=lambda *args, **kwargs: (
+            calls.append(kwargs) or {"imported": {"job": {"state": "succeeded"}}}
+        )
+    )
+    controller._error = lambda message: pytest.fail(message)
+
+    controller._run_remote_interactive_job(
+        SimpleNamespace(project_id="project", layer_id="layer", id="job"), registry="registry"
+    )
+    qtbot.waitUntil(lambda: not controller._background_workers, timeout=3000)
+    assert calls == [{"registry": "registry", "live_environment": {"KRAKEN_LIVE_MCP_SESSION": "session-1"}}]

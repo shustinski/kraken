@@ -137,7 +137,14 @@ class DesktopOperations(Protocol):
         idempotency_key: object,
     ) -> object: ...
 
-    def run_interactive_job(self, project_id: object, job_id: object, *, registry: object) -> dict[str, Any]: ...
+    def run_interactive_job(
+        self,
+        project_id: object,
+        job_id: object,
+        *,
+        registry: object,
+        live_environment: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]: ...
 
     def scan_integrity(self) -> IntegrityScanResult: ...
 

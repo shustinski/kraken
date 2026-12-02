@@ -26,6 +26,10 @@ class PublishedModelDialog(QDialog):
         super().__init__(parent)
         self.service, self.project_id, self.layer_id = service, str(project_id), str(layer_id)
         self.source_id, self.preferred = source_representation_id, preferred_version_id
+        self._source_preview_deferred = bool(
+            source_representation_id
+            and getattr(service, "is_remote_project", lambda _project_id: False)(self.project_id)
+        )
         self.language, self._registry, self._worker = language, background_workers, None
         self.setWindowTitle(self._t("Выбор опубликованной модели", "Choose a published model"))
         self.resize(780, 550)
@@ -69,7 +73,7 @@ class PublishedModelDialog(QDialog):
     def _load(self):
         models = published_models(self.service, self.project_id, self.layer_id)
         sources = []
-        if self.source_id:
+        if self.source_id and not self._source_preview_deferred:
             series = self.service.list_artifact_series(self.project_id, layer_id=self.layer_id, representation_id=self.source_id)
             for item in series:
                 version = self.service.active_artifact_version(self.project_id, item.id)
@@ -100,10 +104,14 @@ class PublishedModelDialog(QDialog):
         elif identifier == "legacy":
             lines = [self._t("Файл будет выбран и закреплён по SHA-256. Он не является опубликованной версией Kraken.",
                              "The external file will be pinned by SHA-256. It is not a published Kraken version.")]
-        lines += ["", self._t(f"Исходных версий сейчас: {len(self._sources)}", f"Current source versions: {len(self._sources)}")]
-        lines += [f"{name} | {identifier} | SHA-256 {digest}" for name, identifier, digest in self._sources[:100]]
-        if len(self._sources) > 100:
-            lines.append(self._t("Показаны первые 100; полный набор закрепляется при отправке задания.", "First 100 shown; submission pins the complete input set."))
+        if self._source_preview_deferred:
+            lines += ["", self._t("Исходные версии будут закреплены при отправке задания.",
+                                  "Source versions will be pinned on submission.")]
+        else:
+            lines += ["", self._t(f"Исходных версий сейчас: {len(self._sources)}", f"Current source versions: {len(self._sources)}")]
+            lines += [f"{name} | {identifier} | SHA-256 {digest}" for name, identifier, digest in self._sources[:100]]
+            if len(self._sources) > 100:
+                lines.append(self._t("Показаны первые 100; полный набор закрепляется при отправке задания.", "First 100 shown; submission pins the complete input set."))
         lines.append(self._t("При отправке Kraken заново проверит доступ и закрепит актуальные версии исходных кадров.",
                              "Submission rechecks authorization and pins the current source frame versions."))
         self.details.setPlainText("\n".join(lines))

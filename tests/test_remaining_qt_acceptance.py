@@ -310,7 +310,7 @@ def test_statistics_calculate_and_export_buttons_use_real_history(qtbot, tmp_pat
     panel = _statistics_panel(service, async_reads=True)
     qtbot.addWidget(panel)
     panel.show()
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda _p, _t, name, filt: (str(tmp_path / name), filt))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda _p, _t, name, filt, **_kwargs: (str(tmp_path / name), filt))
     timer, messages = message_pump()
 
     def click(text):

@@ -33,6 +33,31 @@ def test_shown_selector_names_model_and_source_versions_and_retains_file_option(
     assert dialog.buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled()
 
 
+def test_remote_selector_does_not_fetch_each_source_version(qtbot, catalog):
+    service, _, project, layer, op, model = catalog
+
+    class RemoteService:
+        def __getattr__(self, name):
+            if name == "active_artifact_version":
+                raise AssertionError("Remote source versions must not be fetched individually")
+            return getattr(service, name)
+
+        def is_remote_project(self, _project_id):
+            return True
+
+    dialog = PublishedModelDialog(
+        RemoteService(), project.id, layer.id,
+        source_representation_id=op.source_representation_id,
+        preferred_version_id=model.id,
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    wait_done(qtbot, dialog)
+    assert dialog.models.currentData() == model.id
+    assert dialog._sources == ()
+    assert "Исходные версии будут закреплены" in dialog.details.toPlainText()
+
+
 def test_workflow_editor_preserves_named_model_binding_and_shows_pinned_attempt_versions(qtbot, catalog):
     service, actor, project, layer, op, model = catalog
     dialog = LayerPipelineDialog(service, actor, project.id, layer.id, language="English")

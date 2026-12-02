@@ -11,6 +11,50 @@ from kraken_hub.presentation.qt.parts.layer_board_actions import LayerBoardActio
 from kraken_manager.domain.project import RepresentationKind
 
 
+def test_board_vector_issue_selects_its_source_image_before_vector():
+    class Combo:
+        def __init__(self, ids, selected):
+            self.ids = ids
+            self.selected = selected
+
+        def findData(self, value):
+            return self.ids.index(value) if value in self.ids else -1
+
+        def setCurrentIndex(self, index):
+            self.selected = self.ids[index]
+
+        def currentData(self):
+            return self.selected
+
+    workspace = SimpleNamespace(
+        image_representation_combo=Combo(["source", "binary"], "binary"),
+        vector_representation_combo=Combo(["binary-cif"], "binary-cif"),
+    )
+
+    class Controller(LayerBoardActionsMixin):
+        _workspace = workspace
+        _project_id = "project"
+        service = SimpleNamespace(
+            list_representations=lambda *_args: (
+                SimpleNamespace(id="source-cif", source_image_representation_id="source"),
+            ),
+        )
+
+        def _load_representations(self, _workspace, _project_id, _layer_id):
+            workspace.vector_representation_combo = Combo(["source-cif"], "source-cif")
+
+        def issue_work_dialog(self, **kwargs):
+            self.issued = kwargs
+
+    controller = Controller()
+    controller._issue_selected_board_work(
+        "layer", (SimpleNamespace(kind="vector", representation_id="source-cif"),)
+    )
+    assert workspace.image_representation_combo.currentData() == "source"
+    assert workspace.vector_representation_combo.currentData() == "source-cif"
+    assert controller.issued == {"preset_kind": "vector_review", "layer_id": "layer"}
+
+
 @pytest.mark.parametrize("workspace_mode", [False, True])
 def test_board_selection_uses_staged_images_and_matching_cif(tmp_path, workspace_mode):
     source = tmp_path / "Original images"

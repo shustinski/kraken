@@ -21,6 +21,8 @@ class LoadReviewReturnMixin:
         source = QFileDialog.getExistingDirectory(
             self.shell,
             "Выберите папку с проверенными файлами",
+            "",
+            QFileDialog.Option.DontUseNativeDialog,
         )
         if not source:
             return

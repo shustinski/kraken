@@ -140,7 +140,7 @@ class IssueWorkMixin:
             order = WorkOrder.create(
                 order_id=str(issued.id), project_id=project.id, layer_id=layer.id,
                 kind=WorkKind.VECTOR_REVIEW, placement=WorkPlacement.EXTERNAL,
-                assignee_id=str(assignee_id), created_by=principal.id, destination=str(destination),
+                assignee_id=str(assignee_id), created_by=self.auth.principal.id, destination=str(destination),
                 frame_count=len(issued.items), selection=issued.selection, instructions=instructions,
                 due_at=due_at, transport="files", image_representation_id=image_representation_id,
                 vector_representation_id=vector_representation_id, capability="frames.vectorize.v1",

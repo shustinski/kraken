@@ -87,12 +87,25 @@ class LayerBoardActionsMixin:
         if workspace is not None:
             image = next((node for node in nodes if node.kind in {"source", "binary"} and node.representation_id), None)
             vector = next((node for node in nodes if node.kind == "vector" and node.representation_id), None)
-            if image is not None:
-                index = workspace.image_representation_combo.findData(image.representation_id)
+            image_id = str(image.representation_id) if image is not None else ""
+            if vector is not None and image is None:
+                representation = next(
+                    (
+                        item
+                        for item in self.service.list_representations(self._project_id, layer_id)
+                        if str(item.id) == str(vector.representation_id)
+                    ),
+                    None,
+                )
+                if representation is not None and representation.source_image_representation_id is not None:
+                    image_id = str(representation.source_image_representation_id)
+            if image_id:
+                index = workspace.image_representation_combo.findData(image_id)
                 if index >= 0:
                     workspace.image_representation_combo.setCurrentIndex(index)
+                    self._load_representations(workspace, self._project_id, layer_id)
             if vector is not None:
-                index = workspace.vector_representation_combo.findData(vector.representation_id)
+                index = workspace.vector_representation_combo.findData(str(vector.representation_id))
                 if index >= 0:
                     workspace.vector_representation_combo.setCurrentIndex(index)
         self.issue_work_dialog(

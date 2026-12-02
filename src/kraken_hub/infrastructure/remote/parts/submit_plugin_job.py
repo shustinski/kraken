@@ -32,7 +32,7 @@ class SubmitPluginJobMixin:
         del principal
         return self._call(
             "POST", f"/api/v1/projects/{job.project_id}/jobs/{job.id}/confirm-partial",
-            payload={}, idempotency_key=idempotency_key,
+            payload={}, idempotency_key=idempotency_key, timeout=600,
         )
 
     def retry_plugin_job(self, *, principal, gateway, job, idempotency_key):
@@ -99,7 +99,14 @@ class SubmitPluginJobMixin:
         )
         return decode_model(PluginJob, payload)
 
-    def run_interactive_job(self, project_id: object, job_id: object, *, registry: PluginRegistry) -> dict[str, Any]:
+    def run_interactive_job(
+        self,
+        project_id: object,
+        job_id: object,
+        *,
+        registry: PluginRegistry,
+        live_environment: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
         from kraken_agent.server_worker import ServerAgentWorker
 
         job_id = validate_uuid(str(job_id), field="job_id")
@@ -110,6 +117,8 @@ class SubmitPluginJobMixin:
             registry=registry,
             headers={"X-Kraken-Role": str(self.acting_role)} if getattr(self, "acting_role", None) else {},
         )
+        if live_environment:
+            worker.runner.environment.update(live_environment)
         lease = self._call("POST", f"/api/v1/projects/{project_id}/jobs/{job_id}/desktop-lease", payload={})
         if not isinstance(lease, Mapping) or not isinstance(lease.get("job"), dict):
             raise RemoteServerError("Server did not grant the interactive job lease")

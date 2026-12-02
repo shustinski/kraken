@@ -11,19 +11,22 @@ from uuid import uuid4
 from weakref import WeakKeyDictionary
 
 from PyQt6 import sip
-from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QObject, QPoint, Qt, QTimer
-from PyQt6.QtGui import QAction, QInputMethodEvent
+from PyQt6.QtCore import QBuffer, QDateTime, QEvent, QIODevice, QObject, QPoint, Qt, QTimer
+from PyQt6.QtGui import QAction, QContextMenuEvent, QInputMethodEvent
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
     QAbstractItemView,
     QComboBox,
+    QDateTimeEdit,
+    QGraphicsView,
     QLineEdit,
     QMainWindow,
     QMenu,
     QMenuBar,
     QPlainTextEdit,
+    QScrollBar,
     QTextEdit,
     QWidget,
 )
@@ -291,8 +294,12 @@ class InspectorBridge:
                 return {"error": "unsupported_action"}
             if isinstance(target, QAction) and action != "click":
                 return {"error": "unsupported_target"}
-            if action == "type" and not isinstance(target, (QLineEdit, QTextEdit, QPlainTextEdit, QComboBox)):
+            if action == "type" and not isinstance(target, (QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QDateTimeEdit)):
                 return {"error": "unsupported_target"}
+            if action == "type" and isinstance(target, QDateTimeEdit):
+                parsed = QDateTime.fromString(value, target.displayFormat())
+                if not parsed.isValid() or not target.minimumDateTime() <= parsed <= target.maximumDateTime():
+                    return {"error": "unsupported_value"}
             if (
                 action == "type"
                 and isinstance(target, QComboBox)
@@ -304,7 +311,9 @@ class InspectorBridge:
                 return {"error": "sensitive_field"}
             if action == "key" and value not in {"Enter", "Escape", "Tab", "Backspace"}:
                 return {"error": "unsupported_key"}
-            if action == "scroll" and (not isinstance(target, QAbstractItemView) or not value.lstrip("-").isdigit()):
+            if action == "scroll" and (
+                not isinstance(target, (QAbstractItemView, QScrollBar)) or not value.lstrip("-").isdigit()
+            ):
                 return {"error": "unsupported_target"}
             # Queue the real event so actions opening a nested modal loop do not
             # hold the response hostage. The next inspection observes its effect.
@@ -316,7 +325,7 @@ class InspectorBridge:
         if self._closed or not self._active() or sip.isdeleted(target) or sip.isdeleted(host):
             return
         receiver = host if isinstance(target, QAction) else target
-        if isinstance(target, QAbstractItemView):
+        if isinstance(target, (QAbstractItemView, QGraphicsView)):
             receiver = target.viewport()
         self._recorder.skip_target = receiver
         self._recorder.skip_kind = QEvent.Type.KeyPress if action in {"type", "key"} else QEvent.Type.MouseButtonRelease
@@ -339,7 +348,9 @@ class InspectorBridge:
             return
         if action == "type":
             target.setFocus()
-            if isinstance(target, QComboBox) and not target.isEditable():
+            if isinstance(target, QDateTimeEdit):
+                target.setDateTime(QDateTime.fromString(value, target.displayFormat()))
+            elif isinstance(target, QComboBox) and not target.isEditable():
                 target.setCurrentIndex(target.findText(value))
             else:
                 editor = target.lineEdit() if isinstance(target, QComboBox) else target
@@ -358,11 +369,12 @@ class InspectorBridge:
             if key is not None:
                 QTest.keyClick(target, key)
         elif action == "scroll":
-            if isinstance(target, QAbstractItemView):
-                target.verticalScrollBar().setValue(target.verticalScrollBar().value() + int(value))
+            scrollbar = target.verticalScrollBar() if isinstance(target, QAbstractItemView) else target
+            if isinstance(scrollbar, QScrollBar):
+                scrollbar.setValue(scrollbar.value() + int(value))
         else:
             button = Qt.MouseButton.RightButton if action == "right_click" else Qt.MouseButton.LeftButton
-            receiver = target.viewport() if isinstance(target, QAbstractItemView) else target
+            receiver = target.viewport() if isinstance(target, (QAbstractItemView, QGraphicsView)) else target
             point = QPoint(
                 min(receiver.width() - 1, int(receiver.width() * x)),
                 min(receiver.height() - 1, int(receiver.height() * y)),
@@ -371,3 +383,8 @@ class InspectorBridge:
                 QTest.mouseDClick(receiver, button, pos=point)
             else:
                 QTest.mouseClick(receiver, button, pos=point)
+                if action == "right_click":
+                    QApplication.sendEvent(
+                        receiver,
+                        QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, receiver.mapToGlobal(point)),
+                    )

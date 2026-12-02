@@ -10,6 +10,18 @@ from kraken_hub.application.remote_error import RemoteServerError
 from kraken_manager.presentation.qt.text_bounds import TABLE_ROW_HEIGHT_LIMIT, bounded_popup_text
 from kraken_hub.presentation.qt.parts.gateway_job import _file_work_job_ids
 
+
+def _principal_ids_for_work(service: object, session: DesktopSession) -> set[str]:
+    principals = (getattr(session, "principal", None),)
+    remote = getattr(service, "remote", None)
+    if remote is not None:
+        principals += (getattr(getattr(remote, "auth", None), "principal", None),)
+    return {
+        str(principal.id)
+        for principal in principals
+        if principal is not None and getattr(principal, "id", None)
+    }
+
 def _catalog_projects(service: object) -> tuple[object, ...] | None:
     list_projects = getattr(service, "list_projects", None)
     if not callable(list_projects):
@@ -347,13 +359,13 @@ def _my_work_panel(
         launch_button.setEnabled(True)
 
     def assigned_ids() -> tuple[str, ...] | None:
-        principal_id = str(getattr(getattr(session, "principal", None), "id", "") or "")
-        if not principal_id:
+        principal_ids = _principal_ids_for_work(service, session)
+        if not principal_ids:
             return None
         return tuple(
             str(performer.id)
             for performer in performer_cache
-            if str(getattr(performer, "principal_id", "") or "") == principal_id
+            if str(getattr(performer, "principal_id", "") or "") in principal_ids
         )
 
     def load_orders(projects=None):
@@ -420,12 +432,12 @@ def _my_work_panel(
             batches = tuple(item for rows in batches_cache.values() for item in rows)
             jobs = tuple(item for rows in jobs_cache.values() for item in rows)
             orders = tuple(item for rows in orders_cache.values() for item in rows)
-        principal_id = str(getattr(getattr(session, "principal", None), "id", "") or "")
-        if principal_id:
+        principal_ids = _principal_ids_for_work(service, session)
+        if principal_ids:
             assigned = {
                 str(performer.id)
                 for performer in performer_rows
-                if str(getattr(performer, "principal_id", "") or "") == principal_id
+                if str(getattr(performer, "principal_id", "") or "") in principal_ids
             }
             orders = tuple(order for order in orders if str(order.assignee_id) in assigned)
         file_jobs = _file_work_job_ids(orders)

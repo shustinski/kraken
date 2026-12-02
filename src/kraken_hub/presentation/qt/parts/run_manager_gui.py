@@ -94,6 +94,7 @@ def run_manager_gui(
             session_summary = f"{session.principal.display_name}\nЛокальная сессия"
         shell = ProjectManagerShell()
         shell.set_session_summary(session_summary)
+        live_host = None
         if not inspector_socket:
             from kraken_inspector.live_host import LiveControlHost
             from kraken_hub.presentation.qt.parts.live_control_ui import (
@@ -115,6 +116,7 @@ def run_manager_gui(
             plugin_launcher=plugin_launcher,
         )
         controller = shell._desktop_controller
+        controller._live_control_host = live_host
         plugins_page = shell.page("plugins")
         if plugins_page is not None:
             plugins_page.set_content(_plugin_panel(items, launch_plugin=plugin_launcher))

@@ -95,7 +95,12 @@ class SendSelectionReviewMixin:
         choose = QPushButton("Выбрать…", dialog)
 
         def choose_directory() -> None:
-            selected = QFileDialog.getExistingDirectory(dialog, "Каталог на накопителе", destination_root.text())
+            selected = QFileDialog.getExistingDirectory(
+                dialog,
+                "Каталог на накопителе",
+                destination_root.text(),
+                QFileDialog.Option.DontUseNativeDialog,
+            )
             if selected:
                 destination_root.setText(selected)
 
@@ -226,8 +231,19 @@ class SendSelectionReviewMixin:
             )
             return
         if order.launch_mode == "review-package":
-            arguments = (str(destination),) if destination.is_dir() else ()
-            self._launch_managed_plugin("contour", arguments=arguments)
+            images = destination / "images"
+            vectors = destination / "vectors"
+            if not images.is_dir() or not vectors.is_dir():
+                self._error(f"Папка проверки неполная или недоступна: {destination}")
+                return
+            self._launch_managed_plugin(
+                "contour",
+                arguments=(
+                    "--input-dir", str(images),
+                    "--cif-dir", str(vectors),
+                    "--output-dir", str(vectors),
+                ),
+            )
             return
         if order.launch_mode == "neural-dir":
             self._launch_managed_plugin("neuralimage")

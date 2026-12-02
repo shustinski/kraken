@@ -256,6 +256,7 @@ def _statistics_panel(
             "Экспорт статистики",
             f"kraken-report.{extension}",
             f"{extension.upper()} (*.{extension})",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not destination:
             return

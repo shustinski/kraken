@@ -734,6 +734,11 @@ class ProjectApplication:
     def project_roles_by_principal(self, project_id: ProjectId | str) -> dict[str, frozenset[ProjectRole]]:
         return self._project_operations(project_id).project_roles_by_principal(project_id)
 
+    def project_role_assignments(
+        self, project_id: ProjectId | str,
+    ) -> tuple[str | None, tuple[tuple[str, ProjectRole, str | None], ...]]:
+        return self._project_operations(project_id).project_role_assignments(project_id)
+
     def list_project_principals(
         self, project_id: ProjectId | str, *, include_inactive: bool = False
     ) -> tuple[Principal, ...]:

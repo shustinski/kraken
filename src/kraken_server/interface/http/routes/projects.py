@@ -165,6 +165,12 @@ def register(ctx: HttpContext) -> None:
     ) -> dict[str, list[str]]:
         return backend.project_roles_by_principal(project_id)
 
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/role-assignments")
+    def project_role_assignments(
+        project_id: str, _: SessionPrincipal = Depends(project_reader),
+    ) -> dict[str, Any]:
+        return backend.project_role_assignments(project_id)
+
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/acl/{{principal_id}}")
     def project_roles(
         project_id: str,

@@ -33,6 +33,8 @@ class AssignProjectRoleMixin(Protocol):
 
     def project_roles_by_principal(self, project_id: str) -> dict[str, list[str]]: ...
 
+    def project_role_assignments(self, project_id: str) -> dict[str, Any]: ...
+
     def list_performers(
         self, *, include_archived: bool = False,
         principal_ids: tuple[str, ...] | None = None, performer_ids: tuple[str, ...] | None = None,

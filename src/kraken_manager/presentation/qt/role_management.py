@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from PyQt6.QtCore import QPointF, Qt
@@ -29,6 +29,9 @@ from PyQt6.QtWidgets import (
 
 from kraken_manager.domain.identity import ProjectRole
 from kraken_manager.domain.roles import CATALOG
+from kraken_manager.presentation.qt.assignment_graph import ROLE_COLORS, AssignmentGraphView
+
+Assignment = tuple[str, ProjectRole, str | None]
 
 _POSITIONS = {
     "admin": (340.0, 24.0),
@@ -37,14 +40,6 @@ _POSITIONS = {
     "elementer": (340.0, 300.0),
     "viewer": (640.0, 300.0),
     "corrector": (340.0, 450.0),
-}
-_COLORS = {
-    "admin": "#9b4055",
-    "maintainer": "#9a6324",
-    "elementer": "#73559b",
-    "corrector": "#4d738a",
-    "sewer": "#278b78",
-    "viewer": "#4c5350",
 }
 
 
@@ -55,7 +50,7 @@ class _RoleNode(QGraphicsRectItem):
         self._select = select
         definition = CATALOG.roles[role.value]
         self.setFlag(self.GraphicsItemFlag.ItemIsSelectable, True)
-        self.setBrush(QColor(_COLORS.get(role.value, "#4c5350")))
+        self.setBrush(QColor(ROLE_COLORS[role.value]))
         self.setPen(QPen(QColor("#101210"), 1.5))
         title = QGraphicsSimpleTextItem(definition.title, self)
         title.setBrush(QColor("#f3f4f6"))
@@ -170,7 +165,7 @@ class RoleGraphView(QGraphicsView):
 
 
 class RoleManagementDialog(QDialog):
-    """Assign and revoke roles on the same graph that shows what each role includes."""
+    """Manage direct assignments from the project graph or the Admin role catalog."""
 
     def __init__(
         self,
@@ -178,13 +173,25 @@ class RoleManagementDialog(QDialog):
         *,
         project_name: str,
         principals: list[Any],
-        roles_for: Callable[[Any], frozenset[ProjectRole]],
+        roles_for: Callable[[Any], frozenset[ProjectRole]] | None = None,
         change_role: Callable[[Any, ProjectRole, bool], None],
         acting_roles: list[ProjectRole],
-        on_acting_role: Callable[[ProjectRole], None],
+        on_acting_role: Callable[[ProjectRole | None], None],
+        load_assignments: Callable[[], Iterable[Assignment]] | None = None,
+        initial_assignments: Iterable[Assignment] | None = None,
+        creator_id: str | None = None,
+        actor_id: str | None = None,
     ) -> None:
         super().__init__(parent)
-        self._principals = principals
+        if load_assignments is None and roles_for is None:
+            raise ValueError("Role management requires an assignment loader or a role lookup")
+        self._load_assignments = load_assignments
+        self._creator_id = creator_id
+        self._actor_id = actor_id
+        self._grants: dict[str, dict[str, str | None]] = {}
+        self._rows: dict[str, int] = {}
+        self._names: dict[str, str] = {}
+        self._load_error = ""
         self._roles_for = roles_for
         self._change_role = change_role
         self._on_acting_role = on_acting_role
@@ -192,31 +199,42 @@ class RoleManagementDialog(QDialog):
         self.setWindowTitle(f"Роли — {project_name}")
         self.resize(980, 640)
         root = QVBoxLayout(self)
-        hint = QLabel(
-            "Прямоугольник — роль, стрелка — «включает возможности». "
-            "Назначать роли может только тот, кому это разрешено. "
-            "Если отозвать сопровождающего, роли, которые он выдал, снимаются вместе с ним.",
-            self,
-        )
+        hint_text = "Стрелка показывает, кто выдал роль участнику. Для отзыва выберите назначение на графе."
+        if load_assignments is None:
+            hint_text = (
+                "Прямоугольник — роль, стрелка — «включает возможности». "
+                "Назначать роли может только тот, кому это разрешено. "
+                "Если отозвать сопровождающего, роли, которые он выдал, снимаются вместе с ним."
+            )
+        hint = QLabel(hint_text, self)
         hint.setWordWrap(True)
         root.addWidget(hint)
         splitter = QSplitter(self)
         self.people = QListWidget(splitter)
-        for principal in principals:
+        for row, principal in enumerate(principals):
             label = getattr(principal, "display_name", str(principal))
+            self._names[str(principal.id)] = label
+            self._rows[str(principal.id)] = row
             email = getattr(principal, "email", None)
             if email:
                 label = f"{label} ({email})"
+            if not getattr(principal, "active", True):
+                label += " — неактивен"
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, principal)
             self.people.addItem(item)
         graph_host = QWidget(splitter)
         graph_layout = QVBoxLayout(graph_host)
         graph_layout.setContentsMargins(0, 0, 0, 0)
-        self.graph = RoleGraphView(graph_host)
-        self.graph.rebuild(self._select_role)
+        self.graph: RoleGraphView | AssignmentGraphView
+        if load_assignments is None:
+            self.graph = RoleGraphView(graph_host)
+            self.graph.rebuild(self._select_role)
+        else:
+            self.graph = AssignmentGraphView(graph_host)
         graph_layout.addWidget(self.graph)
         self.detail = QLabel(graph_host)
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
         self.detail.setWordWrap(True)
         graph_layout.addWidget(self.detail)
         splitter.addWidget(self.people)
@@ -232,6 +250,14 @@ class RoleManagementDialog(QDialog):
             self.acting.addItem("Нет роли", None)
         self.acting.currentIndexChanged.connect(self._acting_changed)
         controls.addWidget(self.acting)
+        if load_assignments is not None:
+            controls.addWidget(QLabel("Роль участника", self))
+            self.role_combo = QComboBox(self)
+            for role in ProjectRole:
+                self.role_combo.addItem(CATALOG.roles[role.value].title, role)
+            self.role_combo.setCurrentIndex(self.role_combo.findData(self._selected_role))
+            self.role_combo.currentIndexChanged.connect(lambda: self._select_role(self.role_combo.currentData()))
+            controls.addWidget(self.role_combo)
         self.assign_button = QPushButton("Назначить", self)
         self.revoke_button = QPushButton("Отозвать", self)
         self.assign_button.clicked.connect(lambda: self._apply(True))
@@ -242,10 +268,57 @@ class RoleManagementDialog(QDialog):
         close.clicked.connect(self.accept)
         controls.addWidget(close)
         root.addLayout(controls)
-        self.people.currentRowChanged.connect(lambda _row: self._refresh())
-        if self.people.count():
-            self.people.setCurrentRow(0)
+        self.people.setCurrentRow(self._rows.get(creator_id or "", 0))
+        self.people.currentRowChanged.connect(self._person_changed)
         self._acting_changed()
+        if load_assignments is None:
+            self._refresh()
+        else:
+            self._reload_assignments(initial_assignments)
+
+    def _reload_assignments(self, initial: Iterable[Assignment] | None = None, *, message: str = "") -> None:
+        assert self._load_assignments is not None and isinstance(self.graph, AssignmentGraphView)
+        try:
+            assignments = list(initial if initial is not None else self._load_assignments())
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._load_error = f"{message}Не удалось загрузить назначения ролей. Откройте диалог повторно.\n{exc}"
+            self._grants.clear()
+            self.graph.hide()
+            self._refresh()
+            return
+        self._grants.clear()
+        for principal_id, role, grantor in assignments:
+            self._grants.setdefault(principal_id, {})[role.value] = grantor
+        self.graph.rebuild(assignments, self._names, self._creator_id, self._select_assignment)
+        if self._actor_id is not None:
+            self._update_acting_roles(set(self._grants.get(self._actor_id, {})))
+        self._refresh()
+
+    def _update_acting_roles(self, held: set[str]) -> None:
+        previous = self.acting.currentData()
+        self.acting.blockSignals(True)
+        try:
+            self.acting.clear()
+            for role in ProjectRole:
+                if role.value in held:
+                    self.acting.addItem(CATALOG.roles[role.value].title, role)
+            if not held:
+                self.acting.addItem("Нет роли", None)
+            elif previous in held:
+                self.acting.setCurrentIndex(self.acting.findData(previous))
+        finally:
+            self.acting.blockSignals(False)
+        if self.acting.currentData() != previous:
+            self._on_acting_role(self.acting.currentData())
+
+    def _select_assignment(self, principal_id: str, role: ProjectRole | None) -> None:
+        self.people.setCurrentRow(self._rows.get(principal_id, -1))
+        if role is not None:
+            self.role_combo.setCurrentIndex(self.role_combo.findData(role))
+
+    def _person_changed(self) -> None:
+        if self._load_assignments is not None and not self._held():
+            self.role_combo.setCurrentIndex(self.role_combo.findData(ProjectRole.VIEWER))
         self._refresh()
 
     def _current_principal(self) -> Any | None:
@@ -260,29 +333,63 @@ class RoleManagementDialog(QDialog):
 
     def _acting_changed(self) -> None:
         role = self.acting.currentData()
-        if isinstance(role, ProjectRole):
+        if isinstance(role, ProjectRole) or self._actor_id is not None:
             self._on_acting_role(role)
 
     def _held(self) -> set[str]:
         principal = self._current_principal()
         if principal is None:
             return set()
+        if self._load_assignments is not None:
+            return set(self._grants.get(str(principal.id), {}))
+        assert self._roles_for is not None
         return {role.value for role in self._roles_for(principal)}
 
     def _refresh(self) -> None:
+        if self._load_error:
+            self.detail.setText(self._load_error)
+            self.assign_button.setEnabled(False)
+            self.revoke_button.setEnabled(False)
+            return
+        principal = self._current_principal()
         held = self._held()
-        self.graph.mark(held, self._selected_role.value)
-        definition = CATALOG.roles[self._selected_role.value]
-        includes = ", ".join(
-            CATALOG.roles[role].title for role in sorted(CATALOG.closure({definition.role_id}) - {definition.role_id})
-        ) or "нет"
+        role = self._selected_role
+        if isinstance(self.graph, AssignmentGraphView):
+            principal_id = str(principal.id) if principal is not None else ""
+            self.graph.mark_assignment(principal_id, None if principal_id == self._creator_id else role)
+            self.detail.setText(
+                self._assignment_detail(principal_id, role, held) if principal else "Выберите участника."
+            )
+        else:
+            self.graph.mark(held, role.value)
+            self.detail.setText(self._catalog_detail(role, held))
+        self.revoke_button.setEnabled(role.value in held)
+        self.assign_button.setEnabled(principal is not None and getattr(principal, "active", True) and role not in held)
+
+    def _assignment_detail(self, principal_id: str, role: ProjectRole, held: set[str]) -> str:
+        title = CATALOG.roles[role.value].title
+        if role.value in held:
+            grantor = self._grants[principal_id][role.value]
+            source = f"Назначил: {self._names.get(grantor, grantor)}." if grantor else "Кто назначил роль, неизвестно."
+            return f"{title} — назначена напрямую. {source}"
+        parents = [CATALOG.roles[parent].title for parent in sorted(held) if role.value in CATALOG.closure({parent})]
+        if parents:
+            return f"{title} — права включены в «{'», «'.join(parents)}». Прямого назначения нет."
+        return f"{title} — роль не назначена."
+
+    @staticmethod
+    def _catalog_detail(role: ProjectRole, held: set[str]) -> str:
+        definition = CATALOG.roles[role.value]
+        includes = (
+            ", ".join(
+                CATALOG.roles[role].title
+                for role in sorted(CATALOG.closure({definition.role_id}) - {definition.role_id})
+            )
+            or "нет"
+        )
         grants = ", ".join(CATALOG.roles[role].title for role in sorted(definition.grants)) or "не назначает роли"
         state = "назначена" if definition.role_id in held else "не назначена"
-        self.detail.setText(
-            f"{definition.title}: {state}. Включает: {includes}. Может назначать: {grants}."
-        )
-        self.revoke_button.setEnabled(definition.role_id in held)
-        self.assign_button.setEnabled(definition.role_id not in held)
+        return f"{definition.title}: {state}. Включает: {includes}. Может назначать: {grants}."
 
     def _notify(self, message: str) -> None:
         QMessageBox.warning(self, "Недостаточно прав", message)
@@ -306,7 +413,10 @@ class RoleManagementDialog(QDialog):
         except Exception as exc:
             self._notify(str(exc))
             return
-        self._refresh()
+        if self._load_assignments is None:
+            self._refresh()
+        else:
+            self._reload_assignments(message="Изменение сохранено. ")
 
 
 __all__ = ["RoleManagementDialog"]

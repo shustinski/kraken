@@ -142,8 +142,10 @@ def test_remote_role_button_uses_server_login(qtbot, tmp_path, desktop_acting_ro
     catalog.remote = SimpleNamespace(
         auth=SimpleNamespace(principal=remote_actor),
         get_project=lambda *args, **kwargs: SimpleNamespace(id=project.project_id, name=project.name),
-        list_principals=lambda: (remote_actor,),
-        project_roles_by_principal=lambda _: {str(remote_actor.id): {ProjectRole.ADMIN}},
+        list_principals=lambda **kwargs: (remote_actor,),
+        project_role_assignments=lambda _: (
+            str(remote_actor.id), ((str(remote_actor.id), ProjectRole.ADMIN, str(remote_actor.id)),)
+        ),
     )
     catalog._remote_ids.add(project.project_id)
     controller = object.__new__(DesktopController)
@@ -165,7 +167,7 @@ def test_remote_role_button_uses_server_login(qtbot, tmp_path, desktop_acting_ro
     def unavailable(_project_id):
         raise RemoteServerError("HTTP 503")
 
-    catalog.remote.project_roles_by_principal = unavailable
+    catalog.remote.project_role_assignments = unavailable
     errors = []
     controller._error = errors.append
     page.participants_button.click()

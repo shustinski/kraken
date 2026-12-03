@@ -172,6 +172,17 @@ class RevokeProjectRoleMixin:
             roles.setdefault(str(assignment.principal_id), set()).add(assignment.role)
         return {identifier: frozenset(values) for identifier, values in roles.items()}
 
+    def project_role_assignments(
+        self, project_id: ProjectId | str,
+    ) -> tuple[str | None, tuple[tuple[str, ProjectRole, str | None], ...]]:
+        events = FilesystemEventStore(self.catalog_root, str(project_id))
+        created = events.load_stream(f"project:{project_id}", event_types=("ProjectCreated",), through_revision=1)
+        creator = str(created[0].actor.principal_id) if created else None
+        return creator, tuple(
+            (str(row.principal_id), row.role, str(row.assigned_by))
+            for row in self.identities.assignments_for(ProjectId(str(project_id)))
+        )
+
     def principal_names(self, project_id, identifiers) -> dict[str, str]:
         return self.identities.principal_names(identifiers)
 

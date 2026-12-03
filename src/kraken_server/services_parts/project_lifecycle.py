@@ -108,6 +108,20 @@ class ProjectLifecycleMixin:
             return {person: sorted(roles) for (project, person), roles in self._acl.items()
                     if project == project_id and roles}
 
+    def project_role_assignments(self, project_id: str) -> dict[str, Any]:
+        self.get_project(project_id)
+        with self._lock:
+            creator = next(
+                (event.get("actor_id") for event in self._events[project_id] if event["event_type"] == "project.created"),
+                None,
+            )
+            assignments = [
+                {"principal_id": person, "role": role, "assigned_by": self._granted_by.get((project_id, person, role))}
+                for (project, person), roles in self._acl.items() if project == project_id
+                for role in sorted(roles)
+            ]
+        return {"creator_id": creator, "assignments": assignments}
+
     def list_project_principals(
         self, project_id: str, *, include_inactive: bool = False
     ) -> list[dict[str, Any]]:

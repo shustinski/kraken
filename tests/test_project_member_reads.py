@@ -146,6 +146,14 @@ def test_postgres_members_http_and_session_are_scoped(database, monkeypatch):
             assert session.status_code == 200
             assert session.json()["display_name"] == owner.display_name
             role_map = remote.project_roles_by_principal(project_id)
+            creator, assignments = remote.project_role_assignments(project_id)
+            assert creator == str(owner.id)
+            assert set(assignments) == {
+                (str(owner.id), ProjectRole.MAINTAINER, str(owner.id)),
+                (str(member.id), ProjectRole.VIEWER, str(owner.id)),
+                (str(member.id), ProjectRole.CORRECTOR, str(owner.id)),
+                (str(inactive.id), ProjectRole.VIEWER, str(owner.id)),
+            }
             assert role_map[str(member.id)] == frozenset({ProjectRole.VIEWER, ProjectRole.CORRECTOR})
             assert str(foreign.id) not in role_map
             monkeypatch.setattr(server, "list_projects", _forbid_global)
@@ -233,6 +241,60 @@ def test_catalog_member_read_requires_scoped_backend():
     catalog._backend = lambda _project: backend
     assert catalog.list_project_principals("project", include_inactive=True) == ()
     assert calls == [("project", {"include_inactive": True})]
+
+
+def test_embedded_role_read_routes_through_catalog_and_uses_creation_event(tmp_path):
+    from kraken_hub.composition import EmbeddedProjectService
+    from kraken_hub.composition.catalog import DualCatalogService
+    from kraken_manager.domain.project import GridOrientation
+
+    service = EmbeddedProjectService(tmp_path / "data")
+    owner = service.create_initial_account("owner", "Owner", "").principal
+    project = service.create_project(
+        principal=owner, name="Roles", width=1, height=1,
+        orientation=GridOrientation.Y_DOWN, idempotency_key="new",
+    )
+    member, inactive, _ = _seed(service.identities, project.id, owner)
+    service.identities.revoke(project.id, owner.id, ProjectRole.MAINTAINER)
+    catalog = DualCatalogService(service)
+    creator, assignments = catalog.project_role_assignments(project.id)
+    assert creator == str(owner.id)
+    assert set(assignments) == {
+        (str(member.id), ProjectRole.VIEWER, str(owner.id)),
+        (str(member.id), ProjectRole.CORRECTOR, str(owner.id)),
+        (str(inactive.id), ProjectRole.VIEWER, str(owner.id)),
+    }
+
+
+def test_memory_role_read_distinguishes_creator_and_current_grants():
+    server = InMemoryServerServices()
+    owner, delegate, worker = (str(uuid4()) for _ in range(3))
+    project = server.create_project({"name": "Roles", "width": 1, "height": 1}, CommandContext(owner, "new", None))
+    project_id = project["project_id"]
+    server.assign_project_role(project_id, delegate, "maintainer", CommandContext(owner, "delegate", 0))
+    server.assign_project_role(project_id, worker, "viewer", CommandContext(delegate, "worker", 0))
+    server.revoke_project_role(project_id, worker, "viewer", CommandContext(owner, "remove", 1))
+    server.assign_project_role(project_id, worker, "viewer", CommandContext(owner, "reassign", 2))
+    app = create_app(services=server, session_resolver=lambda token: SessionPrincipal(token, "local", token))
+    with TestClient(app) as client:
+        path = f"/api/v1/projects/{project_id}/role-assignments"
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers={"Authorization": f"Bearer {uuid4()}"}).status_code == 403
+        response = client.get(path, headers={"Authorization": f"Bearer {owner}"})
+        assert response.status_code == 200
+        remote = object.__new__(RemoteServerProjectService)
+        remote._call = lambda method, url: client.request(method, url, headers={"Authorization": f"Bearer {owner}"}).json()
+        creator, assignments = remote.project_role_assignments(project_id)
+        assert creator == owner
+        assert set(assignments) == {
+            (owner, ProjectRole.MAINTAINER, owner),
+            (delegate, ProjectRole.MAINTAINER, owner),
+            (worker, ProjectRole.VIEWER, owner),
+        }
+        del server._granted_by[(project_id, worker, "viewer")]
+        creator, assignments = remote.project_role_assignments(project_id)
+        assert creator == owner
+        assert (worker, ProjectRole.VIEWER, None) in assignments
 
 
 def test_sqlite_performer_filters_preserve_manual_and_archived_lookup(tmp_path):

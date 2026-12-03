@@ -728,6 +728,10 @@ class PhysicalModelsOperations(Protocol):
 class IdentitiesOperations(Protocol):
     def project_roles_by_principal(self, project_id: ProjectId | str) -> dict[str, frozenset[ProjectRole]]: ...
 
+    def project_role_assignments(
+        self, project_id: ProjectId | str,
+    ) -> tuple[str | None, tuple[tuple[str, ProjectRole, str | None], ...]]: ...
+
     def assign_project_role(
         self,
         *,

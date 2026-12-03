@@ -19,7 +19,6 @@ class ManageProjectParticipantsMixin:
             self._error(f"Не удалось открыть участников и роли проекта «{item.name}».\n{exc}")
 
     def _open_project_participants(self, item: ProjectListItem) -> None:
-        from kraken_manager.domain.identity import parse_project_role
         from kraken_manager.domain.roles import bind_acting_role
         from kraken_manager.presentation.qt.role_management import RoleManagementDialog
 
@@ -27,21 +26,21 @@ class ManageProjectParticipantsMixin:
         if project is None:
             self._error("Проект больше не доступен.")
             return
+        creator_id, assignments = self.service.project_role_assignments(project.id)
         project_principals = getattr(self.service, "list_role_candidates", None)
-        principals = list(
-            project_principals(project.id) if callable(project_principals) else self.service.list_principals()
+        directory = (
+            project_principals(project.id, include_inactive=True)
+            if callable(project_principals)
+            else self.service.list_principals(include_inactive=True)
         )
-        role_map = self.service.project_roles_by_principal(project.id)
+        participant_ids = {creator_id}
+        for recipient, _role, grantor in assignments:
+            participant_ids.update((recipient, grantor))
+        principals = [person for person in directory if person.active or str(person.id) in participant_ids]
         actor = self.session.principal
         resolve_actor = getattr(self.service, "project_session_principal", None)
         if resolve_actor is not None:
             actor = resolve_actor(project.id, actor)
-
-        def roles_for(principal) -> frozenset[ProjectRole]:
-            assigned = role_map.get(str(principal.id), ())
-            if isinstance(assigned, dict):
-                return frozenset(parse_project_role(role) for role in assigned.get("roles", ()))
-            return frozenset(assigned)
 
         def change(principal, role: ProjectRole, enabled: bool) -> None:
             revision = self.service.project_role_revision(project.id, principal.id)
@@ -64,14 +63,12 @@ class ManageProjectParticipantsMixin:
                     idempotency_key=str(uuid4()),
                 )
 
-            role_map[str(principal.id)] = self.service.project_roles(project.id, principal.id)
-
-        actor_roles = list(roles_for(actor))
+        actor_roles = [role for recipient, role, _grantor in assignments if recipient == str(actor.id)]
         rank = {role.value: index for index, role in enumerate(ProjectRole)}
         actor_roles.sort(key=lambda role: rank.get(role.value, 100))
 
-        def remember(role: ProjectRole) -> None:
-            bind_acting_role(self.service, role.value)
+        def remember(role: ProjectRole | None) -> None:
+            bind_acting_role(self.service, role.value if role else None)
 
         if actor_roles:
             remember(actor_roles[0])
@@ -79,7 +76,10 @@ class ManageProjectParticipantsMixin:
             self.shell,
             project_name=project.name,
             principals=principals,
-            roles_for=roles_for,
+            creator_id=creator_id,
+            actor_id=str(actor.id),
+            initial_assignments=assignments,
+            load_assignments=lambda: self.service.project_role_assignments(project.id)[1],
             change_role=change,
             acting_roles=actor_roles,
             on_acting_role=remember,

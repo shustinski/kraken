@@ -136,11 +136,11 @@ def test_representation_combos_read_images_then_only_vectors_for_selected_image(
 def test_project_role_candidates_intentionally_include_nonmembers():
     calls = []
     candidate = object()
-    backend = SimpleNamespace(list_principals=lambda: calls.append("global candidates") or (candidate,))
+    backend = SimpleNamespace(list_principals=lambda *, include_inactive: calls.append(include_inactive) or (candidate,))
     catalog = object.__new__(DualCatalogService)
     catalog._backend = lambda project: backend
     assert catalog.list_role_candidates("project") == (candidate,)
-    assert calls == ["global candidates"]
+    assert calls == [False]
 
 
 def test_representation_filters_travel_through_remote_http():

@@ -110,6 +110,15 @@ class ChangeProjectRoleMixin:
             for identifier, roles in payload.items()
         }
 
+    def project_role_assignments(
+        self, project_id: object,
+    ) -> tuple[str | None, tuple[tuple[str, ProjectRole, str | None], ...]]:
+        payload = self._call("GET", f"/api/v1/projects/{project_id}/role-assignments")
+        return payload["creator_id"], tuple(
+            (row["principal_id"], parse_project_role(row["role"]), row["assigned_by"])
+            for row in payload["assignments"]
+        )
+
     def project_role_revision(
         self,
         project_id: object,

@@ -396,9 +396,9 @@ class DualCatalogService(ProjectApplication):
         merged = {str(person.id): person for person in people}
         return tuple(sorted(merged.values(), key=lambda person: (person.display_name.casefold(), str(person.id))))
 
-    def list_role_candidates(self, project_id: ProjectId | str) -> tuple[Principal, ...]:
+    def list_role_candidates(self, project_id: ProjectId | str, *, include_inactive: bool = False) -> tuple[Principal, ...]:
         """Role assignment includes users who do not yet belong to the project."""
-        return self._backend(project_id).list_principals()
+        return self._backend(project_id).list_principals(include_inactive=include_inactive)
 
     def list_performers(
         self, *, include_archived: bool = False,

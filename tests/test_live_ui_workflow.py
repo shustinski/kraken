@@ -518,6 +518,7 @@ def review_and_report(ui, qtbot, monkeypatch, project, layer, representation, bi
         rep for rep in ui.remote.list_representations(project.id, layer.id) if rep.id == neural_vectors.id
     ).active
 
+    from kraken_manager.domain.identity import ProjectRole
     from kraken_manager.presentation.qt.role_management import RoleManagementDialog
     from kraken_manager.presentation.qt.widgets.frame_matrix import FrameRect
 
@@ -535,7 +536,7 @@ def review_and_report(ui, qtbot, monkeypatch, project, layer, representation, bi
         # creates the linked performer, just as a normal Hub login does.
         performer.list_projects()
 
-        # Roles are assigned through the shared graph, rather than the ACL API.
+        # A new participant has no assignment block until a role is granted.
         def assign_role(role_dialog):
             assert isinstance(role_dialog, RoleManagementDialog)
             row = next(
@@ -544,12 +545,7 @@ def review_and_report(ui, qtbot, monkeypatch, project, layer, representation, bi
                 if role_dialog.people.item(i).data(Qt.ItemDataRole.UserRole).id == performer.auth.principal.id
             )
             role_dialog.people.setCurrentRow(row)
-            role_dialog.graph.ensureVisible(role_dialog.graph._nodes["corrector"])
-            role_dialog.graph.fitInView(
-                role_dialog.graph.graph_scene.itemsBoundingRect(), Qt.AspectRatioMode.KeepAspectRatio
-            )
-            point = role_dialog.graph.mapFromScene(role_dialog.graph._nodes["corrector"].sceneBoundingRect().center())
-            QTest.mouseClick(role_dialog.graph.viewport(), Qt.MouseButton.LeftButton, pos=point)
+            role_dialog.role_combo.setCurrentIndex(role_dialog.role_combo.findData(ProjectRole.CORRECTOR))
             QTest.mouseClick(role_dialog.assign_button, Qt.MouseButton.LeftButton)
             assert "corrector" in role_dialog._held()
             click(role_dialog, "Закрыть")

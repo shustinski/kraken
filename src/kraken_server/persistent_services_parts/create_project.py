@@ -139,6 +139,17 @@ class CreateProjectMixin:
             roles.setdefault(str(assignment.principal_id), []).append(assignment.role.value)
         return roles
 
+    def project_role_assignments(self, project_id: str) -> dict[str, Any]:
+        self.get_project(project_id)
+        created = self.events.load_stream(f"project:{project_id}", event_types=("ProjectCreated",), through_revision=1)
+        return {
+            "creator_id": str(created[0].actor.principal_id) if created else None,
+            "assignments": [
+                {"principal_id": str(row.principal_id), "role": row.role.value, "assigned_by": str(row.assigned_by)}
+                for row in self.identities.assignments_for(_project_id(project_id))
+            ],
+        }
+
     def get_principal(self, principal_id: str) -> dict[str, Any] | None:
         try:
             identifier = PrincipalId(validate_uuid(principal_id, field="principal_id"))

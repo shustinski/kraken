@@ -371,7 +371,7 @@ def test_remote_structure_routes_do_not_fall_back_to_local_catalog(
     http.responses[
         ("GET", f"/api/v1/projects/{project_id}/acl/{remote_principal.id}")
     ] = {"roles": ["viewer"], "revision": 0}
-    http.responses[("GET", "/api/v1/principals")] = {
+    http.responses[("GET", f"/api/v1/projects/{project_id}/principals")] = {
         "items": [
             {
                 "principal_id": str(remote_principal.id),
@@ -385,6 +385,9 @@ def test_remote_structure_routes_do_not_fall_back_to_local_catalog(
             }
         ]
     }
+    http.responses[("GET", "/api/v1/principals")] = http.responses[
+        ("GET", f"/api/v1/projects/{project_id}/principals")
+    ]
     http.responses[("POST", f"/api/v1/projects/{project_id}/layers")] = layer_payload
     http.responses[("GET", f"/api/v1/projects/{project_id}/layers")] = {
         "items": [layer_payload]

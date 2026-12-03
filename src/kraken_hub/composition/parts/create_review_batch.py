@@ -48,22 +48,11 @@ class CreateReviewBatchMixin:
         project = self.get_project(project_id)
         if project is None:
             raise ValueError("Project was not found")
-        layer = next(
-            (
-                item
-                for item in self.list_layers(project.id)
-                if str(item.id) == str(layer_id)
-            ),
-            None,
-        )
+        layer = self.get_layer(project.id, layer_id)
         if layer is None:
             raise ValueError("Layer was not found")
-        representations = {
-            str(item.id): item
-            for item in self.list_representations(project.id, layer.id)
-        }
-        image_representation = representations.get(str(image_representation_id))
-        vector_representation = representations.get(str(vector_representation_id))
+        image_representation = self.get_representation(project.id, image_representation_id, layer_id=layer.id)
+        vector_representation = self.get_representation(project.id, vector_representation_id, layer_id=layer.id)
         if (
             image_representation is None
             or image_representation.kind is not RepresentationKind.IMAGE

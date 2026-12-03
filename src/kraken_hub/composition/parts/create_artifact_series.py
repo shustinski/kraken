@@ -84,7 +84,7 @@ class CreateArtifactSeriesMixin:
             position = events.last_global_position()
             cache: dict[str, SQLiteProjectionStore] = getattr(self, "_projection_cache", {})
             cached = cache.get(identifier)
-            if cached is not None and cached.checkpoint == position:
+            if cached is not None and cached.is_at_checkpoint(position):
                 return cached
             projections = SQLiteProjectionStore(self.catalog_root, identifier)
             if projections.checkpoint != position:
@@ -130,6 +130,19 @@ class CreateArtifactSeriesMixin:
                 result.append(project)
         return tuple(sorted(result, key=lambda project: project.name.casefold()))
 
+    def get_layer(
+        self, project_id: ProjectId | str, layer_id: LayerId | str,
+        *, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> Layer | None:
+        value = self._projection(project_id).get_layer(
+            LayerId(str(layer_id)), as_of=as_of
+        )
+        if value is None or str(value.project_id) != str(project_id):
+            return None
+        if not include_archived and value.state.value == "archived":
+            return None
+        return value
+
     def list_layers(
         self,
         project_id: ProjectId | str,
@@ -141,6 +154,21 @@ class CreateArtifactSeriesMixin:
             ProjectId(str(project_id)), as_of=as_of, include_archived=include_archived
         )
 
+    def get_representation(
+        self, project_id: ProjectId | str, representation_id: RepresentationId | str,
+        *, layer_id: LayerId | str | None = None, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> Representation | None:
+        value = self._projection(project_id).get_representation(
+            RepresentationId(str(representation_id)), as_of=as_of
+        )
+        if value is None or str(value.project_id) != str(project_id):
+            return None
+        if layer_id is not None and str(value.layer_id) != str(layer_id):
+            return None
+        if not include_archived and value.state.value == "archived":
+            return None
+        return value
+
     def list_representations(
         self,
         project_id: ProjectId | str,
@@ -148,12 +176,20 @@ class CreateArtifactSeriesMixin:
         *,
         include_archived: bool = False,
         as_of: datetime | None = None,
+        kind: str | None = None, source_image_representation_id: str | None = None, purpose: str | None = None,
     ) -> tuple[Representation, ...]:
         return self._projection(project_id).list_representations(
             LayerId(str(layer_id)),
             include_archived=include_archived,
             as_of=as_of,
+            kind=kind, source_image_representation_id=source_image_representation_id, purpose=purpose,
         )
+
+    def source_version_preview(self, project_id, layer_id, representation_id):
+        return self._projection(project_id).source_version_preview(project_id, layer_id, representation_id)
+
+    def artifact_version_catalog(self, project_id, category, *, layer_id=None):
+        return self._projection(project_id).artifact_version_catalog(project_id, category, layer_id=layer_id)
 
     def list_artifact_series(
         self,
@@ -161,6 +197,9 @@ class CreateArtifactSeriesMixin:
         *,
         layer_id: LayerId | str | None = None,
         representation_id: RepresentationId | str | None = None,
+        frame_id: str | None = None,
+        scopes: tuple[str, ...] | None = None,
+        series_ids: tuple[str, ...] | None = None,
         include_archived: bool = False,
     ) -> tuple[ArtifactSeries, ...]:
         return self._projection(project_id).list_artifact_series(
@@ -171,7 +210,8 @@ class CreateArtifactSeriesMixin:
                 if representation_id is None
                 else RepresentationId(str(representation_id))
             ),
-            include_archived=include_archived,
+            frame_id=None if frame_id is None else FrameId(str(frame_id)),
+            scopes=scopes, series_ids=series_ids, include_archived=include_archived,
         )
 
     def create_artifact_series(

@@ -100,8 +100,8 @@ class _RepresentationHandler:
             deactivated: list[Representation] = []
             replacement = None
             if self.event_type == "RepresentationActivated":
-                for previous in uow.projections.list_representations(layer.id):
-                    if previous.id != value.id and previous.kind is value.kind and previous.active:
+                for previous in uow.projections.list_representations(layer.id, kind=value.kind):
+                    if previous.id != value.id and previous.active:
                         deactivated.append(previous.deactivate())
             if value.kind is RepresentationKind.VECTOR and value.active and deactivated:
                 # Explicit activation also repairs legacy layers with multiple active CIFs.
@@ -112,8 +112,8 @@ class _RepresentationHandler:
                 "RepresentationDeactivated", "RepresentationArchived",
             }:
                 remaining = [
-                    item for item in uow.projections.list_representations(layer.id)
-                    if item.kind is RepresentationKind.VECTOR and item.id != value.id
+                    item for item in uow.projections.list_representations(layer.id, kind=RepresentationKind.VECTOR)
+                    if item.id != value.id
                 ]
                 primary = primary_cif(remaining)
                 if primary is None and self.event_type == "RepresentationDeactivated":

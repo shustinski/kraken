@@ -16,9 +16,11 @@ class FrameCellsMixin:
         *,
         as_of: datetime | None = None,
         bounds: tuple[int, int, int, int] | None = None,
+        frame_id: str | None = None,
     ) -> tuple[FrameCellSnapshot, ...]:
         query = urllib.parse.urlencode(
             {
+                **({} if frame_id is None else {"frame_id": frame_id}),
                 "layer_id": str(layer_id),
                 "representation_id": str(representation_id),
                 **({} if as_of is None else {"as_of": as_of.isoformat()}),
@@ -41,7 +43,7 @@ class FrameCellsMixin:
                 quality=item.get("quality"),
             )
             for item in payload.get("items", ())
-            if not item.get("missing")
+            if not item.get("missing") and (frame_id is None or str(item.get("frame_id")) == frame_id)
             and (bounds is None or bounds[0] <= int(item["x"]) <= bounds[2]
                  and bounds[1] <= int(item["y"]) <= bounds[3])
         )

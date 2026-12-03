@@ -199,12 +199,8 @@ class MutateArtifactSeriesMixin:
         project = self.projections.get_project(_project_id(project_id))
         if project is None:
             raise NotFoundError("Project was not found")
-        batches = self.projections.list_review_batches(project.id)
         if active_only:
-            active_ids = {
-                str(batch.id)
-                for layer in self.projections.list_layers(project.id)
-                for batch in self.projections.list_active_review_batches(project.id, layer.id)
-            }
-            batches = tuple(batch for batch in batches if str(batch.id) in active_ids)
+            batches = self.projections.list_project_active_review_batches(project.id, include_archived_layers=False)
+        else:
+            batches = self.projections.list_review_batches(project.id)
         return [encode_model(batch) for batch in batches]

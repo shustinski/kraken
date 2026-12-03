@@ -11,7 +11,6 @@ from PyQt6.QtWidgets import (
 )
 
 from kraken_hub.presentation.qt.multilayer_dialog import MultilayerDialog
-from kraken_manager.domain.artifacts import ArtifactScope
 
 
 class ElectricalDialog(QDialog):
@@ -186,10 +185,8 @@ class ElectricalDialog(QDialog):
             physical = self.service.get_multilayer_model(self.project_id)
             layers = list(self.service.list_layers(self.project_id))
             versions = {}
-            for series in self.service.list_artifact_series(self.project_id):
-                if series.scope is ArtifactScope.LAYER_ATTACHMENT and not series.archived:
-                    versions.setdefault(str(series.layer_id), []).extend(v for v in self.service.artifact_versions(
-                        self.project_id, series.id) if v.blob is not None)
+            for _, layer_id, version in self.service.artifact_version_catalog(self.project_id, "managed_attachment"):
+                versions.setdefault(layer_id, []).append(version)
             return snapshot, physical, layers, versions
 
         def loaded(result):

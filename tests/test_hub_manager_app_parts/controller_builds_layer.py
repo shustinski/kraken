@@ -70,8 +70,16 @@ def test_controller_builds_layer_and_representation_properties(tmp_path: Path) -
 
     class Service:
         @staticmethod
+        def get_layer(_project_id, _layer_id, **_kwargs):
+            return layer
+
+        @staticmethod
         def list_layers(_project_id):
             return (layer,)
+
+        @staticmethod
+        def get_representation(_project_id, _representation_id, **_kwargs):
+            return representation
 
         @staticmethod
         def list_representations(_project_id, _layer_id):
@@ -88,6 +96,10 @@ def test_controller_builds_layer_and_representation_properties(tmp_path: Path) -
         @staticmethod
         def frame_cells(_project_id, _layer_id, _representation_id):
             return (SimpleNamespace(frame_id="frame-1"),)
+
+        @staticmethod
+        def get_derived_run(_project_id, _layer_id, _run_id):
+            return None
 
         @staticmethod
         def list_derived_runs(_project_id, _layer_id):
@@ -117,6 +129,7 @@ def test_controller_builds_layer_and_representation_properties(tmp_path: Path) -
     )
     snapshots = []
     controller._open_properties = snapshots.append
+    controller._open_node_properties = lambda snapshot, _profile: snapshots.append(snapshot)
 
     controller._show_layer_properties("layer-1")
     layer_properties = dict(snapshots[-1].properties)

@@ -45,11 +45,7 @@ class LayerManagerActivateMixin:
         if workspace is None:
             return
         layer_id = str(getattr(workspace, "_selected_layer_id", ""))
-        representations = self.service.list_representations(self._project_id, layer_id)
-        selected = next(
-            (item for item in representations if str(item.id) == str(representation_id)),
-            None,
-        )
+        selected = self.service.get_representation(self._project_id, representation_id, layer_id=layer_id)
         if (
             selected is not None
             and selected.kind is RepresentationKind.VECTOR

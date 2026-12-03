@@ -239,7 +239,7 @@ def test_file_properties_keep_versions_and_export_action():
     )
     controller = object.__new__(DesktopController)
     controller.service = SimpleNamespace(
-        list_principals=lambda **_: (SimpleNamespace(id="author-1", display_name="Mark"),),
+        principal_names=lambda project, ids: {key: "Mark" for key in ids if key == "author-1"},
         artifact_versions=lambda *_: (version,),
         history=lambda *_args, **_kwargs: (),
     )

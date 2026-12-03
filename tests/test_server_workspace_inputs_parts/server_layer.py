@@ -10,6 +10,7 @@ from kraken_manager.application.frame_artifact_import import ImportFrameArtifact
 from kraken_manager.application.use_cases import AddArtifactVersionHandler, CreateArtifactSeriesHandler
 from kraken_manager.domain.project import GridOrientation, LayerType, RepresentationKind
 from kraken_manager.infrastructure.filesystem import FilesystemEventStore
+from kraken_manager.infrastructure.blob.filesystem import FilesystemBlobStore
 from kraken_server.app import create_app
 from kraken_server.persistent_services import PostgresServerServices
 from kraken_server.services import CommandContext
@@ -22,8 +23,9 @@ def test_persistent_history_serializes_nested_event_payloads(tmp_path):
     server.events = SimpleNamespace(list_project_events=lambda _project_id, **_kwargs: tuple(enumerate(events, 1)))
 
     class HistoryServices(InMemoryServerServices):
-        def history(self, project_id, *, cursor, limit, event_types=None, scope_id=None):
-            return server.history(str(project.id), cursor=cursor, limit=limit)
+        def history(self, project_id, *, cursor, limit, event_types=None, scope_id=None, as_of=None):
+            return server.history(str(project.id), cursor=cursor, limit=limit, event_types=event_types,
+                                  scope_id=scope_id, as_of=as_of)
 
     client = TestClient(create_app(services=HistoryServices(), development=True))
     headers = {"Authorization": "Bearer developer"}
@@ -70,6 +72,7 @@ def _server_layer(tmp_path: Path, orientation=GridOrientation.Y_DOWN, *, images:
         idempotency_key="layer",
     )
     server = object.__new__(PostgresServerServices)
+    server.uow_factory = SimpleNamespace(blobs=FilesystemBlobStore.for_project(local.catalog_root, str(project.id)))
     server.projections = local._projection(project.id)
     server.workspace_files = local.workspace_files
     server.events = FilesystemEventStore(local.catalog_root, str(project.id))
@@ -119,6 +122,7 @@ def _unbound_server_layer(tmp_path: Path):
         active=True,
     )
     server = object.__new__(PostgresServerServices)
+    server.uow_factory = SimpleNamespace(blobs=FilesystemBlobStore.for_project(local.catalog_root, str(project.id)))
     server.projections = local._projection(project.id)
     server.workspace_files = local.workspace_files
     server.events = FilesystemEventStore(local.catalog_root, str(project.id))

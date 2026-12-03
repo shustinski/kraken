@@ -12,7 +12,6 @@ from PyQt6.QtWidgets import (
 )
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
-from kraken_manager.domain.artifacts import ArtifactScope
 from kraken_manager.domain.project import LayerType
 
 
@@ -213,10 +212,8 @@ class MultilayerDialog(QDialog):
             model = self.service.get_multilayer_model(self.project_id)
             layers = list(self.service.list_layers(self.project_id))
             versions = {}
-            for series in self.service.list_artifact_series(self.project_id):
-                if series.scope is ArtifactScope.LAYER_ATTACHMENT and not series.archived:
-                    versions.setdefault(str(series.layer_id), []).extend(
-                        v for v in self.service.artifact_versions(self.project_id, series.id) if v.blob is not None)
+            for _, layer_id, version in self.service.artifact_version_catalog(self.project_id, "managed_attachment"):
+                versions.setdefault(layer_id, []).append(version)
             return model, layers, versions
 
         def loaded(result):

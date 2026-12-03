@@ -74,6 +74,29 @@ def project(services, person, name="Example"):
                                    CommandContext(str(person.id), str(uuid4()), None))
 
 
+def test_version_author_lookup_via_http_includes_only_requested_inactive_authors(database):
+    from dataclasses import replace
+    from fastapi.testclient import TestClient
+    from kraken_hub.infrastructure.remote.client import RemoteServerProjectService
+    from kraken_server.app import SessionPrincipal, create_app
+
+    services, _, reader, _ = database
+    author = replace(Principal.local(subject="former", display_name="Former author"), active=False)
+    services.identities.save(author)
+    app = create_app(services=services, session_resolver=lambda token: SessionPrincipal(str(reader.id), "local", token))
+    remote = object.__new__(RemoteServerProjectService)
+    with TestClient(app) as client:
+        def call(method, path):
+            response = client.request(method, path, headers={"Authorization": "Bearer reader"})
+            response.raise_for_status()
+            return response.json()
+
+        remote._call = call
+        assert remote.principal_names("project", [str(author.id), str(uuid4())]) == {
+            str(author.id): author.display_name,
+        }
+
+
 def test_full_deletion_retains_audit_and_other_project(database):
     services, accounts, person, config = database
     target = project(services, person)

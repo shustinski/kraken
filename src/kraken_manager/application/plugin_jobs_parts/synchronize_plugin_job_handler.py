@@ -59,7 +59,7 @@ class SynchronizePluginJobHandler:
                 raise ConflictError("Plugin job revision changed")
             if job.state is PluginJobState.PARTIAL and any(
                 event.event_type == "PluginResultImported"
-                for event in uow.event_store.load_stream(_job_stream(job.id))
+                for event in uow.event_store.load_stream(_job_stream(job.id), event_types=("PluginResultImported",))
             ):
                 # Accepted output coverage is authoritative after import. The
                 # Agent's completed delivery does not mean every frame succeeded.

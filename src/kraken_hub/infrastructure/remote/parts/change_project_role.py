@@ -103,6 +103,13 @@ class ChangeProjectRoleMixin:
         raw_roles = payload.get("roles", ()) if isinstance(payload, Mapping) else ()
         return frozenset(parse_project_role(role) for role in raw_roles)
 
+    def project_roles_by_principal(self, project_id: object) -> dict[str, frozenset[ProjectRole]]:
+        payload = self._call("GET", f"/api/v1/projects/{project_id}/acl")
+        return {
+            identifier: frozenset(parse_project_role(role) for role in roles)
+            for identifier, roles in payload.items()
+        }
+
     def project_role_revision(
         self,
         project_id: object,

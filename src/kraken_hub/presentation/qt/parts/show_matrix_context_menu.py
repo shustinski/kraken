@@ -26,15 +26,8 @@ class ShowMatrixContextMenuMixin:
         workspace = getattr(self, "_workspace", None)
         if workspace is None:
             return None
-        vector_representation_id = str(workspace.vector_representation_combo.currentData() or "")
-        return next(
-            (
-                item
-                for item in self._active_frame_files(x, y)
-                if str(item[1].representation_id or "") == vector_representation_id
-            ),
-            None,
-        )
+        files = self._active_frame_files(x, y, representation_combo=workspace.vector_representation_combo)
+        return next(iter(files), None)
 
     def _on_matrix_frame_action(self, action_id: str, context) -> None:
         if action_id == "export_files":

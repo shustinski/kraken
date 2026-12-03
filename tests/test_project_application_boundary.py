@@ -19,7 +19,7 @@ def memory_application(shared):
     fixture = Fixture(shared=shared)
     projections = fixture.factory.uow.projections
     projections.save_layer = lambda layer: projections.layers.__setitem__(layer.id, layer)
-    projections.list_plugin_jobs = lambda _project_id: ()
+    projections.has_unfinished_plugin_jobs = lambda _project_id, _layer_id: False
     context = CommandContext(actor=fixture.actor, idempotency_key="command", gitlab_identity_verified=True)
     return fixture, context
 

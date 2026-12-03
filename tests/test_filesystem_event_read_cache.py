@@ -13,6 +13,19 @@ from kraken_manager.infrastructure.filesystem.event_store import (
 )
 
 
+def test_recent_audit_returns_only_display_fields_in_timestamp_order(tmp_path):
+    store = FilesystemEventStore(tmp_path, "audit")
+    for index, timestamp in enumerate(("2026-01-03T12:00:00Z", "2026-01-03T14:00:00+03:00",
+                                       "2026-01-03T12:00:00Z", "2026-01-01T00:00:00Z")):
+        store.append("data", expected_revision=index, events=[{
+            "event_type": f"Change{index}", "recorded_at": timestamp,
+            "payload": {"detail": "unrelated"}, "actor": {"display_name": f"Author{index}"},
+        }])
+    assert [(kind, name) for _, kind, name in store.recent_audit_rows(2)] == [
+        ("Change0", "Author0"), ("Change2", "Author2"),
+    ]
+
+
 def test_filtered_read_keeps_positions_isolation_and_canonical_validation(tmp_path):
     store = FilesystemEventStore(tmp_path, "filtered-project")
     store.append("a", expected_revision=0, events=[

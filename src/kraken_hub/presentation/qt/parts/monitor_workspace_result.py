@@ -57,14 +57,7 @@ class MonitorWorkspaceResultMixin:
                 project = self.service.get_project(self._project_id)
                 if project is None:
                     raise ValueError("проект больше не доступен")
-                layer = next(
-                    (
-                        value
-                        for value in self.service.list_layers(project.id)
-                        if str(value.id) == str(layer_id)
-                    ),
-                    None,
-                )
+                layer = self.service.get_layer(project.id, layer_id)
                 if layer is None:
                     raise ValueError("слой больше не доступен")
                 published, _representation = (

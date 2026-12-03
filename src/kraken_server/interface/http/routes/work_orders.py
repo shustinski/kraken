@@ -31,8 +31,19 @@ def register(ctx: HttpContext) -> None:
     def list_work_orders(
         project_id: str,
         assignee_id: list[str] | None = Query(default=None),
+        file_job_id: list[str] | None = Query(default=None, max_length=80),
+        order_id: str | None = None,
         _: SessionPrincipal = Depends(project_reader),
     ) -> dict[str, Any]:
+        if file_job_id is not None:
+            if order_id is not None or assignee_id is not None:
+                raise ValidationError("File job lookup cannot be combined with work-order filters")
+            return {"job_ids": backend.file_work_job_ids(project_id, file_job_id)}
+        if order_id is not None:
+            order = backend.get_work_order(project_id, order_id)
+            if order is None or (assignee_id and order["assignee_id"] not in assignee_id):
+                return {"items": []}
+            return {"items": [order]}
         return {
             "items": backend.list_work_orders(
                 project_id, assignee_ids=None if not assignee_id else tuple(assignee_id)
@@ -45,17 +56,10 @@ def register(ctx: HttpContext) -> None:
         order_id: str,
         actor: SessionPrincipal = Depends(project_reader),
     ) -> Any:
-        order = next(
-            (item for item in backend.list_work_orders(project_id) if str(item["id"]) == order_id),
-            None,
-        )
+        order = backend.get_work_order(project_id, order_id)
         if order is None or order.get("placement") != "server" or order.get("kind") != "vector_review":
             raise NotFoundError("Server review package was not found")
-        assignee = next(
-            (item for item in backend.list_performers(include_archived=True)
-             if str(item["id"]) == str(order["assignee_id"])),
-            None,
-        )
+        assignee = backend.get_performer(str(order["assignee_id"]))
         if assignee is None or str(assignee.get("principal_id")) != actor.principal_id:
             raise ForbiddenError("Only the assigned reviewer may download this package")
         directory_for = getattr(backend, "_server_work_directory", None)

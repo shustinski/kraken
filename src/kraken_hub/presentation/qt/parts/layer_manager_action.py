@@ -33,7 +33,10 @@ class LayerManagerActionMixin:
                 "vector": "vector_review",
                 "stitching": "stitch",
             }.get(_node.kind, "vectorize")
-            self.issue_work_dialog(preset_kind=preset, layer_id=str(_layer_id))
+            options = {"vector_representation_id": str(_node.representation_id)} if (
+                _node.kind == "vector" and _node.representation_id
+            ) else {}
+            self.issue_work_dialog(preset_kind=preset, layer_id=str(_layer_id), **options)
             return
         if action == "archive_representation":
             self._archive_layer_representation(_layer_id, _node)
@@ -48,26 +51,9 @@ class LayerManagerActionMixin:
 
             workspace = self._workspace
             project = self.service.get_project(self._project_id)
-            layer = next(
-                (
-                    item
-                    for item in self.service.list_layers(self._project_id)
-                    if str(item.id) == str(_layer_id)
-                ),
-                None,
-            )
+            layer = self.service.get_layer(self._project_id, _layer_id)
             representation_id = str(_node.representation_id or _node.node_id)
-            representation = next(
-                (
-                    item
-                    for item in self.service.list_representations(
-                        self._project_id,
-                        _layer_id,
-                    )
-                    if str(item.id) == representation_id
-                ),
-                None,
-            )
+            representation = self.service.get_representation(self._project_id, representation_id, layer_id=_layer_id)
             if workspace is None or project is None or layer is None or representation is None:
                 self._error("Репрезентация больше не доступна.")
                 return

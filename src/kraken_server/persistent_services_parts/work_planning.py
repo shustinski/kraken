@@ -7,7 +7,7 @@ from kraken_manager.application.planning import WorkPlanningService
 from kraken_manager.domain.common import validate_uuid
 from kraken_manager.domain.planning import WorkPlan
 from kraken_manager.domain.project import ProjectState
-from kraken_manager.infrastructure.planning_commands import command_id, decode_arguments, list_plans
+from kraken_manager.infrastructure.planning_commands import command_id, decode_arguments, list_plans, work_plan_choices
 
 
 class WorkPlanningMixin:
@@ -18,6 +18,10 @@ class WorkPlanningMixin:
         if mutate and project.state is not ProjectState.ACTIVE:
             raise ConflictError("Archived projects cannot change work plans")
         return project
+
+    def work_plan_choices(self, project_id):
+        self._planning_project(self.projections, project_id)
+        return work_plan_choices(self.events, str(project_id))
 
     def list_work_plans(self, project_id):
         try:

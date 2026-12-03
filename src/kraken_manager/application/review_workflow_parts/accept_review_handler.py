@@ -49,7 +49,7 @@ class AcceptReviewHandler(_ReviewHandler):
 
             latest_by_series: dict[str, ArtifactVersionId] = {}
             recorded_ids: set[ArtifactVersionId] = set()
-            for event in uow.event_store.load_stream(_review_stream(batch.id)):
+            for event in uow.event_store.load_stream(_review_stream(batch.id), event_types=("ReviewReturnCommitted",)):
                 if event.event_type != "ReviewReturnCommitted":
                     continue
                 for value in event.payload.get("candidate_version_ids", ()):

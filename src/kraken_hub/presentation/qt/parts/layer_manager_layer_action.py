@@ -28,14 +28,7 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
             project = self.service.get_project(self._project_id)
             if workspace is None or project is None:
                 return
-            layer = next(
-                (
-                    item
-                    for item in self.service.list_layers(project.id)
-                    if str(item.id) == str(_layer_id)
-                ),
-                None,
-            )
+            layer = self.service.get_layer(project.id, _layer_id)
             if layer is None:
                 self._error("Слой больше не доступен.")
                 return
@@ -89,14 +82,7 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
             project = self.service.get_project(self._project_id)
             if workspace is None or project is None:
                 return
-            layer = next(
-                (
-                    item
-                    for item in self.service.list_layers(project.id)
-                    if str(item.id) == str(_layer_id)
-                ),
-                None,
-            )
+            layer = self.service.get_layer(project.id, _layer_id)
             if layer is None:
                 self._error("Слой больше не доступен")
                 return
@@ -150,14 +136,7 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
                 self._error("Слой больше не доступен")
                 return
             self._select_layer(workspace, self._project_id, item)
-            layer = next(
-                (
-                    value
-                    for value in self.service.list_layers(self._project_id)
-                    if str(value.id) == str(_layer_id)
-                ),
-                None,
-            )
+            layer = self.service.get_layer(self._project_id, _layer_id)
             self._add_images_to_layer(workspace, self._project_id, layer)
             return
         if action == "karakal":

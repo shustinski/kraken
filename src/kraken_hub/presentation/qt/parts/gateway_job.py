@@ -13,9 +13,17 @@ def _file_work_job_ids(orders: Iterable[WorkOrder]) -> frozenset[str]:
     )
 
 
+def _linked_file_jobs(service, jobs):
+    candidates = {}
+    for job in jobs:
+        identifier = getattr(job, "id", None)
+        if identifier:
+            candidates.setdefault(job.project_id, set()).add(str(identifier))
+    return {found for project, ids in candidates.items() for found in service.file_work_job_ids(project, ids)}
+
+
 def _require_agent_job(service, job) -> None:
-    orders = getattr(service, "work_orders", lambda: ())()
-    if str(getattr(job, "id", "")) in _file_work_job_ids(orders):
+    if _linked_file_jobs(service, (job,)):
         raise ValueError("Управляйте этим заданием через карточку выданной работы.")
 
 

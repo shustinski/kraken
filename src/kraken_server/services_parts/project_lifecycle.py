@@ -27,6 +27,7 @@ class ProjectLifecycleMixin:
 
     def __init__(self) -> None:
         self._projects: dict[str, dict[str, Any]] = {}
+        self._known_principals: set[str] = set()
         self._events: dict[str, list[dict[str, Any]]] = {}
         self._idempotency: dict[tuple[str, str], dict[str, Any]] = {}
         self._layers: dict[str, list[dict[str, Any]]] = {}
@@ -51,35 +52,73 @@ class ProjectLifecycleMixin:
                 if include_archived or item["state"] != "archived"
             ]
 
+    def list_projects_for_principal(
+        self, principal_id: str, *, include_archived: bool = False
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            visible = {project for (project, person), roles in self._acl.items() if person == principal_id and roles}
+            projects = (self._projects[project] for project in visible if project in self._projects)
+            return [dict(project) for project in sorted(projects, key=lambda item: item["name"].casefold())
+                    if include_archived or project["state"] != "archived"]
+
+    def _record_event(self, project_id: str, event: dict[str, Any]) -> None:
+        self._events[project_id].append(event)
+        if event.get("actor_id"):
+            self._known_principals.add(str(event["actor_id"]))
+
+    def principal_names(self, identifiers: tuple[str, ...]) -> dict[str, str]:
+        with self._lock:
+            return {person: person for person in identifiers if person in self._known_principals}
+
     def list_principals(self, *, include_inactive: bool = False) -> list[dict[str, Any]]:
         del include_inactive
         with self._lock:
-            identifiers = {
-                principal_id for _project_id, principal_id in self._acl
-            }
-            identifiers.update(
-                str(event.get("actor_id", ""))
-                for events in self._events.values()
-                for event in events
-                if event.get("actor_id")
-            )
-        return [
-            {
-                "principal_id": identifier,
-                "provider": "local",
-                "subject": identifier,
-                "issuer": None,
-                "display_name": identifier,
-                "email": None,
-                "active": True,
-                "system_roles": [],
-            }
-            for identifier in sorted(identifiers)
-        ]
+            return [self._principal_payload(person) for person in sorted(self._known_principals)]
 
-    def list_performers(self, *, include_archived: bool = False) -> list[dict[str, Any]]:
+    def list_performers(
+        self, *, include_archived: bool = False,
+        principal_ids: tuple[str, ...] | None = None, performer_ids: tuple[str, ...] | None = None,
+    ) -> list[dict[str, Any]]:
         del include_archived
         return []
+
+    def get_performer(self, performer_id: str) -> dict[str, Any] | None:
+        return None
+
+    def get_principal(self, principal_id: str) -> dict[str, Any] | None:
+        if principal_id not in self.principal_names((principal_id,)):
+            return None
+        return self._principal_payload(principal_id)
+
+    @staticmethod
+    def _principal_payload(principal_id: str) -> dict[str, Any]:
+        return {
+            "principal_id": principal_id, "provider": "local", "subject": principal_id,
+            "issuer": None, "display_name": principal_id, "email": None,
+            "active": True, "system_roles": [],
+        }
+
+    def principal_has_project_access(self, project_id: str, principal_id: str) -> bool:
+        with self._lock:
+            return bool(self._acl.get((project_id, principal_id)))
+
+    def project_roles_by_principal(self, project_id: str) -> dict[str, list[str]]:
+        self.get_project(project_id)
+        with self._lock:
+            return {person: sorted(roles) for (project, person), roles in self._acl.items()
+                    if project == project_id and roles}
+
+    def list_project_principals(
+        self, project_id: str, *, include_inactive: bool = False
+    ) -> list[dict[str, Any]]:
+        del include_inactive
+        self.get_project(project_id)
+        with self._lock:
+            identifiers = sorted(
+                principal_id for (project, principal_id), roles in self._acl.items()
+                if project == project_id and roles
+            )
+        return [self._principal_payload(identifier) for identifier in identifiers]
 
     def create_project(self, payload: Mapping[str, Any], context: CommandContext) -> dict[str, Any]:
         key = (context.actor_id, context.idempotency_key)
@@ -117,7 +156,8 @@ class ProjectLifecycleMixin:
                 "payload": dict(project),
             }
             self._projects[project_id] = project
-            self._events[project_id] = [event]
+            self._events[project_id] = []
+            self._record_event(project_id, event)
             self._layers[project_id] = []
             self._acl[(project_id, context.actor_id)] = {"maintainer"}
             self._granted_by[(project_id, context.actor_id, "maintainer")] = context.actor_id
@@ -190,7 +230,7 @@ class ProjectLifecycleMixin:
                 project["state"] = "active"
             project["revision"] += 1
             snapshot = dict(project)
-            self._events[project_id].append(
+            self._record_event(project_id,
                 {
                     "event_id": str(uuid4()),
                     "event_type": f"Project{operation.title()}",

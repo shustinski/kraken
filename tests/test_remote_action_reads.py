@@ -1,6 +1,7 @@
 """Server actions read the one record they need instead of the whole project log."""
 
 from urllib.parse import parse_qs, urlsplit
+from datetime import UTC, datetime
 
 import pytest
 
@@ -16,6 +17,65 @@ from kraken_server.services import InMemoryServerServices, NotFoundError
 
 _JOB_ID = "00000000-0000-0000-0000-0000000000aa"
 _PROJECT_ID = "00000000-0000-0000-0000-0000000000bb"
+
+
+@pytest.mark.parametrize("backend", ["filesystem", "postgres"])
+def test_template_and_quality_catalogs_request_only_their_events(backend):
+    from kraken_manager.application.quality import QualityService
+    from kraken_manager.infrastructure.planning_templates import list_templates
+
+    calls = []
+
+    class Catalog:
+        def latest_project_payloads(self, project_id, *, stream_prefix, event_types):
+            assert stream_prefix == "work-template:"
+            calls.append(set(event_types))
+            return ()
+
+    class Filesystem(Catalog):
+        def iter_project(self, *, event_types):
+            calls.append(set(event_types))
+            return ()
+
+    class Postgres(Catalog):
+        def list_project_events(self, project_id, *, after_position, limit, event_types):
+            assert project_id == _PROJECT_ID
+            calls.append(set(event_types))
+            return ()
+
+    store = Filesystem() if backend == "filesystem" else Postgres()
+    assert list_templates(store, _PROJECT_ID) == ()
+    assert QualityService.list_issues(store, _PROJECT_ID) == ()
+    assert calls == [{"work_template.published"}, {f"quality.{op}" for op in QualityService.FIELDS}]
+
+
+def test_active_file_requests_use_the_selected_frame_and_representations():
+    from types import SimpleNamespace
+    from kraken_hub.presentation.qt.parts.active_frame_files import ActiveFrameFilesMixin
+
+    calls = []
+
+    def series(project, *, layer_id, representation_id, frame_id):
+        calls.append((project, layer_id, representation_id, frame_id))
+        return (SimpleNamespace(id=representation_id, name="File", frame_id=frame_id, archived=False),)
+
+    def combo(identifier, name):
+        return SimpleNamespace(currentData=lambda: identifier, currentText=lambda: name)
+
+    controller = ActiveFrameFilesMixin()
+    controller._project_id = _PROJECT_ID
+    controller._workspace = SimpleNamespace(
+        _selected_layer_id="layer", image_representation_combo=combo("image", "Image"),
+        vector_representation_combo=combo("vector", "Vector"),
+    )
+    controller.service = SimpleNamespace(
+        get_project=lambda _: SimpleNamespace(id=_PROJECT_ID, frame_id_at=lambda x, y: "frame"),
+        list_artifact_series=series,
+        active_artifact_version=lambda project, identifier: identifier,
+    )
+    files = controller._active_frame_files(1, 2)
+    assert [(name, version) for name, _, version in files] == [("Image", "image"), ("Vector", "vector")]
+    assert calls == [(_PROJECT_ID, "layer", rep, "frame") for rep in ("image", "vector")]
 
 
 class _Remote(RemoveLayerPipelineActionMixin, SubmitPluginJobMixin):
@@ -67,6 +127,37 @@ def test_history_asks_the_server_for_the_requested_event_types():
     query = parse_qs(urlsplit(client.paths[0]).query)
     assert query["event_type"] == ["Wanted", "Other"]
     assert query["limit"] == ["500"]
+
+
+def test_historical_reads_keep_the_cutoff_on_every_page():
+    cutoff = datetime(2026, 1, 2, tzinfo=UTC)
+    queries = []
+
+    class Client(SubmitPluginJobMixin):
+        def _call(self, method, path):
+            queries.append(parse_qs(urlsplit(path).query))
+            return {"items": [], "next_cursor": "page2" if len(queries) == 1 else None}
+
+    client = Client()
+    assert client.history("project", event_types=()) == ()
+    assert not queries
+    assert client.history("project", as_of=cutoff, scope_id="layer") == ()
+    assert len(queries) == 2
+    assert all(q["as_of"] == [cutoff.isoformat()] and q["scope_id"] == ["layer"] for q in queries)
+    assert queries[1]["cursor"] == ["page2"]
+
+
+def test_history_filters_by_time_before_paginating():
+    service = InMemoryServerServices()
+    service._projects["project"] = {"name": "Project", "state": "active"}
+    service._events["project"] = [
+        {"event_id": str(day), "recorded_at": f"2026-01-0{day}T00:00:00Z"} for day in (1, 3, 2)
+    ]
+    cutoff = datetime(2026, 1, 2, tzinfo=UTC)
+    first = service.history("project", cursor=None, limit=1, as_of=cutoff)
+    last = service.history("project", cursor=first["next_cursor"], limit=1, as_of=cutoff)
+    assert [page["items"][0]["event_id"] for page in (first, last)] == ["1", "2"]
+    assert last["next_cursor"] is None
 
 
 def test_removing_a_pipeline_step_does_not_download_project_history():

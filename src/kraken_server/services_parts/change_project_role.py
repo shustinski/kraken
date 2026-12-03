@@ -51,6 +51,7 @@ class ChangeProjectRoleMixin:
             if context.expected_revision != revision:
                 raise ConflictError("ACL revision changed")
             roles = self._acl.setdefault(key, set())
+            self._known_principals.add(principal_id)
             if revoke and role not in roles:
                 raise ConflictError("The principal does not have this role")
             if not revoke and role in roles:
@@ -87,7 +88,7 @@ class ChangeProjectRoleMixin:
                 "roles": sorted(roles),
                 "revision": revision,
             }
-            self._events[project_id].append(
+            self._record_event(project_id,
                 {
                     "event_id": str(uuid4()),
                     "event_type": "ProjectRoleRevoked" if revoke else "ProjectRoleAssigned",

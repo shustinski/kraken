@@ -1,7 +1,10 @@
 """Execute the layer graph through the existing local Agent handlers."""
 
 from kraken_manager.application.plugin_jobs import SubmitPluginJobHandler, CancelPluginJobHandler
+from kraken_manager.application.errors import NotFoundError
 from kraken_manager.infrastructure.pipeline_runtime import PipelineRuntime
+from kraken_manager.domain.project import StructureState
+from kraken_manager.infrastructure.filesystem.event_store import FilesystemEventStore
 
 
 class PipelineExecutionMixin:
@@ -33,6 +36,32 @@ class PipelineExecutionMixin:
             stitch_refresh=None if stitch_gateway is None else run_stitch,
             stitch_cancel=None if stitch_gateway is None else run_stitch,
         )
+
+    def local_pipeline_workflows(self, project_id: object) -> tuple[dict[str, object], ...]:
+        """Load executable snapshots only for known non-dormant local workflows."""
+        projection = self._projection(project_id)
+        events = FilesystemEventStore(self.catalog_root, str(project_id))
+        candidates = events.latest_project_payloads(
+            str(project_id), stream_prefix="layer-pipeline:", event_types=("LayerPipelineWorkflowV1",),
+            fields=(("workflow", "layer_id"), ("workflow", "status")),
+        )
+        result = []
+        for candidate in candidates:
+            if candidate["status"] in {"draft", "cancelled"}:
+                continue
+            layer_id = candidate["layer_id"]
+            layer = projection.get_layer(layer_id)
+            if (layer is None or str(layer.project_id) != str(project_id)
+                    or layer.state is StructureState.ARCHIVED):
+                continue
+            try:
+                state = self.get_layer_pipeline(project_id, layer_id)
+            except NotFoundError:
+                continue
+            # A command may have cancelled the workflow after candidate discovery.
+            if state["status"] not in {"draft", "cancelled"}:
+                result.append(state)
+        return tuple(result)
 
     def get_layer_pipeline(self, project_id, layer_id):
         return self._layer_runtime(project_id).get(str(project_id), str(layer_id))

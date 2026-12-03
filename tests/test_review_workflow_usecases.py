@@ -92,12 +92,14 @@ class Events:
         self.all.extend(events)
         return self.current_revision(stream_id)
 
-    def load_stream(self, stream_id, *, after_revision=0, as_of=None):
-        return tuple(
-            event
-            for event in self.streams.get(stream_id, ())
-            if event.revision > after_revision and (as_of is None or event.recorded_at <= as_of)
-        )
+    def load_stream(self, stream_id, *, after_revision=0, as_of=None, event_types=None,
+                    through_revision=None, latest_only=False, payload_match=None):
+        matches = tuple(event for event in self.streams.get(stream_id, ())
+                        if event.revision > after_revision and (as_of is None or event.recorded_at <= as_of)
+                        and (through_revision is None or event.revision <= through_revision)
+                        and (event_types is None or event.event_type in event_types)
+                        and (payload_match is None or event.payload.get(payload_match[0]) == payload_match[1]))
+        return matches[-1:] if latest_only else matches
 
     def find_by_idempotency_key(self, project_id, idempotency_key):
         return tuple(
@@ -139,8 +141,13 @@ class Projections:
     def save_representation(self, value):
         self.representations[value.id] = value
 
-    def list_representations(self, layer_id, *, include_archived=False, as_of=None):
-        return tuple(value for value in self.representations.values() if value.layer_id == layer_id)
+    def list_representations(self, layer_id, *, include_archived=False, as_of=None, kind=None,
+                             source_image_representation_id=None, purpose=None):
+        return tuple(value for value in self.representations.values() if value.layer_id == layer_id
+                     and (kind is None or value.kind == kind)
+                     and (purpose is None or value.purpose == purpose)
+                     and (source_image_representation_id is None
+                          or str(value.source_image_representation_id) == str(source_image_representation_id)))
 
     def get_artifact_series(self, identifier, *, as_of=None):
         return self.series.get(identifier)

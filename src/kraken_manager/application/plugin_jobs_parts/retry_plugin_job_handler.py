@@ -64,7 +64,7 @@ class RetryPluginJobHandler:
                 raise ConflictError("Only a recovery-required plugin job can be retried")
             created = [
                 event
-                for event in uow.event_store.load_stream(_job_stream(job.id))
+                for event in uow.event_store.load_stream(_job_stream(job.id), event_types=("PluginJobCreated",))
                 if event.event_type == "PluginJobCreated"
             ]
             if len(created) != 1 or not isinstance(

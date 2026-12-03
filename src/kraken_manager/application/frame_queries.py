@@ -28,12 +28,12 @@ class FrameQueryService:
         self,
         projection: ProjectionStore,
         *,
-        history: Callable,
-        performers: Callable[[], Iterable[Performer]],
+        events,
+        performers: Callable[..., Iterable[Performer]],
         frame_index: FrameIndex | None = None,
     ):
         self._projections = projection
-        self._history = history
+        self._events = events
         self._performers = performers
         self._frame_index = frame_index
 
@@ -45,6 +45,7 @@ class FrameQueryService:
         *,
         as_of: datetime | None = None,
         bounds: tuple[int, int, int, int] | None = None,
+        frame_id: str | None = None,
     ) -> tuple[FrameCellSnapshot, ...]:
         project = self._projections.get_project(ProjectId(str(project_id)), as_of=as_of)
         if project is None:
@@ -58,17 +59,8 @@ class FrameQueryService:
         if representation is None or str(representation.layer_id) != str(layer_id):
             return ()
         cells: dict[str, FrameCellSnapshot] = {}
-        performers = {str(item.principal_id): item for item in self._performers() if item.principal_id is not None}
-        accepted_versions = {
-            str(identifier)
-            for event in self._history(project.id, as_of=as_of, event_types=("ReviewBatchAccepted",))
-            if event.event_type == "ReviewBatchAccepted"
-            for identifier in event.payload.get("candidate_version_ids", ())
-        }
-        analysis = self.latest_analysis(project.id, layer_id, as_of=as_of)
-        confidence = {} if analysis is None else analysis.frame_confidence
         coordinates = {}
-        if self._frame_index is not None and bounds is not None and as_of is None:
+        if self._frame_index is not None and bounds is not None and as_of is None and frame_id is None:
             rows = self._frame_index.rows(project.id, layer_id, representation.id, bounds)
             series_list = tuple(row[0] for row in rows)
             active_versions = {str(row[0].id): row[1] for row in rows}
@@ -78,17 +70,30 @@ class FrameQueryService:
                 project.id,
                 layer_id=LayerId(str(layer_id)),
                 representation_id=representation.id,
+                frame_id=frame_id,
                 as_of=as_of,
             )
             active_versions = (
                 projection.list_active_artifact_versions(series.id for series in series_list) if as_of is None else None
             )
+        if not series_list:
+            return ()
+        if active_versions is None:
+            active_versions = {str(series.id): projection.get_active_artifact_version(series.id, as_of=as_of)
+                               for series in series_list}
+        versions = tuple(version for version in active_versions.values() if version is not None)
+        if not versions:
+            return ()
+        performers = {str(item.principal_id): item for item in self._performers(
+            principal_ids=tuple({str(version.author_principal_id) for version in versions}),
+        ) if item.principal_id is not None}
+        accepted_versions = self._events.accepted_review_versions(
+            project.id, tuple(str(version.id) for version in versions), as_of=as_of,
+        )
+        selected_frames = tuple(str(series.frame_id) for series in series_list if series.frame_id is not None)
+        confidence = self._events.karakal_frame_confidence(project.id, layer_id, selected_frames, as_of=as_of)
         for series in series_list:
-            version = (
-                active_versions.get(str(series.id))
-                if active_versions is not None
-                else projection.get_active_artifact_version(series.id, as_of=as_of)
-            )
+            version = active_versions.get(str(series.id))
             cursor = version
             coordinate: tuple[int, int] | None = coordinates.get(str(series.id))
             visited: set[str] = set()
@@ -135,7 +140,8 @@ class FrameQueryService:
         }
         base_status = {frame_id: cell.status for frame_id, cell in cells.items()}
         batches = sorted(
-            projection.list_review_batches(project.id, layer_id=LayerId(str(layer_id)), as_of=as_of),
+            projection.list_review_batches(project.id, layer_id=LayerId(str(layer_id)),
+                                           frame_ids=tuple(cells), as_of=as_of),
             key=lambda batch: (batch.created_at, str(batch.id)),
         )
         for batch in batches:
@@ -145,6 +151,11 @@ class FrameQueryService:
             for item in batch.items:
                 previous = cells.get(str(item.frame_id))
                 if previous is not None:
+                    version = str(previous.artifact_version_id)
+                    if batch.state.value == "completed" and (
+                        version != str(item.vector_version_id) and version not in accepted_versions
+                    ):
+                        continue
                     cells[str(item.frame_id)] = FrameCellSnapshot(
                         previous.x,
                         previous.y,
@@ -170,23 +181,17 @@ class FrameQueryService:
         )
 
     def latest_analysis(self, project_id, layer_id, *, as_of=None):
-        return latest_karakal_analysis(self._history, project_id, layer_id, as_of=as_of)
+        event = self._events.latest_karakal_event(project_id, layer_id, as_of=as_of)
+        return None if event is None else karakal_analysis_from_event(event)
 
 
-def latest_karakal_analysis(history, project_id, layer_id, *, as_of=None) -> KarakalAnalysisRun | None:
-    event = next(
-        (
-            item
-            for item in reversed(history(
-                project_id,
-                as_of=as_of,
-                event_types=("KarakalAnalysisPublished",),
-                scope_id=str(layer_id),
-            ))
-            if item.event_type == "KarakalAnalysisPublished" and str(item.payload.get("layer_id", "")) == str(layer_id)
-        ),
-        None,
-    )
+def latest_karakal_analysis(history, project_id, layer_id, *, as_of=None, latest_event=None) -> KarakalAnalysisRun | None:
+    if latest_event is not None:
+        event = latest_event(project_id, layer_id, as_of=as_of)
+    else:
+        event = next((item for item in reversed(history(
+            project_id, as_of=as_of, event_types=("KarakalAnalysisPublished",), scope_id=str(layer_id),
+        )) if item.event_type == "KarakalAnalysisPublished" and str(item.payload.get("layer_id", "")) == str(layer_id)), None)
     return None if event is None else karakal_analysis_from_event(event)
 
 

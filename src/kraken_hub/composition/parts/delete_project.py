@@ -1,7 +1,6 @@
 """composition: delete project."""
 from __future__ import annotations
 import shutil
-from collections.abc import Mapping
 from pathlib import Path
 from kraken_core.frame_matrix import StoreNamespace
 from kraken_manager.application.authorization import AuthorizationPolicy
@@ -41,26 +40,8 @@ class DeleteProjectMixin:
             roles=self.project_roles(current.id, principal.id),
         )
 
-        active_runs = [
-            run
-            for run in self.list_derived_runs(current.id)
-            if run.state.value == "running"
-        ]
-        latest_jobs: dict[str, str] = {}
-        for event in self.history(current.id):
-            payload = event.payload
-            job = payload.get("job", {})
-            if not isinstance(job, Mapping):
-                continue
-            job_id = str(payload.get("plugin_job_id", job.get("id", "")))
-            if job_id:
-                latest_jobs[job_id] = str(job.get("state", ""))
-        active_job_states = {
-            state
-            for state in latest_jobs.values()
-            if state and state not in {"succeeded", "failed", "cancelled"}
-        }
-        if active_runs or active_job_states:
+        if (self.workspace_registry.has_running_runs(str(current.id))
+                or self._projection(current.id).has_unfinished_plugin_jobs(current.id)):
             raise WorkspaceValidationError(
                 "project has an active plugin run; finish or cancel it before deletion"
             )

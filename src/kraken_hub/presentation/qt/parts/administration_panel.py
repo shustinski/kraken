@@ -89,12 +89,7 @@ def _administration_panel(
 
     def load_projects():
         values = service.list_projects(include_archived=True)
-        events = sorted(
-            ((project, event) for project in values for event in service.history(project.id)),
-            key=lambda value: value[1].recorded_at,
-            reverse=True,
-        )[:500]
-        return values, events
+        return values, service.recent_audit_rows(values, limit=500)
 
     def show_projects(result) -> None:
         values, events = result
@@ -134,15 +129,10 @@ def _administration_panel(
             "LegacyWorkOrdersMigrationRecordedV1": "Миграция старых поручений",
         }
         audit_table.setRowCount(len(events))
-        for row, (project, event) in enumerate(events):
-            actor = getattr(event, "actor", None)
+        for row, (project_name, timestamp, kind, actor_name) in enumerate(events):
             values_row = (
-                event.recorded_at.astimezone().strftime("%d.%m.%Y %H:%M:%S"),
-                project.name,
-                event_labels.get(event.event_type, event.event_type),
-                getattr(actor, "display_name", "") or str(
-                    getattr(actor, "principal_id", "")
-                ),
+                timestamp.astimezone().strftime("%d.%m.%Y %H:%M:%S"),
+                project_name, event_labels.get(kind, kind), actor_name,
             )
             for column, value in enumerate(values_row):
                 audit_table.setItem(row, column, QTableWidgetItem(str(value)))

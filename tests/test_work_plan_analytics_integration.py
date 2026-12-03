@@ -119,3 +119,25 @@ def test_http_remote_analytics_matches_authorized_local_projection_and_filters(t
     forbidden = client.post(f"/api/v1/projects/{uuid4()}/work-planning/analytics", headers=headers, json={})
     assert forbidden.status_code == 403, forbidden.text
     assert local.get_work_plan(project.id, plan.id) == plan
+
+
+def test_board_reads_only_planning_event_types():
+    from kraken_manager.infrastructure.planning_commands import list_plans
+    from kraken_manager.infrastructure.work_plan_reports import project_events
+
+    class Store:
+        def latest_project_payloads(self, project_id, *, stream_prefix, event_types):
+            assert stream_prefix == "work-plan:" and not analytics
+            assert "work_plan.created" in event_types and "work_plan.move_item" in event_types
+            return ()
+
+        def iter_planning_events(self, project_id, *, event_types, as_of, plan_ids, layer_ids):
+            assert "work_plan.created" in event_types
+            assert "work_plan.move_item" in event_types
+            assert ("LayerPipelineWorkflowV1" in event_types) == analytics
+            return ()
+
+    analytics = False
+    assert list_plans(Store(), str(uuid4())) == ()
+    analytics = True
+    assert list(project_events(Store(), str(uuid4()))) == []

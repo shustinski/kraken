@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from kraken_manager.domain.artifacts import select_catalog_versions
+
 import json
 import os
 import sqlite3
@@ -146,6 +148,21 @@ class SQLiteProjectionStore:
                 ON typed_current_models(model_type, layer_id, archived, sort_order, entity_id);
             CREATE INDEX IF NOT EXISTS ix_typed_current_parent
                 ON typed_current_models(model_type, parent_id, active, entity_id);
+            CREATE INDEX IF NOT EXISTS ix_typed_current_frame
+                ON typed_current_models(model_type, json_extract(value_json, '$.frame_id'))
+                WHERE json_extract(value_json, '$.frame_id') IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS ix_typed_blob_digest
+                ON typed_current_models(json_extract(value_json, '$.blob.sha256'), parent_id)
+                WHERE model_type = 'artifact_version';
+            CREATE INDEX IF NOT EXISTS ix_typed_work_assignee
+                ON typed_current_models(project_id, json_extract(value_json, '$.assignee_id'))
+                WHERE model_type = 'work_order';
+            CREATE INDEX IF NOT EXISTS ix_typed_work_key
+                ON typed_current_models(project_id, json_extract(value_json, '$.idempotency_key'))
+                WHERE model_type = 'work_order';
+            CREATE INDEX IF NOT EXISTS ix_typed_history_frame
+                ON typed_model_history(model_type, project_id, json_extract(value_json, '$.frame_id'), recorded_at)
+                WHERE json_extract(value_json, '$.frame_id') IS NOT NULL;
             """
         )
         matrix_coordinates.create_schema(connection)
@@ -479,38 +496,90 @@ class SQLiteProjectionStore:
         value: Any,
         *,
         include_archived: bool,
+        frame_id: Any | None = None,
+        layer_id: Any | None = None,
+        representation_id: Any | None = None,
+        scopes: tuple[str, ...] | None = None,
+        series_ids: tuple[str, ...] | None = None,
+        assignee_ids: tuple[str, ...] | None = None,
+        review_frame_ids: tuple[str, ...] | None = None,
+        idempotency_key: str | None = None,
+        excluded_states: tuple[str, ...] = (),
+        representation_kind: str | None = None,
+        source_image_representation_id: str | None = None,
+        purpose: str | None = None,
         as_of: datetime | None = None,
     ) -> tuple[Any, ...]:
         if field not in {"project_id", "layer_id", "parent_id"}:
             raise ValueError("unsupported typed projection filter")
         archived_clause = "" if include_archived else "AND archived = 0"
+        filters = []
+        parameters = []
+        for column, identifier in (
+            ("layer_id", layer_id),
+            ("json_extract(value_json, '$.frame_id')", frame_id),
+            ("json_extract(value_json, '$.representation_id')", representation_id),
+        ):
+            if identifier is not None:
+                filters.append(f"AND {column} = ?")
+                parameters.append(str(identifier))
+        for column, values in (("entity_id", series_ids), ("json_extract(value_json, '$.scope')", scopes)):
+            if values is not None:
+                filters.append(f"AND {column} IN (SELECT value FROM json_each(?))")
+                parameters.append(json.dumps(values))
+        scope_clause = " ".join(filters)
+        latest_filters = []
+        for expression, expected in (
+            ("json_extract(value_json, '$.kind')", representation_kind),
+            ("json_extract(value_json, '$.source_image_representation_id')", source_image_representation_id),
+            ("CASE WHEN json_extract(value_json, '$.kind') = 'vector' THEN 'vector' "
+             "ELSE COALESCE(json_extract(value_json, '$.purpose'), 'source') END", purpose),
+        ):
+            if expected is not None:
+                latest_filters.append(f"AND {expression} = ?")
+                parameters.append(str(expected))
+        if review_frame_ids is not None:
+            latest_filters.append("AND EXISTS (SELECT 1 FROM json_each(value_json, '$.items') AS item "
+                                  "WHERE json_extract(item.value, '$.frame_id') IN (SELECT value FROM json_each(?)))")
+            parameters.append(json.dumps(review_frame_ids))
+        if assignee_ids is not None:
+            latest_filters.append("AND json_extract(value_json, '$.assignee_id') IN (SELECT value FROM json_each(?))")
+            parameters.append(json.dumps(assignee_ids))
+        if idempotency_key is not None:
+            latest_filters.append("AND json_extract(value_json, '$.idempotency_key') = ?")
+            parameters.append(idempotency_key)
+        if excluded_states:
+            placeholders = ", ".join("?" for _ in excluded_states)
+            latest_filters.append(f"AND json_extract(value_json, '$.state') NOT IN ({placeholders})")
+            parameters.extend(excluded_states)
+        latest_clause = " ".join(latest_filters)
         with self._connect() as connection:
             if as_of is None:
                 rows = connection.execute(
                     f"""
                     SELECT value_json FROM typed_current_models
-                    WHERE model_type = ? AND {field} = ? {archived_clause}
+                    WHERE model_type = ? AND {field} = ? {scope_clause} {archived_clause} {latest_clause}
                     ORDER BY sort_order, entity_id
                     """,
-                    (model_type, str(value)),
+                    (model_type, str(value), *parameters),
                 ).fetchall()
             else:
                 rows = connection.execute(
                     f"""
                     WITH ranked AS (
-                        SELECT value_json, archived, sort_order, entity_id,
+                        SELECT value_json, archived, sort_order, entity_id, layer_id,
                                ROW_NUMBER() OVER (
                                    PARTITION BY entity_id
                                    ORDER BY recorded_at DESC, sequence DESC
                                ) AS rank
                         FROM typed_model_history
-                        WHERE model_type = ? AND {field} = ? AND recorded_at <= ?
+                        WHERE model_type = ? AND {field} = ? AND recorded_at <= ? {scope_clause}
                     )
                     SELECT value_json FROM ranked
-                    WHERE rank = 1 {archived_clause}
+                    WHERE rank = 1 {archived_clause} {latest_clause}
                     ORDER BY sort_order, entity_id
                     """,
-                    (model_type, str(value), as_of.isoformat()),
+                    (model_type, str(value), as_of.isoformat(), *parameters),
                 ).fetchall()
         model_class = self._model_class(model_type)
         return tuple(decode_model(model_class, json.loads(row["value_json"])) for row in rows)
@@ -532,6 +601,18 @@ class SQLiteProjectionStore:
             "layer", "project_id", project_id, include_archived=include_archived, as_of=as_of
         )
 
+    def layer_names(self, project_id: Any, layer_ids: tuple[str, ...]) -> dict[str, str]:
+        if not layer_ids:
+            return {}
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT entity_id, json_extract(value_json, '$.name') AS name FROM typed_current_models "
+                "WHERE model_type = 'layer' AND project_id = ? "
+                "AND entity_id IN (SELECT value FROM json_each(?))",
+                (str(project_id), json.dumps(layer_ids)),
+            ).fetchall()
+        return {str(row["entity_id"]): str(row["name"]) for row in rows}
+
     def save_layer(self, layer: Any) -> None:
         self._save_typed("layer", layer)
 
@@ -539,10 +620,12 @@ class SQLiteProjectionStore:
         return self._get_typed("representation", representation_id, as_of=as_of)
 
     def list_representations(
-        self, layer_id: Any, *, include_archived: bool = False, as_of: datetime | None = None
+        self, layer_id: Any, *, include_archived: bool = False, as_of: datetime | None = None,
+        kind: str | None = None, source_image_representation_id: str | None = None, purpose: str | None = None,
     ) -> tuple[Any, ...]:
         return self._list_typed(
-            "representation", "layer_id", layer_id, include_archived=include_archived, as_of=as_of
+            "representation", "layer_id", layer_id, include_archived=include_archived, as_of=as_of,
+            representation_kind=kind, source_image_representation_id=source_image_representation_id, purpose=purpose,
         )
 
     def save_representation(self, representation: Any) -> None:
@@ -558,25 +641,110 @@ class SQLiteProjectionStore:
         layer_id: Any | None = None,
         representation_id: Any | None = None,
         frame_id: Any | None = None,
+        scopes: tuple[str, ...] | None = None,
+        series_ids: tuple[str, ...] | None = None,
         include_archived: bool = False,
         as_of: datetime | None = None,
     ) -> tuple[Any, ...]:
-        values = self._list_typed(
-            "artifact_series",
-            "project_id" if layer_id is None else "layer_id",
-            project_id if layer_id is None else layer_id,
-            include_archived=include_archived,
-            as_of=as_of,
+        return self._list_typed(
+            "artifact_series", "project_id", project_id, layer_id=layer_id,
+            representation_id=representation_id, frame_id=frame_id,
+            scopes=scopes, series_ids=series_ids, include_archived=include_archived, as_of=as_of,
         )
-        return tuple(
-            item
-            for item in values
-            if (representation_id is None or item.representation_id == representation_id)
-            and (frame_id is None or item.frame_id == frame_id)
-        )
+
+    def frame_series_ids(self, project_id, frame_ids) -> dict[str, str]:
+        with self._connect() as connection:
+            return dict(connection.execute(
+                """
+                SELECT entity_id, json_extract(value_json, '$.frame_id') FROM typed_current_models
+                WHERE model_type = 'artifact_series' AND project_id = ? AND archived = 0
+                  AND json_extract(value_json, '$.frame_id') IN (SELECT value FROM json_each(?))
+                """, (str(project_id), json.dumps(tuple(frame_ids))),
+            ))
 
     def save_artifact_series(self, series: Any) -> None:
         self._save_typed("artifact_series", series)
+
+    def artifact_version_by_digest(self, project_id, digest):
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT v.value_json FROM typed_current_models AS s JOIN typed_current_models AS v
+                  ON v.model_type = 'artifact_version' AND v.parent_id = s.entity_id
+                WHERE s.model_type = 'artifact_series' AND s.project_id = ?
+                  AND json_extract(v.value_json, '$.blob.sha256') = ?
+                LIMIT 1
+                """, (str(project_id), digest),
+            ).fetchone()
+        return None if row is None else decode_model(self._model_class("artifact_version"), json.loads(row[0]))
+
+    def artifact_version_catalog(self, project_id, category, *, layer_id=None):
+        conditions = ["s.project_id = ?", "s.archived = 0"]
+        args = [str(project_id)]
+        if layer_id is not None:
+            conditions.append("s.layer_id = ?")
+            args.append(str(layer_id))
+        if category in {"model", "managed_attachment"}:
+            conditions.extend((
+                "json_extract(s.value_json, '$.scope') = 'layer_attachment'",
+                "json_extract(v.value_json, '$.blob.sha256') IS NOT NULL",
+            ))
+        if category in {"dataset", "model"}:
+            conditions.append("""
+                (CASE WHEN json_type(v.value_json, '$.parameters.artifact_role') IS NULL
+                      THEN json_extract(v.value_json, '$.parameters.plugin_output_role')
+                      ELSE json_extract(v.value_json, '$.parameters.artifact_role') END) = ?
+                AND COALESCE(json_extract(v.value_json, '$.parameters.plugin_output_role'), ?) = ?
+            """)
+            args.extend((category, category, category))
+        order = "s.sort_order, s.entity_id, v.sort_order, v.entity_id"
+        if category == "dataset":
+            conditions.append("json_extract(v.value_json, '$.media_type') = 'application/zip'")
+            order = "json_extract(v.value_json, '$.created_at') DESC, " + order + " LIMIT 1"
+        with self._connect() as connection:
+            rows = connection.execute(f"""
+                SELECT json_extract(s.value_json, '$.name'), s.layer_id, v.value_json
+                FROM typed_current_models AS s JOIN typed_current_models AS v
+                  ON v.model_type = 'artifact_version' AND v.parent_id = s.entity_id
+                WHERE s.model_type = 'artifact_series' AND {" AND ".join(conditions)}
+                ORDER BY {order}
+                """, args)
+            return select_catalog_versions(category, (
+                (name, layer, decode_model(self._model_class("artifact_version"), json.loads(raw)))
+                for name, layer, raw in rows
+            ))
+
+    def source_version_preview(self, project_id, layer_id, representation_id):
+        with self._connect() as connection:
+            rows = connection.execute("""
+                SELECT COUNT(*) OVER (), json_extract(v.value_json, '$.filename'), v.entity_id,
+                       json_extract(v.value_json, '$.sha256')
+                FROM typed_current_models AS s JOIN typed_current_models AS v
+                  ON v.model_type = 'artifact_version' AND v.parent_id = s.entity_id AND v.active = 1
+                WHERE s.model_type = 'artifact_series' AND s.project_id = ? AND s.layer_id = ?
+                  AND s.archived = 0 AND json_extract(s.value_json, '$.representation_id') = ?
+                ORDER BY s.sort_order, s.entity_id LIMIT 100
+                """, (str(project_id), str(layer_id), str(representation_id))).fetchall()
+        return (rows[0][0] if rows else 0), tuple((name, identifier, digest) for _, name, identifier, digest in rows)
+
+    def selected_frame_versions(self, project_id, layer_id, representation_id, coordinates):
+        with self._connect() as connection:
+            matrix_coordinates.ensure_snapshot(connection)
+            rows = connection.execute(
+                """
+                SELECT c.x, c.y, c.frame_id, v.value_json
+                FROM json_each(?) AS selected
+                CROSS JOIN matrix_coordinates AS c
+                JOIN typed_current_models AS v ON v.model_type = 'artifact_version' AND v.entity_id = c.version_id
+                WHERE c.project_id = ? AND c.layer_id = ? AND c.representation_id = ?
+                  AND c.y = json_extract(selected.value, '$[1]')
+                  AND c.x = json_extract(selected.value, '$[0]')
+                ORDER BY c.series_id
+                """,
+                (json.dumps(coordinates), str(project_id), str(layer_id), str(representation_id)),
+            ).fetchall()
+        model = self._model_class("artifact_version")
+        return {(x, y): (frame_id, decode_model(model, json.loads(payload))) for x, y, frame_id, payload in rows}
 
     def matrix_frame_rows(self, project_id: Any, layer_id: Any, representation_id: Any, bounds):
         with self._connect() as connection:
@@ -659,6 +827,21 @@ class SQLiteProjectionStore:
     def get_plugin_job(self, job_id: Any, *, as_of: datetime | None = None) -> Any | None:
         return self._get_typed("plugin_job", job_id, as_of=as_of)
 
+    def has_unfinished_plugin_jobs(self, project_id, layer_id=None, *, exclude_ids=()) -> bool:
+        filters = ["model_type = 'plugin_job'", "project_id = ?",
+                   "json_extract(value_json, '$.state') NOT IN ('succeeded', 'failed', 'cancelled')"]
+        args = [str(project_id)]
+        if layer_id is not None:
+            filters.append("layer_id = ?")
+            args.append(str(layer_id))
+        if exclude_ids:
+            filters.append("entity_id NOT IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(tuple(exclude_ids)))
+        with self._connect() as connection:
+            return connection.execute(
+                f"SELECT 1 FROM typed_current_models WHERE {' AND '.join(filters)} LIMIT 1", args,
+            ).fetchone() is not None
+
     def list_plugin_jobs(
         self, project_id: Any, *, as_of: datetime | None = None
     ) -> tuple[Any, ...]:
@@ -678,17 +861,25 @@ class SQLiteProjectionStore:
         from kraken_manager.infrastructure.projections.review_work_orders import synchronize_review_work_orders
         synchronize_review_work_orders(self, batch)
 
+    def list_project_active_review_batches(self, project_id, *, include_archived_layers):
+        layer_state = "" if include_archived_layers else "AND l.archived = 0"
+        with self._connect() as connection:
+            rows = connection.execute(f"""
+                SELECT b.value_json FROM typed_current_models AS b JOIN typed_current_models AS l
+                  ON l.model_type = 'layer' AND l.entity_id = b.layer_id AND l.project_id = b.project_id
+                WHERE b.model_type = 'review_batch' AND b.project_id = ? {layer_state}
+                  AND json_extract(b.value_json, '$.state') NOT IN ('completed', 'cancelled')
+                ORDER BY b.sort_order, b.entity_id
+                """, (str(project_id),))
+            return tuple(decode_model(self._model_class("review_batch"), json.loads(row[0])) for row in rows)
+
     def list_active_review_batches(
         self, project_id: Any, layer_id: Any, *, as_of: datetime | None = None
     ) -> tuple[Any, ...]:
-        terminal_states = {"completed", "cancelled"}
-        return tuple(
-            batch
-            for batch in self._list_typed(
-                "review_batch", "project_id", project_id, include_archived=True, as_of=as_of
-            )
-            if str(batch.layer_id) == str(layer_id)
-            and getattr(batch.state, "value", batch.state) not in terminal_states
+        return self._list_typed(
+            "review_batch", "project_id", project_id, layer_id=layer_id,
+            excluded_states=("completed", "cancelled"),
+            include_archived=True, as_of=as_of,
         )
 
     def list_review_batches(
@@ -696,18 +887,13 @@ class SQLiteProjectionStore:
         project_id: Any,
         *,
         layer_id: Any | None = None,
+        frame_ids: tuple[str, ...] | None = None,
         as_of: datetime | None = None,
     ) -> tuple[Any, ...]:
-        return tuple(
-            batch
-            for batch in self._list_typed(
-                "review_batch",
-                "project_id",
-                project_id,
-                include_archived=True,
-                as_of=as_of,
-            )
-            if layer_id is None or str(batch.layer_id) == str(layer_id)
+        return self._list_typed(
+            "review_batch", "project_id", project_id, layer_id=layer_id,
+            review_frame_ids=frame_ids,
+            include_archived=True, as_of=as_of,
         )
 
     def get_work_order(self, order_id: Any, *, as_of: datetime | None = None) -> Any | None:
@@ -728,9 +914,22 @@ class SQLiteProjectionStore:
         return tuple(dict(recorded_at=row["recorded_at"], valid_to=None,
                           snapshot=json.loads(row["value_json"])) for row in rows)
 
-    def list_work_orders(self, project_id: Any, *, as_of: datetime | None = None) -> tuple[Any, ...]:
+    def file_work_job_ids(self, project_id, job_ids):
+        with self._connect() as connection:
+            rows = connection.execute("""
+                SELECT DISTINCT json_extract(value_json, '$.related_job_id') FROM typed_current_models
+                WHERE model_type = 'work_order' AND project_id = ? AND json_extract(value_json, '$.transport') = 'files'
+                  AND json_extract(value_json, '$.related_job_id') IN (SELECT value FROM json_each(?))
+                """, (str(project_id), json.dumps(tuple(job_ids))))
+            return frozenset(row[0] for row in rows)
+
+    def list_work_orders(
+        self, project_id: Any, *, as_of: datetime | None = None,
+        assignee_ids: tuple[str, ...] | None = None, idempotency_key: str | None = None,
+    ) -> tuple[Any, ...]:
         return self._list_typed(
-            "work_order", "project_id", project_id, include_archived=True, as_of=as_of
+            "work_order", "project_id", project_id, include_archived=True, as_of=as_of,
+            assignee_ids=assignee_ids, idempotency_key=idempotency_key,
         )
 
     def get_note(self, note_id: str, *, as_of: datetime | None = None) -> Any | None:
@@ -744,17 +943,10 @@ class SQLiteProjectionStore:
         frame_id: str | None = None,
         as_of: datetime | None = None,
     ) -> tuple[Any, ...]:
-        return tuple(
-            note
-            for note in self._list_typed(
-                "note",
-                "project_id",
-                project_id,
-                include_archived=True,
-                as_of=as_of,
-            )
-            if (layer_id is None or str(note.layer_id) == str(layer_id))
-            and (frame_id is None or str(note.frame_id) == str(frame_id))
+        return self._list_typed(
+            "note", "project_id", project_id, layer_id=layer_id,
+            frame_id=frame_id,
+            include_archived=True, as_of=as_of,
         )
 
     def save_note(self, note: Any) -> None:
@@ -767,6 +959,16 @@ class SQLiteProjectionStore:
                 "SELECT value FROM index_metadata WHERE key = 'checkpoint'"
             ).fetchone()
         return 0 if row is None else int(row["value"])
+
+    def is_at_checkpoint(self, position: int) -> bool:
+        if not self.path.is_file():
+            return False
+        try:
+            return self.checkpoint == position
+        except sqlite3.OperationalError as exc:
+            if str(exc) == "no such table: index_metadata":
+                return False  # A legacy analysis-only index can replace the disposable cache.
+            raise
 
     def rebuild(
         self,

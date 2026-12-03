@@ -32,15 +32,6 @@ class ScopeContentMixin:
             if not callable(list_notes)
             else list_notes(project_id, layer_id=layer_id)
         )
-        list_principals = getattr(self.service, "list_principals", None)
-        principals = {
-            str(principal.id): principal.display_name
-            for principal in (
-                ()
-                if not callable(list_principals)
-                else list_principals(include_inactive=True)
-            )
-        }
         wanted_scopes = (
             {
                 ArtifactScope.PROJECT_ATTACHMENT,
@@ -59,7 +50,7 @@ class ScopeContentMixin:
             else list_series(
                 project_id,
                 layer_id=layer_id,
-                include_archived=True,
+                scopes=tuple(wanted_scopes), include_archived=True,
             )
         )
         series_items = tuple(
@@ -73,7 +64,11 @@ class ScopeContentMixin:
         )
         files: list[Mapping[str, object]] = []
         versions: list[Mapping[str, object]] = []
-        for series in series_items:
+        series_versions = [(series, self.service.artifact_versions(project_id, series.id)) for series in series_items]
+        authors = {str(note.author_principal_id) for note in notes}
+        authors.update(str(v.author_principal_id) for _, items in series_versions for v in items)
+        principals = self.service.principal_names(project_id, authors) if authors else {}
+        for series, items in series_versions:
             active = self.service.active_artifact_version(project_id, series.id)
             files.append(
                 {
@@ -94,7 +89,7 @@ class ScopeContentMixin:
                     "_series": series,
                 }
             )
-            for version in self.service.artifact_versions(project_id, series.id):
+            for version in items:
                 versions.append(
                     {
                         "filename": version.filename,
@@ -372,7 +367,7 @@ class ScopeContentMixin:
                 )
                 return
             try:
-                changed = self.service.external_artifact_changed(version)
+                changed = self.service.external_artifact_changed(version, project_id=project_id)
             except Exception as exc:
                 QMessageBox.warning(
                     self.shell,

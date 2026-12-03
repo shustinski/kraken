@@ -12,10 +12,8 @@ from kraken_manager.application.errors import AuthorizationError
 from kraken_manager.application.work_order_lifecycle import record_work_order
 from kraken_manager.infrastructure.work_package import (
     WorkIssueRequest,
-    latest_dataset_version,
     package_has_result,
     place_work_order,
-    representation_of,
     selection_from_coordinates,
 )
 from kraken_manager.domain.common import PerformerId, new_uuid
@@ -40,18 +38,20 @@ class IssueWorkMixin:
             expected_plan_digest=expected_plan_digest, idempotency_key=idempotency_key,
             commit=lambda unit: unit.commit_events_and_rebuild())
 
+    def file_work_job_ids(self, project_id, job_ids):
+        return self._projection(project_id).file_work_job_ids(project_id, job_ids)
+
     def work_orders(
         self, *, projects: Iterable[object] | None = None, assignee_ids: Iterable[object] | None = None
     ) -> tuple[WorkOrder, ...]:
         orders: dict[str, WorkOrder] = {}
-        selected = self.list_projects(include_archived=True) if projects is None else projects
         allowed = None if assignee_ids is None else {str(item) for item in assignee_ids}
         if allowed is not None and not allowed:
             return ()
+        selected = self.list_projects(include_archived=True) if projects is None else projects
+        identifiers = None if allowed is None else tuple(allowed)
         for project in selected:
-            for order in self._projection(project.id).list_work_orders(project.id):
-                if allowed is not None and str(order.assignee_id) not in allowed:
-                    continue
+            for order in self._projection(project.id).list_work_orders(project.id, assignee_ids=identifiers):
                 orders[str(order.id)] = order
         return tuple(sorted(orders.values(), key=lambda item: (item.updated_at, item.id), reverse=True))
 
@@ -77,7 +77,7 @@ class IssueWorkMixin:
         project = self.get_project(project_id)
         if project is None:
             raise ValueError("Проект не найден")
-        layer = next((item for item in self.list_layers(project.id) if str(item.id) == str(layer_id)), None)
+        layer = self.get_layer(project.id, layer_id)
         if layer is None:
             raise ValueError("Слой не найден")
         self._authorize_work(principal, project)
@@ -106,18 +106,21 @@ class IssueWorkMixin:
                 idempotency_key=idempotency_key,
                 companion_representations=companion_representations,
             )
-        representations = self.list_representations(project.id, layer.id)
         if work_kind is not WorkKind.TRAIN:
-            image = representation_of(representations, image_representation_id, RepresentationKind.IMAGE)
-            if image is None:
+            image = self.get_representation(project.id, image_representation_id, layer_id=layer.id)
+            if image is None or image.kind is not RepresentationKind.IMAGE:
                 raise ValueError("Выберите репрезентацию изображений этого слоя")
         if work_kind is WorkKind.VECTORIZE and work_placement is WorkPlacement.EXTERNAL:
-            target = representation_of(representations, vector_representation_id, RepresentationKind.VECTOR)
-            if vector_representation_id and target is None:
+            target = (
+                self.get_representation(project.id, vector_representation_id, layer_id=layer.id)
+                if vector_representation_id else None
+            )
+            if vector_representation_id and (target is None or target.kind is not RepresentationKind.VECTOR):
                 raise ValueError("Векторное представление не найдено в этом слое")
             if target is None:
                 from kraken_manager.domain.layer_board import next_cif_representation_name
 
+                representations = self.list_representations(project.id, layer.id)
                 target = self.create_representation(
                     principal=principal, project=project, layer=layer,
                     name=next_cif_representation_name(
@@ -136,20 +139,20 @@ class IssueWorkMixin:
             image_representation_id,
         ) if companion_representations is None else tuple(companion_representations)
 
+        projection = self._projection(project.id)
+
         def active_version(series_id):
-            return self._projection(project.id).get_active_artifact_version(series_id)
+            return projection.get_active_artifact_version(series_id)
 
         def read_bytes(version_id: str) -> bytes:
-            version = self.artifact_version(project.id, version_id)
+            version = projection.get_artifact_version(version_id)
             if version is None or version.blob is None:
                 raise ValueError("Файл не сохранён в проекте")
             return self.read_project_blob(project.id, version.sha256)
 
         def dataset():
-            return latest_dataset_version(
-                self.list_artifact_series(project.id, layer_id=layer.id),
-                lambda series_id: self.artifact_versions(project.id, series_id),
-            )
+            rows = self.artifact_version_catalog(project.id, "dataset", layer_id=layer.id)
+            return rows[0][2] if rows else None
 
         order = place_work_order(
             WorkIssueRequest(
@@ -404,10 +407,17 @@ class IssueWorkMixin:
             (str(vector_representation_id),),
         )
         names = {}
-        for layer in self.list_layers(project_id):
-            for representation in self.list_representations(project_id, layer.id):
-                if representation.kind is RepresentationKind.IMAGE:
-                    names[str(representation.id)] = (layer.name, representation.name)
+        layers = {}
+        for identifier in ordered:
+            representation = self.get_representation(project_id, identifier)
+            if representation is None or representation.kind is not RepresentationKind.IMAGE:
+                continue
+            layer_id = str(representation.layer_id)
+            if layer_id not in layers:
+                layers[layer_id] = self.get_layer(project_id, layer_id)
+            layer = layers[layer_id]
+            if layer is not None:
+                names[str(representation.id)] = (layer.name, representation.name)
         return companion_export_plan(ordered, primary_image_id=str(primary_image_id or ""), names_by_id=names)
 
     def _authorize_work(self, principal: Principal, project) -> None:
@@ -433,10 +443,8 @@ class IssueWorkMixin:
     def _work_order_for_key(self, project_id: object, idempotency_key: str) -> WorkOrder | None:
         if not idempotency_key:
             return None
-        for order in self._projection(project_id).list_work_orders(project_id):
-            if order.idempotency_key == idempotency_key:
-                return order
-        return None
+        matches = self._projection(project_id).list_work_orders(project_id, idempotency_key=idempotency_key)
+        return next(iter(matches), None)
 
     def _require_work_order(self, order: WorkOrder) -> WorkOrder:
         current = self._projection(order.project_id).get_work_order(order.id)

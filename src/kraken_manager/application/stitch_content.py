@@ -36,7 +36,10 @@ def content_versions(service, model, stitch, requested, *, kind="image"):
                 visited.add(str(item.id))
                 if len(visited) > 64:
                     raise ConflictError("Stitch raster lineage exceeds its bounded depth")
-                event = next((e for e in service.events.load_stream(f"artifact-series:{item.series_id}")
+                event = next((e for e in service.events.load_stream(
+                    f"artifact-series:{item.series_id}", event_types=("ArtifactVersionCreated",),
+                    payload_match=("artifact_version_id", str(item.id)),
+                )
                     if e.event_type == "ArtifactVersionCreated" and str(e.payload["artifact_version_id"]) == str(item.id)), None)
                 job_id = None if event is None else event.payload.get("plugin_job_id")
                 job = service.projections.get_plugin_job(job_id) if job_id else None

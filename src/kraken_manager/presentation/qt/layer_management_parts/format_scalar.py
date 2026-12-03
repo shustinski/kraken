@@ -65,10 +65,25 @@ class ObjectPropertiesSnapshot:
     version_actions: tuple[
         tuple[str, Callable[[Mapping[str, object]], None]], ...
     ] = field(default=(), compare=False, repr=False)
-    temporal_loader: Callable[
-        [ObjectHistoryEntry],
-        ObjectPropertiesSnapshot | None,
-    ] | None = field(default=None, compare=False, repr=False)
+    temporal_loader: (
+        Callable[
+            [ObjectHistoryEntry],
+            ObjectPropertiesSnapshot | None,
+        ]
+        | None
+    ) = field(default=None, compare=False, repr=False)
+    history_loader: Callable[[], tuple[ObjectHistoryEntry, ...]] | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+    )
+
+    notes_loader: Callable[[], tuple[Mapping[str, object], ...]] | None = field(default=None, compare=False, repr=False)
+    files_loader: Callable[[], tuple[Mapping[str, object], ...]] | None = field(default=None, compare=False, repr=False)
+    versions_loader: Callable[[], tuple[Mapping[str, object], ...]] | None = field(
+        default=None, compare=False, repr=False
+    )
+
 
 def _without_identifiers(value: object) -> object:
     if isinstance(value, Mapping):

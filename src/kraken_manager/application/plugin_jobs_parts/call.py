@@ -47,7 +47,10 @@ class CallMixin:
             if any(
                 event.event_type == "LayerPipelineActionRemoved"
                 and str(event.payload.get("plugin_job_id", "")) == str(job.id)
-                for event in uow.event_store.load_stream(f"layer-pipeline:{job.layer_id}")
+                for event in uow.event_store.load_stream(
+                    f"layer-pipeline:{job.layer_id}", event_types=("LayerPipelineActionRemoved",),
+                    payload_match=("plugin_job_id", str(job.id)), latest_only=True,
+                )
             ):
                 raise ConflictError("The processing step was removed; its result cannot be imported")
             original = self._created_manifest(uow, job)

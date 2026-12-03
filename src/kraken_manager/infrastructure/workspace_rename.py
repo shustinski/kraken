@@ -29,9 +29,7 @@ class FilesystemWorkspaceRenameStorage:
         return nullcontext() if self._files is None else self._files.registry.mutation_lock(project_id)
 
     def has_running_runs(self, project_id, layer_id=""):
-        return self._files is not None and any(
-            run.state.value == "running" for run in self._files.registry.list_runs(project_id, layer_id)
-        )
+        return self._files is not None and self._files.registry.has_running_runs(project_id, layer_id)
 
     @staticmethod
     def _remap(value, moves):

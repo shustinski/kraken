@@ -22,6 +22,25 @@ from kraken_manager.domain.workflows import PluginJob
 from kraken_manager.domain.common import DomainValidationError
 
 
+# Explicit command allowlist also fixes the permission independently of
+# caller-supplied metadata. Acceptance cannot be disguised as assignment.
+PLAN_COMMAND_PERMISSIONS = {
+    "add_item": Permission.ASSIGN_WORK,
+    "apply_template": Permission.ASSIGN_WORK,
+    "revise_item": Permission.ASSIGN_WORK,
+    "assign": Permission.ASSIGN_WORK,
+    "add_dependency": Permission.ASSIGN_WORK,
+    "add_milestone": Permission.ASSIGN_WORK,
+    "capture_baseline": Permission.ASSIGN_WORK,
+    "transition": Permission.ASSIGN_WORK,
+    "link_execution": Permission.ASSIGN_WORK,
+    "record_progress": Permission.ASSIGN_WORK,
+    "move_item": Permission.ASSIGN_WORK,
+    "satisfy_criterion": Permission.ACCEPT_REVIEW,
+}
+PLAN_EVENT_TYPES = ("work_plan.created", *(f"work_plan.{op}" for op in PLAN_COMMAND_PERMISSIONS))
+
+
 class WorkPlanningService:
     def __init__(
         self, events: EventStore, authorization: AuthorizationPolicy | None = None, *, projections=None
@@ -37,7 +56,7 @@ class WorkPlanningService:
         return f"work-plan:{validate_uuid(plan_id)}"
 
     def load(self, plan_id: str) -> WorkPlan:
-        events = self.events.load_stream(self.stream_id(plan_id))
+        events = self.events.load_stream(self.stream_id(plan_id), latest_only=True)
         if not events:
             raise NotFoundError("Work plan not found")
         plan = WorkPlan.from_dict(events[-1].payload)
@@ -149,26 +168,10 @@ class WorkPlanningService:
         gitlab_identity_verified: bool = False,
         idempotency_key: str | None = None,
     ) -> WorkPlan:
-        # Explicit command allowlist also fixes the permission independently of
-        # caller-supplied metadata. Acceptance cannot be disguised as assignment.
-        permissions = {
-            "add_item": Permission.ASSIGN_WORK,
-            "apply_template": Permission.ASSIGN_WORK,
-            "revise_item": Permission.ASSIGN_WORK,
-            "assign": Permission.ASSIGN_WORK,
-            "add_dependency": Permission.ASSIGN_WORK,
-            "add_milestone": Permission.ASSIGN_WORK,
-            "capture_baseline": Permission.ASSIGN_WORK,
-            "transition": Permission.ASSIGN_WORK,
-            "link_execution": Permission.ASSIGN_WORK,
-            "record_progress": Permission.ASSIGN_WORK,
-            "move_item": Permission.ASSIGN_WORK,
-            "satisfy_criterion": Permission.ACCEPT_REVIEW,
-        }
-        if operation not in permissions:
+        if operation not in PLAN_COMMAND_PERMISSIONS:
             raise DomainValidationError("unknown plan command")
         args = dict(arguments or {})
-        permission = permissions[operation]
+        permission = PLAN_COMMAND_PERMISSIONS[operation]
         if operation == "move_item":
             from kraken_manager.domain.planning import WorkItemState
 

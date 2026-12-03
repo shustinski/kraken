@@ -21,8 +21,8 @@ def remote(tmp_path):
     client = IssueWorkMixin()
     client.auth = SimpleNamespace(principal=owner.principal)
     client.get_project = lambda _id: service.get_project(project.id)
-    client.list_layers = lambda _id: service.list_layers(project.id)
-    client.list_performers = lambda: service.list_performers()
+    client.get_layer = lambda _project, identifier: service.get_layer(project.id, identifier)
+    client.get_performer = service.get_performer
     client.active_artifact_version = lambda _project, series: service._projection(project.id).get_active_artifact_version(series)
     client.artifact_version = lambda _project, version: service._projection(project.id).get_artifact_version(version)
     requested = []
@@ -37,7 +37,7 @@ def remote(tmp_path):
     client.create_review_batch = service.create_review_batch
     client.export_review_batch = service.export_review_batch
     client.cancel_review_batch = service.cancel_review_batch
-    client.work_orders = lambda **_kwargs: ()
+    client._work_order_by_id = lambda _project_id, _order_id: None
     client._call = lambda _method, _path, *, payload, **_kwargs: payload['record']
     parent = tmp_path / 'usb'
     parent.mkdir()
@@ -105,7 +105,7 @@ def test_external_review_response_loss_preserves_recorded_order(remote):
 
     client.create_review_batch = record_batch
     client._call = lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeoutError('response lost'))
-    client.work_orders = lambda **_kwargs: (SimpleNamespace(id=created[0]),)
+    client._work_order_by_id = lambda _project_id, order_id: SimpleNamespace(id=order_id) if order_id == created[0] else None
     client.cancel_review_batch = lambda **_kwargs: pytest.fail('A recorded order must not be cancelled')
     recovered = client.issue_work(kind='vector_review', **arguments)
     assert recovered.id == created[0]

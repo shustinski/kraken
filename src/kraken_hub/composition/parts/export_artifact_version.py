@@ -36,7 +36,7 @@ def _cleanup_created_export(target: Path, created_identity: tuple[int, int] | No
 
 
 class ExportArtifactVersionMixin:
-    def external_artifact_changed(self, version: ArtifactVersion) -> bool:
+    def external_artifact_changed(self, version: ArtifactVersion, *, project_id=None) -> bool:
         if version.external is None:
             return False
         from urllib.parse import unquote, urlparse

@@ -29,7 +29,7 @@ class MultilayerService:
 
     def load(self, project_id):
         self._project(project_id)
-        events = self.events.load_stream(self.stream(project_id))
+        events = self.events.load_stream(self.stream(project_id), latest_only=True)
         if not events:
             return MultilayerModel(str(project_id))
         model = MultilayerModel.from_dict(events[-1].payload)

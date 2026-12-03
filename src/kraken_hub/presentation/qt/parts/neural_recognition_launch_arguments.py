@@ -23,25 +23,9 @@ class NeuralRecognitionLaunchArgumentsMixin:
         staged_model,
     ) -> tuple[tuple[str, ...], dict[str, object]]:
         project = self.service.get_project(self._project_id)
-        layer = next(
-            (
-                value
-                for value in self.service.list_layers(self._project_id)
-                if str(value.id) == str(layer_id)
-            ),
-            None,
-        )
+        layer = self.service.get_layer(self._project_id, layer_id)
         binding = self.service.layer_file_binding(self._project_id, layer_id)
-        representation = next(
-            (
-                value
-                for value in self.service.list_representations(
-                    self._project_id, layer_id
-                )
-                if str(value.id) == str(source_representation_id)
-            ),
-            None,
-        )
+        representation = self.service.get_representation(self._project_id, source_representation_id, layer_id=layer_id)
         if project is None or layer is None or binding is None or representation is None:
             raise ValueError("проект, слой или исходные изображения недоступны")
         image_directory = Path(str(representation.source or binding.image_directory))

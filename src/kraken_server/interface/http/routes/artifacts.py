@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import tempfile
 from typing import Any
+from uuid import UUID
 
 from fastapi import Request
 
@@ -30,12 +31,27 @@ def register(ctx: HttpContext) -> None:
     transfer_payload = ctx.transfer_payload
     transfer_ticket_context = ctx.transfer_ticket_context
 
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/artifact-digests/{{digest}}")
+    def version_by_digest(project_id: str, digest: str, _: SessionPrincipal = Depends(project_reader)):
+        if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            raise ValidationError("Invalid SHA-256 digest")
+        return backend.artifact_version_by_digest(project_id, digest)
+
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/artifact-catalog")
+    def artifact_catalog(project_id: str, category: str, layer_id: str | None = None,
+                         _: SessionPrincipal = Depends(project_reader)):
+        if category not in {"model", "dataset", "managed_attachment"}:
+            raise ValidationError("Invalid artifact catalog category")
+        return {"items": backend.artifact_version_catalog(project_id, category, layer_id=layer_id)}
+
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/artifacts")
     def list_artifacts(
         project_id: str,
         layer_id: str | None = None,
         representation_id: str | None = None,
         frame_id: str | None = None,
+        scopes: list[str] | None = ctx.Query(default=None),
+        series_ids: list[UUID] | None = ctx.Query(default=None),
         include_archived: bool = False,
         _: SessionPrincipal = Depends(project_reader),
     ) -> dict[str, Any]:
@@ -45,6 +61,8 @@ def register(ctx: HttpContext) -> None:
                 layer_id=layer_id,
                 representation_id=representation_id,
                 frame_id=frame_id,
+                scopes=None if scopes is None else tuple(scopes),
+                series_ids=None if series_ids is None else tuple(map(str, series_ids)),
                 include_archived=include_archived,
             )
         }

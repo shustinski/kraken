@@ -140,9 +140,7 @@ def reject_stitch_authorization(unit, *, project_id, job_id, identities, storage
         roles=unit.acl.roles_for(project_id, manifest.actor_id), permission=Permission.RUN_PLUGIN, gitlab_identity_verified=True)
     if decision is not None and decision.allowed:
         return None
-    original = next((event.actor for event in unit.event_store.load_stream(service.stream(project_id))
-        if event.actor is not None and str(event.actor.principal_id) == manifest.actor_id
-        and any(r["job_id"] == job_id for r in event.payload["model"].get("stitch_renders", ()))), None)
+    original = unit.event_store.stitch_request_actor(project_id, job_id, manifest.actor_id)
     if original is None:
         raise ConflictError("Stitch request actor snapshot is missing")
     error = "Initiating identity no longer exists" if decision is None else decision.reason

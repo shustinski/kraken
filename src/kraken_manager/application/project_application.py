@@ -574,9 +574,10 @@ class ProjectApplication:
         *,
         as_of: datetime | None = None,
         bounds: tuple[int, int, int, int] | None = None,
+        frame_id: str | None = None,
     ) -> tuple[FrameCellSnapshot, ...]:
         return self._project_operations(project_id).frame_cells(
-            project_id, layer_id, representation_id, as_of=as_of, bounds=bounds
+            project_id, layer_id, representation_id, as_of=as_of, bounds=bounds, frame_id=frame_id
         )
 
     def frame_management_states(
@@ -610,6 +611,9 @@ class ProjectApplication:
 
     def get_quality_issue(self, project_id: object, issue_id: object) -> object:
         return self._project_operations(project_id).get_quality_issue(project_id, issue_id)
+
+    def file_work_job_ids(self, project_id, job_ids):
+        return self._project_operations(project_id).file_work_job_ids(project_id, job_ids)
 
     def get_work_plan(self, project_id: object, plan_id: object) -> object:
         return self._project_operations(project_id).get_work_plan(project_id, plan_id)
@@ -685,16 +689,31 @@ class ProjectApplication:
     def layer_file_binding(self, project_id: ProjectId | str, layer_id: LayerId | str) -> LayerFileBinding | None:
         return self._project_operations(project_id).layer_file_binding(project_id, layer_id)
 
+    def artifact_version_catalog(self, project_id, category, *, layer_id=None):
+        return self._project_operations(project_id).artifact_version_catalog(project_id, category, layer_id=layer_id)
+
     def list_artifact_series(
         self,
         project_id: ProjectId | str,
         *,
         layer_id: LayerId | str | None = None,
         representation_id: RepresentationId | str | None = None,
+        frame_id: str | None = None,
+        scopes: tuple[str, ...] | None = None,
+        series_ids: tuple[str, ...] | None = None,
         include_archived: bool = False,
     ) -> tuple[ArtifactSeries, ...]:
         return self._project_operations(project_id).list_artifact_series(
-            project_id, layer_id=layer_id, representation_id=representation_id, include_archived=include_archived
+            project_id, layer_id=layer_id, representation_id=representation_id,
+            frame_id=frame_id, scopes=scopes, series_ids=series_ids, include_archived=include_archived
+        )
+
+    def get_layer(
+        self, project_id: ProjectId | str, layer_id: LayerId | str,
+        *, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> Layer | None:
+        return self._project_operations(project_id).get_layer(
+            project_id, layer_id, include_archived=include_archived, as_of=as_of
         )
 
     def list_layers(
@@ -708,6 +727,12 @@ class ProjectApplication:
         self, project_id: ProjectId | str, *, layer_id: LayerId | str | None = None, frame_id: str | None = None
     ) -> tuple[NoteRevision, ...]:
         return self._project_operations(project_id).list_notes(project_id, layer_id=layer_id, frame_id=frame_id)
+
+    def principal_names(self, project_id, identifiers: Iterable[str]) -> dict[str, str]:
+        return self._project_operations(project_id).principal_names(project_id, identifiers)
+
+    def project_roles_by_principal(self, project_id: ProjectId | str) -> dict[str, frozenset[ProjectRole]]:
+        return self._project_operations(project_id).project_roles_by_principal(project_id)
 
     def list_project_principals(
         self, project_id: ProjectId | str, *, include_inactive: bool = False
@@ -723,6 +748,14 @@ class ProjectApplication:
             project_id, artifact_version_id=artifact_version_id, frame_id=frame_id
         )
 
+    def get_representation(
+        self, project_id: ProjectId | str, representation_id: RepresentationId | str,
+        *, layer_id: LayerId | str | None = None, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> Representation | None:
+        return self._project_operations(project_id).get_representation(
+            project_id, representation_id, layer_id=layer_id, include_archived=include_archived, as_of=as_of
+        )
+
     def list_representations(
         self,
         project_id: ProjectId | str,
@@ -730,10 +763,15 @@ class ProjectApplication:
         *,
         include_archived: bool = False,
         as_of: datetime | None = None,
+        kind: str | None = None, source_image_representation_id: str | None = None, purpose: str | None = None,
     ) -> tuple[Representation, ...]:
         return self._project_operations(project_id).list_representations(
-            project_id, layer_id, include_archived=include_archived, as_of=as_of
+            project_id, layer_id, include_archived=include_archived, as_of=as_of,
+            kind=kind, source_image_representation_id=source_image_representation_id, purpose=purpose,
         )
+
+    def work_plan_choices(self, project_id: object) -> tuple[tuple[str, str], ...]:
+        return self._project_operations(project_id).work_plan_choices(project_id)
 
     def list_work_plans(self, project_id: object) -> object:
         return self._project_operations(project_id).list_work_plans(project_id)

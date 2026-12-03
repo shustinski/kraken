@@ -70,9 +70,8 @@ class DeleteLayerHandler(_LifecycleHandler):
             )
             if replay and not bound and audit_written:
                 return layer
-            if self._storage.has_running_runs(str(project.id), str(layer.id)) or any(
-                job.layer_id == layer.id and job.state.value not in {"succeeded", "failed", "cancelled"}
-                for job in uow.projections.list_plugin_jobs(project.id)
+            if self._storage.has_running_runs(str(project.id), str(layer.id)) or uow.projections.has_unfinished_plugin_jobs(
+                project.id, layer.id,
             ):
                 raise ConflictError("Layer has an active plugin job")
         # A catalog layer has no two-root binding. Its journal still has to close.

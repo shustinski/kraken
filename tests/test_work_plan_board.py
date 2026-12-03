@@ -79,6 +79,31 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
     reopened.close()
 
 
+def test_board_reads_filter_catalogs_only_when_expanded(qtbot, tmp_path, monkeypatch):
+    local, principal, project, _, _ = setup_project(tmp_path)
+    calls = []
+    for name in ("list_layers", "list_performers"):
+        original = getattr(local, name)
+
+        def traced(*args, method=original, key=name, **kwargs):
+            calls.append(key)
+            return method(*args, **kwargs)
+
+        monkeypatch.setattr(local, name, traced)
+    settings = QSettings(str(tmp_path / "board.ini"), QSettings.Format.IniFormat)
+    board = WorkPlanBoardWidget(local, principal, project.id, settings=settings)
+    qtbot.addWidget(board)
+    board.show()
+    wait_board(qtbot, board)
+    assert calls == []
+    board.filters_button.setChecked(True)
+    wait_board(qtbot, board)
+    assert sorted(calls) == ["list_layers", "list_performers"]
+    board.filters_button.setChecked(False)
+    board.filters_button.setChecked(True)
+    assert len(calls) == 2
+
+
 def test_empty_project_has_next_step_instead_of_empty_board(qtbot, tmp_path, qapp, monkeypatch):
     from kraken_core.theme import THEME_DARK, shared_theme_stylesheet
     from kraken_hub.presentation.qt.work_plan_board import install_works_page
@@ -220,11 +245,11 @@ def test_statistics_page_keeps_qt_responsive_during_real_background_report_read(
         def __getattr__(self, name):
             return getattr(local, name)
 
-        def activity_records(self):
+        def activity_records(self, *, as_of=None):
             entered.set()
             if not release.wait(10):
                 raise TimeoutError("Test release was not signalled")
-            return local.activity_records()
+            return local.activity_records(as_of=as_of)
 
     workers = set()
     panel = _statistics_panel(SlowService(), principal, background_workers=workers, async_reads=True)
@@ -288,8 +313,8 @@ def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, 
         def list_projects(self, *, include_archived):
             return (project, other)
 
-        def activity_records(self):
-            return records
+        def activity_records(self, *, as_of=None):
+            return tuple(record for record in records if as_of is None or record.recorded_at <= as_of)
 
         def is_remote_project(self, project_id):
             return backend != "local" and project_id == str(project.id)
@@ -352,9 +377,6 @@ def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, 
         assert (projects.currentData(), start.dateTime(), end.dateTime()) == selected
     end.setDateTime(end.dateTime().addDays(1))
     assert not button.isEnabled()
-    if backend != "local":
-        expected_end = datetime.fromtimestamp(selected[2].toSecsSinceEpoch(), UTC)
-        expected_end = expected_end.replace(second=59, microsecond=999999)
-        assert requests == [(str(project.id), expected_end)]
-    else:
-        assert not requests
+    expected_end = datetime.fromtimestamp(selected[2].toSecsSinceEpoch(), UTC)
+    expected_end = expected_end.replace(second=59, microsecond=999999)
+    assert requests == [(str(project.id), expected_end)]

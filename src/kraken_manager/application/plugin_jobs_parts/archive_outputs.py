@@ -9,13 +9,13 @@ def removed_output_version_ids(uow: UnitOfWork, layer_id: LayerId) -> set[Artifa
     """Also honor removal receipts written before output archival was introduced."""
     removed_jobs = {
         str(event.payload["plugin_job_id"])
-        for event in uow.event_store.load_stream(f"layer-pipeline:{layer_id}")
+        for event in uow.event_store.load_stream(f"layer-pipeline:{layer_id}", event_types=("LayerPipelineActionRemoved",))
         if event.event_type == "LayerPipelineActionRemoved" and event.payload.get("plugin_job_id")
     }
     return {
         ArtifactVersionId(str(identifier))
         for job_id in removed_jobs
-        for event in uow.event_store.load_stream(f"plugin-job:{job_id}")
+        for event in uow.event_store.load_stream(f"plugin-job:{job_id}", event_types=("PluginResultImported",))
         if event.event_type == "PluginResultImported"
         for identifier in event.payload.get("artifact_version_ids", ())
     }
@@ -30,7 +30,7 @@ def archive_removed_job_outputs(uow: UnitOfWork, removal: EventEnvelope) -> None
         raise ValueError("Removed job does not belong to this layer")
     identifiers = {
         ArtifactVersionId(str(identifier))
-        for event in uow.event_store.load_stream(f"plugin-job:{job_id}")
+        for event in uow.event_store.load_stream(f"plugin-job:{job_id}", event_types=("PluginResultImported",))
         if event.event_type == "PluginResultImported"
         for identifier in event.payload.get("artifact_version_ids", ())
     }

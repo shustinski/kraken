@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from uuid import UUID
 from typing import Any
 from datetime import datetime
 
@@ -23,21 +24,24 @@ def register(ctx: HttpContext) -> None:
     shared_mutation_actor = ctx.shared_mutation_actor
     project_reader = ctx.project_reader
     command_context = ctx.command_context
-    has_project_access = ctx.has_project_access
 
     @app.get(f"{API_PREFIX}/projects")
     def list_projects(
         include_archived: bool = False,
         subject: SessionPrincipal = Depends(principal),
     ) -> dict[str, Any]:
-        items = backend.list_projects(include_archived=include_archived)
         if (development and subject.provider == "development") or access_mode == "trusted_network":
-            return {"items": items}
-        lookup = getattr(backend, "project_ids_for_principal", None)
-        if lookup is None:
-            return {"items": [item for item in items if has_project_access(str(item["project_id"]), subject)]}
-        visible = set(lookup(subject.principal_id))
-        return {"items": [item for item in items if str(item["project_id"]) in visible]}
+            return {"items": backend.list_projects(include_archived=include_archived)}
+        return {"items": backend.list_projects_for_principal(
+            subject.principal_id, include_archived=include_archived
+        )}
+
+    @app.get(f"{API_PREFIX}/principals/names")
+    def principal_names(
+        identifiers: list[UUID] = ctx.Query(alias="id", max_length=80),
+        _: SessionPrincipal = Depends(principal),
+    ) -> dict[str, str]:
+        return backend.principal_names(tuple(str(identifier) for identifier in identifiers))
 
     @app.get(f"{API_PREFIX}/principals")
     def list_principals(
@@ -50,12 +54,34 @@ def register(ctx: HttpContext) -> None:
             )
         }
 
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/principals")
+    def list_project_principals(
+        project_id: str,
+        include_inactive: bool = False,
+        _: SessionPrincipal = Depends(project_reader),
+    ) -> dict[str, Any]:
+        return {"items": backend.list_project_principals(project_id, include_inactive=include_inactive)}
+
     @app.get(f"{API_PREFIX}/performers")
     def list_performers(
         include_archived: bool = False,
+        principal_id: list[UUID] | None = ctx.Query(default=None),
+        performer_id: list[UUID] | None = ctx.Query(default=None),
         _: SessionPrincipal = Depends(principal),
     ) -> dict[str, Any]:
-        return {"items": backend.list_performers(include_archived=include_archived)}
+        filters = {}
+        if principal_id is not None:
+            filters["principal_ids"] = tuple(str(value) for value in principal_id)
+        if performer_id is not None:
+            filters["performer_ids"] = tuple(str(value) for value in performer_id)
+        return {"items": backend.list_performers(include_archived=include_archived, **filters)}
+
+    @app.get(f"{API_PREFIX}/performers/{{performer_id}}")
+    def get_performer(performer_id: UUID, _: SessionPrincipal = Depends(principal)) -> dict[str, Any]:
+        performer = backend.get_performer(str(performer_id))
+        if performer is None:
+            raise NotFoundError(str(performer_id))
+        return performer
 
     @app.post(f"{API_PREFIX}/projects", status_code=201)
     def create_project(
@@ -132,6 +158,12 @@ def register(ctx: HttpContext) -> None:
         return backend.restore_project(
             project_id, command_context(actor, idempotency_key, if_match, revision_required=True)
         )
+
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/acl")
+    def project_roles_by_principal(
+        project_id: str, _: SessionPrincipal = Depends(project_reader),
+    ) -> dict[str, list[str]]:
+        return backend.project_roles_by_principal(project_id)
 
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/acl/{{principal_id}}")
     def project_roles(

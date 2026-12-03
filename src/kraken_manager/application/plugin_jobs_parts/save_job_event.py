@@ -48,7 +48,7 @@ class SaveJobEventMixin:
     def _created_manifest(uow: UnitOfWork, job: PluginJob) -> PluginJobManifestV1:
         created = [
             event
-            for event in uow.event_store.load_stream(_job_stream(job.id))
+            for event in uow.event_store.load_stream(_job_stream(job.id), event_types=("PluginJobCreated",))
             if event.event_type == "PluginJobCreated"
         ]
         if len(created) != 1 or not isinstance(created[0].payload.get("manifest"), Mapping):
@@ -57,15 +57,11 @@ class SaveJobEventMixin:
 
     @staticmethod
     def _event_for_fingerprint(uow: UnitOfWork, job: PluginJob, event_type: str, fingerprint: str):
-        return next(
-            (
-                event
-                for event in reversed(uow.event_store.load_stream(_job_stream(job.id)))
-                if event.event_type == event_type
-                and str(event.payload.get("result_fingerprint")) == fingerprint
-            ),
-            None,
+        matches = uow.event_store.load_stream(
+            _job_stream(job.id), event_types=(event_type,),
+            payload_match=("result_fingerprint", fingerprint), latest_only=True,
         )
+        return next(iter(matches), None)
 
     def _save_job_event(
         self,

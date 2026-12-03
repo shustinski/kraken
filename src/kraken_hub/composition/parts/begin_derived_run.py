@@ -53,6 +53,10 @@ class BeginDerivedRunMixin:
             )
         return run
 
+    def get_derived_run(self, project_id, layer_id, run_id):
+        run = self.workspace_registry.get_run(str(project_id), str(run_id))
+        return run if run is not None and str(run.layer_id) == str(layer_id) else None
+
     def list_derived_runs(
         self,
         project_id: ProjectId | str,

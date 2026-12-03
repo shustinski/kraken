@@ -1,6 +1,5 @@
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -104,17 +103,15 @@ def test_deletion_failure_preserves_files_and_binding(tmp_path, monkeypatch, fai
 
         def active_job_uow():
             unit = factory()
-            unit.projections.list_plugin_jobs = lambda _id: (
-                SimpleNamespace(layer_id=layer.id, state=SimpleNamespace(value="running")),
-            )
+            unit.projections.has_unfinished_plugin_jobs = lambda _id, selected_layer: selected_layer == layer.id
             return unit
 
         server.uow_factory = active_job_uow
     elif failure == "run":
         monkeypatch.setattr(
             local.workspace_files.registry,
-            "list_runs",
-            lambda *_args: (SimpleNamespace(state=SimpleNamespace(value="running")),),
+            "has_running_runs",
+            lambda _project, selected_layer: selected_layer == str(layer.id),
         )
     elif failure == "permission":
         viewer = Principal.local(subject="viewer", display_name="Viewer")

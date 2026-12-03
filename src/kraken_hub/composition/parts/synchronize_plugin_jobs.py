@@ -77,12 +77,14 @@ class SynchronizePluginJobsMixin:
     ) -> tuple[object, ...]:
         synchronized: list[object] = []
         selected = tuple(self.list_projects(include_archived=True) if projects is None else projects)
-        external_jobs = {
-            order.related_job_id
-            for order in self.work_orders(projects=selected)
-            if order.transport == "files" and order.related_job_id
-        }
-        for job in self.plugin_jobs(projects=selected):
+        jobs = self.plugin_jobs(projects=selected)
+        candidates = {}
+        for job in jobs:
+            if job.state.value not in {"succeeded", "failed", "cancelled"}:
+                candidates.setdefault(job.project_id, []).append(str(job.id))
+        external_jobs = {identifier for project_id, ids in candidates.items()
+                         for identifier in self.file_work_job_ids(project_id, ids)}
+        for job in jobs:
             if str(job.id) in external_jobs or job.state.value in {"succeeded", "failed", "cancelled"}:
                 synchronized.append(job)
                 continue

@@ -10,6 +10,10 @@ def _plan(payload):
 
 
 class WorkPlanningMixin:
+    def work_plan_choices(self, project_id):
+        payload = self._call("GET", f"/api/v1/projects/{project_id}/work-plan-choices")
+        return tuple((identifier, title) for identifier, title in payload["items"])
+
     def list_work_plans(self, project_id):
         payload = self._call("GET", f"/api/v1/projects/{project_id}/work-plans")
         return tuple(_plan(item) for item in payload["items"])

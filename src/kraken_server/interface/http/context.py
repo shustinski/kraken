@@ -385,24 +385,17 @@ def build_http_context(
         lookup = getattr(backend, "principal_system_roles", None)
         if lookup is not None:
             return frozenset(lookup(subject.principal_id))
-        actor = next(
-            (
-                item
-                for item in backend.list_principals(include_inactive=False)
-                if str(item.get("principal_id")) == subject.principal_id
-            ),
-            None,
-        )
-        return frozenset(() if actor is None else actor.get("system_roles", ()))
+        actor = backend.get_principal(subject.principal_id)
+        return frozenset(() if actor is None or not actor.get("active", True) else actor.get("system_roles", ()))
 
     def has_project_access(project_id: str, subject: SessionPrincipal) -> bool:
         if development and subject.provider == "development":
             return True
         if access_mode == "trusted_network":
             return True
-        lookup = getattr(backend, "project_ids_for_principal", None)
+        lookup = getattr(backend, "principal_has_project_access", None)
         if lookup is not None:
-            return project_id in set(lookup(subject.principal_id))
+            return bool(lookup(project_id, subject.principal_id))
         roles = backend.project_roles(project_id, subject.principal_id).get("roles", ())
         return bool(roles)
 

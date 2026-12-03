@@ -31,22 +31,8 @@ class EnsureAgentSourceReadyMixin:
             binding = getattr(self.service, "layer_file_binding", lambda *_args: None)(project.id, layer_id)
             if binding is None or len(existing) >= len(binding.frame_positions):
                 return True
-        layer = next(
-            (
-                item
-                for item in self.service.list_layers(project.id)
-                if str(item.id) == str(layer_id)
-            ),
-            None,
-        )
-        representation = next(
-            (
-                item
-                for item in self.service.list_representations(project.id, layer_id)
-                if str(item.id) == str(source_representation_id)
-            ),
-            None,
-        )
+        layer = self.service.get_layer(project.id, layer_id)
+        representation = self.service.get_representation(project.id, source_representation_id, layer_id=layer_id)
         prepare = getattr(self.service, "materialize_representation_inputs", None)
         if layer is None or representation is None:
             self._error("Не удалось подготовить изображения для задания")

@@ -30,7 +30,7 @@ class StatisticsMixin:
         after = 0
         while True:
             page = self.events.list_project_events(
-                project.id, after_position=after, limit=500
+                project.id, after_position=after, limit=500, end=end
             )
             if not page:
                 break

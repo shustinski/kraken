@@ -152,11 +152,13 @@ class MutateReviewBatchMixin:
             raise AssertionError("unreachable")
 
     def list_plugin_jobs(self, project_id: str | None = None) -> list[dict[str, Any]]:
-        projects = self.projections.list_projects(include_archived=True)
-        if project_id is not None:
-            projects = tuple(item for item in projects if str(item.id) == project_id)
-            if not projects:
+        if project_id is None:
+            projects = self.projections.list_projects(include_archived=True)
+        else:
+            project = self.projections.get_project(_project_id(project_id))
+            if project is None:
                 raise NotFoundError("Project was not found")
+            projects = (project,)
         removed = {
             str(event.payload.get("plugin_job_id", ""))
             for project in projects
@@ -187,7 +189,7 @@ class MutateReviewBatchMixin:
             raise NotFoundError("Job was not found")
         removed = any(
             event.payload.get("remove_task") and str(event.payload.get("plugin_job_id", "")) == str(job.id)
-            for event in self._pipeline_events(project_id, event_types=("LayerPipelineActionRemoved",))
+            for event in self._pipeline_events(project_id, event_types=("LayerPipelineActionRemoved",), scope_id=str(job.id))
         )
         if removed:
             raise NotFoundError("Job was not found")

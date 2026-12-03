@@ -118,12 +118,18 @@ def test_remote_blob_reads_accept_local_digest_and_legacy_version_keys(use_diges
     service = object.__new__(RemoteServerProjectService)
     service.auth = SimpleNamespace(access_token="token")
     service._http = SimpleNamespace(iter_bytes=lambda *_args, **_kwargs: (content,))
-    service.list_artifact_series = lambda *_args, **_kwargs: (SimpleNamespace(id="series"),)
-    service.artifact_versions = lambda *_args: (version,)
+    service.artifact_version_by_digest = lambda project, sha: version if sha == digest and project == "project" else None
     service.artifact_version = lambda _project, key: (
         version if key == "version" else pytest.fail("Used a digest as a version ID")
     )
     assert service.read_project_blob("project", sha256=digest if use_digest else "version") == content
+
+
+def test_digest_lookup_rejects_an_unrelated_version_before_download():
+    remote = object.__new__(RemoteServerProjectService)
+    remote.artifact_version_by_digest = lambda *_: SimpleNamespace(blob=SimpleNamespace(sha256="b" * 64))
+    with pytest.raises(ValueError, match="контрольной суммой"):
+        remote.read_project_blob("project", "a" * 64)
 
 
 def test_audited_shared_operation_signatures_match():
@@ -402,6 +408,7 @@ def test_temporal_frames_use_the_same_query_through_http_and_locally(tmp_path):
 
     remote._call = call
     historical = remote.frame_cells(project.id, layer.id, representation.id, as_of=before)
+    assert remote.frame_cells(project.id, layer.id, representation.id, as_of=before, frame_id=old_cells[0].frame_id) == (old_cells[0],)
     assert historical == old_cells
     assert all(isinstance(item, FrameCellSnapshot) for item in historical)
     current = remote.frame_cells(project.id, layer.id, representation.id, bounds=(1, 1, 1, 1))

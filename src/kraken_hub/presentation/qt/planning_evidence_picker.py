@@ -144,7 +144,7 @@ class PlanningEvidencePicker(QDialog):
             self._run(lambda: self.service.quality_frame_versions(self.project_id, layer, x, y), self._show_versions)
         else:
             def read():
-                return [s for s in self.service.list_artifact_series(self.project_id, layer_id=layer if kind == "layer_attachment" else None)
+                return [s for s in self.service.list_artifact_series(self.project_id, layer_id=layer if kind == "layer_attachment" else None, scopes=(kind,))
                     if str(s.scope) == kind and not s.archived]
             self._run(read, self._show_series)
 

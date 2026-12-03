@@ -17,6 +17,19 @@ class LayerLifecycleMixin:
     def restore_project(self, project_id: str, context: CommandContext) -> dict[str, Any]:
         return self._project_lifecycle(project_id, context, operation="restore")
 
+    def get_layer(
+        self, project_id: str, layer_id: str,
+        *, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> dict[str, Any]:
+        self.get_project(project_id)
+        if as_of is not None:
+            raise ValidationError("Historical reads are unavailable in the in-memory backend")
+        with self._lock:
+            value = next((item for item in self._layers[project_id] if item["layer_id"] == layer_id), None)
+            if value is None or (not include_archived and value["state"] == "archived"):
+                raise NotFoundError(layer_id)
+            return dict(value)
+
     def list_layers(
         self, project_id: str, *, include_archived: bool = False
     ) -> list[dict[str, Any]]:
@@ -96,7 +109,7 @@ class LayerLifecycleMixin:
                 layer["state"] = "archived"
             layer["revision"] += 1
             snapshot = dict(layer)
-            self._events[project_id].append(
+            self._record_event(project_id,
                 {
                     "event_id": str(uuid4()),
                     "event_type": f"Layer{operation.title()}",
@@ -152,7 +165,7 @@ class LayerLifecycleMixin:
                 layer["order"] = order
                 layer["revision"] += 1
                 reordered.append(layer)
-                self._events[project_id].append(
+                self._record_event(project_id,
                     {
                         "event_id": str(uuid4()),
                         "event_type": "LayersReordered",

@@ -35,9 +35,7 @@ def test_board_vector_issue_selects_its_source_image_before_vector():
         _workspace = workspace
         _project_id = "project"
         service = SimpleNamespace(
-            list_representations=lambda *_args: (
-                SimpleNamespace(id="source-cif", source_image_representation_id="source"),
-            ),
+            get_representation=lambda *_args, **_kwargs: SimpleNamespace(id="source-cif", source_image_representation_id="source"),
         )
 
         def _load_representations(self, _workspace, _project_id, _layer_id):
@@ -83,9 +81,7 @@ def test_board_selection_uses_staged_images_and_matching_cif(tmp_path, workspace
     controller._project_id = "project"
     controller.service = SimpleNamespace(
         data_dir=tmp_path,
-        list_representations=lambda *_args: (
-            SimpleNamespace(id="primary", kind=RepresentationKind.IMAGE, source=str(source)),
-        ),
+        get_representation=lambda *_args, **_kwargs: SimpleNamespace(id="primary", kind=RepresentationKind.IMAGE, source=str(source)),
         frame_cells=lambda _pid, _lid, rid: (SimpleNamespace(x=1, y=1, sha256=rid),),
         read_project_blob=lambda _pid, digest: blobs[digest],
     )

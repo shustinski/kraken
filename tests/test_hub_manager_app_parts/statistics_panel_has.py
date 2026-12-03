@@ -40,8 +40,13 @@ def test_statistics_panel_has_human_readable_project_filtered_charts(qapp) -> No
             return projects
 
         @staticmethod
-        def activity_records():
-            return records
+        def activity_records(*, as_of=None):
+            return tuple(record for record in records if as_of is None or record.recorded_at <= as_of)
+
+        @staticmethod
+        def history(project_id, *, as_of=None):
+            return tuple(record for record in records if record.project_id == project_id
+                         and (as_of is None or record.recorded_at <= as_of))
 
     panel = _statistics_panel(Service())
     tabs = panel.findChild(QTabWidget, "statisticsTabs")

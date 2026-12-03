@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from kraken_manager.application.errors import NotFoundError
 from kraken_manager.domain.identity import Permission
 from kraken_manager.domain.selection import FrameRowRange, FrameSelectionV1
 from .layer_create_thread import _BackgroundCallThread
@@ -53,13 +52,8 @@ class PipelineControllerMixin:
                 is_remote = getattr(service, "is_remote_project", lambda _: False)
                 if is_remote(project.id):
                     continue
-                for layer in service.list_layers(project.id):
-                    try:
-                        state = service.get_layer_pipeline(project.id, layer.id)
-                    except NotFoundError:
-                        continue
-                    if state["status"] in {"draft", "cancelled"}:
-                        continue
+                for state in service.local_pipeline_workflows(project.id):
+                    layer_id = state["layer_id"]
                     if state["status"] in _ADVANCING_PIPELINE_STATES:
                         active += 1
                     coordinates = sorted(
@@ -70,7 +64,7 @@ class PipelineControllerMixin:
                         self.agent_runtime.ensure_started()
                         stitch_gateway = AgentStitchGateway(base_url=self.agent_runtime.base_url, token=self.agent_runtime.token,
                             staging_root=self.agent_runtime.data_dir / "staging")
-                        service.tick_layer_pipeline(project_id=project.id, layer_id=layer.id, principal=principal,
+                        service.tick_layer_pipeline(project_id=project.id, layer_id=layer_id, principal=principal,
                             stitch_gateway=stitch_gateway)
                         continue
                     context = SimpleNamespace(
@@ -81,7 +75,7 @@ class PipelineControllerMixin:
                     )
                     gateway = self._gateway_for_job(context)
                     service.tick_layer_pipeline(
-                        project_id=project.id, layer_id=layer.id, principal=principal, gateway=gateway
+                        project_id=project.id, layer_id=layer_id, principal=principal, gateway=gateway
                     )
             return active
 

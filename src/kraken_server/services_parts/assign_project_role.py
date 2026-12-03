@@ -15,9 +15,30 @@ class AssignProjectRoleMixin(Protocol):
 
     def list_projects(self, *, include_archived: bool = False) -> list[dict[str, Any]]: ...
 
+    def list_projects_for_principal(
+        self, principal_id: str, *, include_archived: bool = False
+    ) -> list[dict[str, Any]]: ...
+
+    def principal_names(self, identifiers: tuple[str, ...]) -> dict[str, str]: ...
+
     def list_principals(self, *, include_inactive: bool = False) -> list[dict[str, Any]]: ...
 
-    def list_performers(self, *, include_archived: bool = False) -> list[dict[str, Any]]: ...
+    def get_principal(self, principal_id: str) -> dict[str, Any] | None: ...
+
+    def list_project_principals(
+        self, project_id: str, *, include_inactive: bool = False
+    ) -> list[dict[str, Any]]: ...
+
+    def principal_has_project_access(self, project_id: str, principal_id: str) -> bool: ...
+
+    def project_roles_by_principal(self, project_id: str) -> dict[str, list[str]]: ...
+
+    def list_performers(
+        self, *, include_archived: bool = False,
+        principal_ids: tuple[str, ...] | None = None, performer_ids: tuple[str, ...] | None = None,
+    ) -> list[dict[str, Any]]: ...
+
+    def get_performer(self, performer_id: str) -> dict[str, Any] | None: ...
 
     def create_project(self, payload: Mapping[str, Any], context: CommandContext) -> dict[str, Any]: ...
 
@@ -30,6 +51,10 @@ class AssignProjectRoleMixin(Protocol):
     def archive_project(self, project_id: str, context: CommandContext) -> dict[str, Any]: ...
 
     def restore_project(self, project_id: str, context: CommandContext) -> dict[str, Any]: ...
+
+    def get_layer(
+        self, project_id: str, layer_id: str, *, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> dict[str, Any]: ...
 
     def list_layers(
         self, project_id: str, *, include_archived: bool = False
@@ -73,8 +98,13 @@ class AssignProjectRoleMixin(Protocol):
         context: CommandContext,
     ) -> dict[str, Any]: ...
 
+    def get_representation(
+        self, project_id: str, representation_id: str, *, layer_id: str | None = None, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> dict[str, Any]: ...
+
     def list_representations(
-        self, project_id: str, layer_id: str, *, include_archived: bool = False
+        self, project_id: str, layer_id: str, *, include_archived: bool = False,
+        kind: str | None = None, source_image_representation_id: str | None = None, purpose: str | None = None,
     ) -> list[dict[str, Any]]: ...
 
     def create_representation(
@@ -103,6 +133,7 @@ class AssignProjectRoleMixin(Protocol):
         limit: int,
         event_types: Iterable[str] | None = None,
         scope_id: str | None = None,
+        as_of: datetime | None = None,
     ) -> dict[str, Any]: ...
 
     def stream_revision(self, project_id: str, stream_id: str) -> int: ...
@@ -124,6 +155,8 @@ class AssignProjectRoleMixin(Protocol):
     def list_artifact_series(
         self, project_id: str, *, layer_id: str | None = None,
         representation_id: str | None = None, frame_id: str | None = None,
+        scopes: tuple[str, ...] | None = None,
+        series_ids: tuple[str, ...] | None = None,
         include_archived: bool = False,
     ) -> list[dict[str, Any]]: ...
 

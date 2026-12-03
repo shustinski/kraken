@@ -110,6 +110,7 @@ def register(ctx: HttpContext) -> None:
         layer_id: str,
         representation_id: str,
         as_of: datetime | None = None,
+        frame_id: str | None = None,
         x1: int = 1,
         y1: int = 1,
         x2: int | None = None,
@@ -121,7 +122,7 @@ def register(ctx: HttpContext) -> None:
                   int(project["height"]) if y2 is None else y2)
         query = getattr(backend, "frame_cells", None)
         if callable(query):
-            items = query(project_id, layer_id, representation_id, as_of=as_of, bounds=bounds)
+            items = query(project_id, layer_id, representation_id, as_of=as_of, bounds=bounds, frame_id=frame_id)
             return {"items": items, "revision": max((item["modified_at"] for item in items), default=str(project["revision"]))}
         if as_of is not None:
             raise ValidationError("This backend does not support temporal frame queries")
@@ -136,7 +137,10 @@ def register(ctx: HttpContext) -> None:
             lod=0,
             include_missing=False,
         )
-        return {"items": viewport["cells"], "revision": viewport["revision"]}
+        items = viewport["cells"]
+        if frame_id is not None:
+            items = [item for item in items if str(item.get("frame_id")) == frame_id]
+        return {"items": items, "revision": viewport["revision"]}
 
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/history")
     def history(
@@ -145,14 +149,18 @@ def register(ctx: HttpContext) -> None:
         limit: int = Query(default=100, ge=1, le=500),
         event_type: list[str] | None = Query(default=None),
         scope_id: str | None = None,
+        as_of: datetime | None = None,
         _: SessionPrincipal = Depends(project_reader),
     ) -> dict[str, Any]:
+        if as_of is not None and as_of.utcoffset() is None:
+            raise ValidationError("History timestamp requires a time zone")
         return backend.history(
             project_id,
             cursor=cursor,
             limit=limit,
             event_types=None if not event_type else tuple(event_type),
             scope_id=scope_id,
+            as_of=as_of,
         )
 
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/stream-revision")

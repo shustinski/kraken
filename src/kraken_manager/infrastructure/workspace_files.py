@@ -355,6 +355,10 @@ class WorkspaceRegistry:
         payload["runs"].append(encoded)
         _atomic_json(self._path(project_id), payload)
 
+    def has_running_runs(self, project_id: str, layer_id: str = "") -> bool:
+        return any(raw["state"] == "running" and (not layer_id or raw["layer_id"] == layer_id)
+                   for raw in self._read(project_id)["runs"])
+
     def list_runs(self, project_id: str, layer_id: str = "") -> tuple[DerivedRun, ...]:
         values = []
         for raw in self._read(project_id).get("runs", []):
@@ -364,14 +368,10 @@ class WorkspaceRegistry:
         return tuple(values)
 
     def get_run(self, project_id: str, run_id: str) -> DerivedRun | None:
-        return next(
-            (
-                value
-                for value in self.list_runs(project_id)
-                if value.run_id == str(run_id)
-            ),
-            None,
-        )
+        for raw in self._read(project_id).get("runs", []):
+            if str(raw.get("run_id", "")) == str(run_id):
+                return DerivedRun(**raw)
+        return None
 
 
 class WorkspaceFileService:

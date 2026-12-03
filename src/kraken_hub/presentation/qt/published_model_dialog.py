@@ -4,19 +4,12 @@ from __future__ import annotations
 from PyQt6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QVBoxLayout
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
-from kraken_manager.domain.artifacts import ArtifactScope, is_published_model_artifact
 
 
 def published_models(service, project_id, layer_id):
-    choices = []
-    for series in service.list_artifact_series(project_id, layer_id=layer_id):
-        if (series.archived or series.scope is not ArtifactScope.LAYER_ATTACHMENT
-                or str(series.project_id) != str(project_id) or str(series.layer_id) != str(layer_id)):
-            continue
-        versions = service.artifact_versions(project_id, series.id)
-        for version in versions:
-            if str(version.series_id) == str(series.id) and is_published_model_artifact(version):
-                choices.append((series.name, version))
+    choices = [(name, version) for name, _, version in service.artifact_version_catalog(
+        project_id, "model", layer_id=layer_id,
+    )]
     return tuple(sorted(choices, key=lambda item: (item[1].created_at, str(item[1].id)), reverse=True))
 
 
@@ -52,7 +45,7 @@ class PublishedModelDialog(QDialog):
             self.models.addItem(self._t("Внешний файл модели (существующий сценарий)", "External model file (legacy workflow)"), "legacy")
         layout.addWidget(self.buttons)
         self.models.currentIndexChanged.connect(self._show_details)
-        self._sources, self._versions = (), {}
+        self._source_count, self._sources, self._versions = 0, (), {}
         worker = _BackgroundCallThread(self._load, parent=self)
         self._worker = worker
         if self._registry is not None:
@@ -72,17 +65,13 @@ class PublishedModelDialog(QDialog):
 
     def _load(self):
         models = published_models(self.service, self.project_id, self.layer_id)
-        sources = []
+        count, sources = 0, ()
         if self.source_id and not self._source_preview_deferred:
-            series = self.service.list_artifact_series(self.project_id, layer_id=self.layer_id, representation_id=self.source_id)
-            for item in series:
-                version = self.service.active_artifact_version(self.project_id, item.id)
-                if version is not None:
-                    sources.append((version.filename, str(version.id), version.sha256))
-        return models, tuple(sources)
+            count, sources = self.service.source_version_preview(self.project_id, self.layer_id, self.source_id)
+        return models, count, sources
 
     def _loaded(self, result):
-        models, self._sources = result
+        models, self._source_count, self._sources = result
         for name, version in models:
             identifier = str(version.id)
             self._versions[identifier] = version
@@ -108,9 +97,9 @@ class PublishedModelDialog(QDialog):
             lines += ["", self._t("Исходные версии будут закреплены при отправке задания.",
                                   "Source versions will be pinned on submission.")]
         else:
-            lines += ["", self._t(f"Исходных версий сейчас: {len(self._sources)}", f"Current source versions: {len(self._sources)}")]
+            lines += ["", self._t(f"Исходных версий сейчас: {self._source_count}", f"Current source versions: {self._source_count}")]
             lines += [f"{name} | {identifier} | SHA-256 {digest}" for name, identifier, digest in self._sources[:100]]
-            if len(self._sources) > 100:
+            if self._source_count > 100:
                 lines.append(self._t("Показаны первые 100; полный набор закрепляется при отправке задания.", "First 100 shown; submission pins the complete input set."))
         lines.append(self._t("При отправке Kraken заново проверит доступ и закрепит актуальные версии исходных кадров.",
                              "Submission rechecks authorization and pins the current source frame versions."))

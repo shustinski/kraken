@@ -107,7 +107,7 @@ def register(ctx: HttpContext) -> None:
         if agent_gateway is not None:
             from kraken_core.job_recovery import progress_fraction
 
-            snapshot = agent_gateway.project_execution_states(project_id).get(str(item["id"]), {})
+            snapshot = agent_gateway.job_execution_state(project_id, str(item["id"]))
             item["progress"] = max(
                 float(item.get("progress", 0)),
                 progress_fraction(snapshot.get("progress")),

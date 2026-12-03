@@ -176,7 +176,7 @@ def test_selector_cannot_close_while_catalog_worker_is_active(qtbot, monkeypatch
     def load(self):
         started.set()
         release.wait(3)
-        return (), ()
+        return (), 0, ()
     monkeypatch.setattr(PublishedModelDialog, "_load", load)
     workers = set()
     dialog = PublishedModelDialog(None, "project", "layer", background_workers=workers)

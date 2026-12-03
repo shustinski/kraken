@@ -13,10 +13,7 @@ class ActivateRepresentationMixin:
         project = self.service.get_project(project_id)
         if project is None or layer_id is None:
             return
-        layer = next(
-            (item for item in self.service.list_layers(project.id) if str(item.id) == str(layer_id)),
-            None,
-        )
+        layer = self.service.get_layer(project.id, layer_id)
         representations = self.service.list_representations(project.id, layer_id)
         representation = next(
             (

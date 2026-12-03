@@ -26,8 +26,16 @@ def test_missing_agent_inputs_are_prepared_in_background_and_retried(qapp) -> No
             return tuple(prepared_cells)
 
         @staticmethod
+        def get_layer(_project_id, _layer_id, **_kwargs):
+            return layer
+
+        @staticmethod
         def list_layers(_project_id):
             return (layer,)
+
+        @staticmethod
+        def get_representation(_project_id, _representation_id, **_kwargs):
+            return representation
 
         @staticmethod
         def list_representations(_project_id, _layer_id):
@@ -89,8 +97,16 @@ def test_image_preparation_dialog_writes_a_client_profile(qapp, tmp_path, monkey
             return tuple(prepared_cells)
 
         @staticmethod
+        def get_layer(_project_id, _layer_id, **_kwargs):
+            return layer
+
+        @staticmethod
         def list_layers(_project_id):
             return (layer,)
+
+        @staticmethod
+        def get_representation(_project_id, _representation_id, **_kwargs):
+            return representation
 
         @staticmethod
         def list_representations(_project_id, _layer_id):

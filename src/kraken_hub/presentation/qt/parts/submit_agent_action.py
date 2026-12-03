@@ -82,11 +82,10 @@ class SubmitAgentActionMixin:
         if profile is not None:
             profile.checkpoint("inputs_ready")
         if capability == "frames.dataset.prepare.v1":
-            vectors = [
-                item for item in self.service.list_representations(project.id, layer_id)
-                if item.kind is RepresentationKind.VECTOR
-                and str(item.source_image_representation_id or "") == source_representation_id
-            ]
+            vectors = self.service.list_representations(
+                project.id, layer_id, kind=RepresentationKind.VECTOR,
+                source_image_representation_id=source_representation_id,
+            )
             selected_id = str(workspace.vector_representation_combo.currentData() or "")
             selected = next((item for item in vectors if str(item.id) == selected_id), None)
             if selected is None and len(vectors) == 1:
@@ -102,24 +101,19 @@ class SubmitAgentActionMixin:
         if capability in {"frames.vectorize.v1", "frames.binary-segment.v2", "frames.confidence.v1"}:
             vector_output = capability == "frames.vectorize.v1"
             output_purpose = RepresentationPurpose.CONFIDENCE if capability == "frames.confidence.v1" else RepresentationPurpose.BINARY
-            representations = self.service.list_representations(project.id, layer_id)
-            targets = [] if vector_output else [
-                item
-                for item in representations
-                if item.kind is RepresentationKind.IMAGE
-                and item.purpose is output_purpose
-                and str(item.source_image_representation_id or "") == source_representation_id
-            ]
+            representations = self.service.list_representations(
+                project.id, layer_id, kind=RepresentationKind.VECTOR,
+            ) if vector_output else ()
+            targets = () if vector_output else self.service.list_representations(
+                project.id, layer_id, kind=RepresentationKind.IMAGE,
+                purpose=output_purpose, source_image_representation_id=source_representation_id,
+            )
             target = targets[0] if targets else None
             if vector_output:
-                source = next(
-                    (item for item in representations if str(item.id) == source_representation_id),
-                    None,
+                source = self.service.get_representation(
+                    project.id, source_representation_id, layer_id=layer_id,
                 )
-                layer = next(
-                    (item for item in self.service.list_layers(project.id) if str(item.id) == layer_id),
-                    None,
-                )
+                layer = self.service.get_layer(project.id, layer_id)
                 if layer is None or source is None or source.kind is not RepresentationKind.IMAGE:
                     raise ValueError("Исходный слой изображений больше не доступен")
                 target = self.service.create_representation(
@@ -127,7 +121,7 @@ class SubmitAgentActionMixin:
                     project=project,
                     layer=layer,
                     name=next_cif_representation_name(
-                        (item.name for item in representations if item.kind is RepresentationKind.VECTOR),
+                        (item.name for item in representations),
                         source.name,
                     ),
                     kind=RepresentationKind.VECTOR,
@@ -137,13 +131,9 @@ class SubmitAgentActionMixin:
                     active=True,
                 )
             elif target is None:
-                layer = next(
-                    (item for item in self.service.list_layers(project.id) if str(item.id) == layer_id),
-                    None,
-                )
-                source = next(
-                    (item for item in representations if str(item.id) == source_representation_id),
-                    None,
+                layer = self.service.get_layer(project.id, layer_id)
+                source = self.service.get_representation(
+                    project.id, source_representation_id, layer_id=layer_id,
                 )
                 if layer is None or source is None or source.kind is not RepresentationKind.IMAGE:
                     raise ValueError("Исходный слой изображений больше не доступен")

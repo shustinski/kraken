@@ -59,10 +59,8 @@ class RenameWorkspaceHandler(_LifecycleHandler):
                 raise ConcurrencyError(f"Expected revision {command.expected_revision}, found {entity.revision}")
             if entity.name == name:
                 return entity
-            if self._storage.has_running_runs(str(project.id), layer_id) or any(
-                (not self._layer or str(job.layer_id) == layer_id)
-                and job.state.value not in {"succeeded", "failed", "cancelled"}
-                for job in unit.projections.list_plugin_jobs(project.id)
+            if self._storage.has_running_runs(str(project.id), layer_id) or unit.projections.has_unfinished_plugin_jobs(
+                project.id, layer_id or None,
             ):
                 raise ConflictError("Нельзя переименовать объект, пока выполняются задания.")
         token = (

@@ -605,8 +605,8 @@ class FilesystemAnalysisStore(AnalysisMapStoreMixin):
         )
 
     def pinned_runtime(self, run_id):
-        receipts = [event.data["payload"]["result"] for event in self.events.load_stream(f"analysis-run:{run_id}")
-                    if event.data.get("event_type") == "analysis_partition.imported"]
+        receipts = [event.data["payload"]["result"] for event in self.events.load_stream(
+            f"analysis-run:{run_id}", event_types=("analysis_partition.imported",))]
         return measured_runtime(receipts, require_all=False)
 
     def worker_runtime(self, run_id):

@@ -22,7 +22,7 @@ class AddRepresentationMixin:
             QMessageBox.information(workspace, "Kraken", "Сначала выберите слой.")
             return
         project = self.service.get_project(project_id)
-        layer = next((item for item in self.service.list_layers(project_id) if str(item.id) == layer_id), None)
+        layer = self.service.get_layer(project_id, layer_id)
         if project is None or layer is None:
             self._error("Слой или проект больше не доступен")
             return

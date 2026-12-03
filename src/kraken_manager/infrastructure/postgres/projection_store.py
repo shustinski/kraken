@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from kraken_manager.domain.artifacts import select_catalog_versions
+
 import functools
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Iterator
+from uuid import UUID
 
 from kraken_manager.infrastructure.filesystem._codec import decode_model, encode_model
 
@@ -216,6 +219,18 @@ class PostgresProjectionStore:
         value: Any,
         *,
         include_archived: bool = False,
+        frame_id: Any | None = None,
+        layer_id: Any | None = None,
+        representation_id: Any | None = None,
+        scopes: tuple[str, ...] | None = None,
+        series_ids: tuple[str, ...] | None = None,
+        assignee_ids: tuple[str, ...] | None = None,
+        review_frame_ids: tuple[str, ...] | None = None,
+        idempotency_key: str | None = None,
+        excluded_states: tuple[str, ...] = (),
+        representation_kind: str | None = None,
+        source_image_representation_id: str | None = None,
+        purpose: str | None = None,
         as_of: datetime | None = None,
     ) -> tuple[Any, ...]:
         if field not in {"project_id", "layer_id", "parent_id"}:
@@ -226,6 +241,55 @@ class PostgresProjectionStore:
             table.c.kind == kind,
             getattr(table.c, field) == str(value),
         )
+        if frame_id is not None:
+            try:
+                UUID(str(frame_id))
+            except ValueError:
+                return ()
+            statement = statement.where(table.c.frame_id == str(frame_id))
+        if layer_id is not None:
+            try:
+                UUID(str(layer_id))
+            except ValueError:
+                return ()
+            statement = statement.where(table.c.layer_id == str(layer_id))
+        if representation_id is not None:
+            statement = statement.where(table.c.payload["representation_id"].as_string() == str(representation_id))
+        if scopes is not None:
+            statement = statement.where(table.c.payload["scope"].as_string().in_(scopes))
+        if series_ids is not None:
+            statement = statement.where(table.c.entity_id.in_(series_ids))
+        if assignee_ids is not None:
+            statement = statement.where(table.c.payload["assignee_id"].as_string().in_(assignee_ids))
+        if review_frame_ids is not None:
+            if self.engine.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+                items = sa.func.jsonb_array_elements(sa.cast(table.c.payload["items"], JSONB)).table_valued("value")
+                frame = sa.cast(items.c.value, JSONB)["frame_id"].as_string()
+                matches = frame == sa.any_(sa.cast(list(review_frame_ids), ARRAY(sa.Text)))
+            else:
+                import json
+                items = sa.func.json_each(table.c.payload["items"]).table_valued("value")
+                frame = sa.func.json_extract(items.c.value, "$.frame_id")
+                requested = sa.func.json_each(json.dumps(review_frame_ids)).table_valued("value")
+                matches = frame.in_(sa.select(requested.c.value))
+            statement = statement.where(sa.select(1).select_from(items).where(matches).exists())
+        if idempotency_key is not None:
+            statement = statement.where(table.c.payload["idempotency_key"].as_string() == idempotency_key)
+        if excluded_states:
+            statement = statement.where(table.c.payload["state"].as_string().not_in(excluded_states))
+        if representation_kind is not None:
+            statement = statement.where(table.c.payload["kind"].as_string() == str(representation_kind))
+        if source_image_representation_id is not None:
+            statement = statement.where(
+                table.c.payload["source_image_representation_id"].as_string() == str(source_image_representation_id)
+            )
+        if purpose is not None:
+            effective_purpose = sa.case(
+                (table.c.payload["kind"].as_string() == "vector", "vector"),
+                else_=sa.func.coalesce(table.c.payload["purpose"].as_string(), "source"),
+            )
+            statement = statement.where(effective_purpose == str(purpose))
         if as_of is not None:
             statement = statement.where(
                 table.c.valid_from <= as_of,
@@ -242,11 +306,22 @@ class PostgresProjectionStore:
     def get_project(self, project_id: Any, *, as_of: datetime | None = None) -> Any | None:
         return self._get("project", project_id, as_of=as_of)
 
-    def list_projects(self, *, include_archived: bool = False) -> tuple[Any, ...]:
+    def list_projects(
+        self, *, include_archived: bool = False, principal_id: str | None = None
+    ) -> tuple[Any, ...]:
         sa, _ = _sqlalchemy()
         statement = sa.select(self.current.c.payload).where(self.current.c.kind == "project")
         if not include_archived:
             statement = statement.where(self.current.c.archived.is_(False))
+        if principal_id is not None:
+            from .identity_store import _shared_identity_tables
+
+            _, _, acl = _shared_identity_tables()
+            statement = statement.where(self.current.c.project_id.in_(
+                sa.select(acl.c.project_id).where(
+                    acl.c.principal_id == principal_id, acl.c.revoked_at.is_(None)
+                )
+            ))
         statement = statement.order_by(self.current.c.entity_id)
         with self._scope() as connection:
             payloads = connection.execute(statement).scalars().all()
@@ -278,6 +353,18 @@ class PostgresProjectionStore:
             "layer", "project_id", project_id, include_archived=include_archived, as_of=as_of
         )
 
+    def layer_names(self, project_id: Any, layer_ids: tuple[str, ...]) -> dict[str, str]:
+        if not layer_ids:
+            return {}
+        sa, _ = _sqlalchemy()
+        statement = sa.select(self.current.c.entity_id, self.current.c.payload["name"].as_string()).where(
+            self.current.c.kind == "layer", self.current.c.project_id == str(project_id),
+            self.current.c.entity_id.in_(layer_ids),
+        )
+        with self._scope() as connection:
+            rows = connection.execute(statement).all()
+        return {str(identifier): str(name) for identifier, name in rows}
+
     def save_layer(self, layer: Any) -> None:
         self._save("layer", layer)
 
@@ -285,10 +372,12 @@ class PostgresProjectionStore:
         return self._get("representation", representation_id, as_of=as_of)
 
     def list_representations(
-        self, layer_id: Any, *, include_archived: bool = False, as_of: datetime | None = None
+        self, layer_id: Any, *, include_archived: bool = False, as_of: datetime | None = None,
+        kind: str | None = None, source_image_representation_id: str | None = None, purpose: str | None = None,
     ) -> tuple[Any, ...]:
         return self._list(
-            "representation", "layer_id", layer_id, include_archived=include_archived, as_of=as_of
+            "representation", "layer_id", layer_id, include_archived=include_archived, as_of=as_of,
+            representation_kind=kind, source_image_representation_id=source_image_representation_id, purpose=purpose,
         )
 
     def save_representation(self, representation: Any) -> None:
@@ -304,22 +393,68 @@ class PostgresProjectionStore:
         layer_id: Any | None = None,
         representation_id: Any | None = None,
         frame_id: Any | None = None,
+        scopes: tuple[str, ...] | None = None,
+        series_ids: tuple[str, ...] | None = None,
         include_archived: bool = False,
         as_of: datetime | None = None,
     ) -> tuple[Any, ...]:
-        values = self._list(
-            "artifact_series",
-            "project_id" if layer_id is None else "layer_id",
-            project_id if layer_id is None else layer_id,
-            include_archived=include_archived,
-            as_of=as_of,
+        return self._list(
+            "artifact_series", "project_id", project_id, layer_id=layer_id,
+            representation_id=representation_id, frame_id=frame_id,
+            scopes=scopes, series_ids=series_ids, include_archived=include_archived, as_of=as_of,
         )
-        return tuple(
-            item
-            for item in values
-            if (representation_id is None or item.representation_id == representation_id)
-            and (frame_id is None or item.frame_id == frame_id)
+
+    def artifact_version_by_digest(self, project_id, digest):
+        sa, _ = _sqlalchemy()
+        table = self.current
+        query = sa.select(table.c.payload).where(
+            table.c.kind == "artifact_version", table.c.project_id == str(project_id),
+            table.c.payload[("blob", "sha256")].as_string() == digest,
+        ).limit(1)
+        with self._scope() as connection:
+            raw = connection.execute(query).scalar_one_or_none()
+        return None if raw is None else decode_model(self._class("artifact_version"), raw)
+
+    def artifact_version_catalog(self, project_id, category, *, layer_id=None):
+        sa, _ = _sqlalchemy()
+        series, version = self.current.alias("series"), self.current.alias("version")
+        query = sa.select(series.c.payload["name"].as_string(), series.c.layer_id, version.c.payload).select_from(
+            series.join(version, version.c.parent_id == series.c.entity_id)
+        ).where(
+            series.c.kind == "artifact_series", series.c.project_id == str(project_id), series.c.archived.is_(False),
+            version.c.kind == "artifact_version", version.c.project_id == str(project_id),
         )
+        if layer_id is not None:
+            query = query.where(series.c.layer_id == str(layer_id))
+        if category in {"model", "managed_attachment"}:
+            query = query.where(series.c.payload["scope"].as_string() == "layer_attachment",
+                                version.c.payload[("blob", "sha256")].as_string().is_not(None))
+        if category in {"dataset", "model"}:
+            role = version.c.payload[("parameters", "artifact_role")]
+            legacy = version.c.payload[("parameters", "plugin_output_role")].as_string()
+            missing = (sa.func.json_type(version.c.payload, "$.parameters.artifact_role").is_(None)
+                       if self.engine.dialect.name == "sqlite" else sa.cast(role, sa.Text).is_(None))
+            query = query.where(sa.case((missing, legacy), else_=role.as_string()) == category,
+                                sa.or_(legacy.is_(None), legacy == category))
+        if category == "dataset":
+            query = query.where(version.c.payload["media_type"].as_string() == "application/zip")
+            query = query.order_by(version.c.payload["created_at"].as_string().desc()).limit(1)
+        query = query.order_by(series.c.sort_order, series.c.entity_id, version.c.sort_order, version.c.entity_id)
+        with self._scope() as connection:
+            return select_catalog_versions(category, (
+                (name, None if layer is None else str(layer), decode_model(self._class("artifact_version"), raw))
+                for name, layer, raw in connection.execute(query)
+            ))
+
+    def frame_series_ids(self, project_id, frame_ids) -> dict[str, str]:
+        sa, _ = _sqlalchemy()
+        table = self.current
+        query = sa.select(table.c.entity_id, table.c.frame_id).where(
+            table.c.kind == "artifact_series", table.c.project_id == str(project_id),
+            table.c.archived.is_(False), table.c.frame_id.in_(tuple(frame_ids)),
+        )
+        with self._scope() as connection:
+            return {str(series): str(frame) for series, frame in connection.execute(query)}
 
     def save_artifact_series(self, series: Any) -> None:
         self._save("artifact_series", series)
@@ -386,6 +521,18 @@ class PostgresProjectionStore:
     def get_plugin_job(self, job_id: Any, *, as_of: datetime | None = None) -> Any | None:
         return self._get("plugin_job", job_id, as_of=as_of)
 
+    def has_unfinished_plugin_jobs(self, project_id, layer_id=None) -> bool:
+        sa, _ = _sqlalchemy()
+        table = self.current
+        query = sa.select(1).select_from(table).where(
+            table.c.kind == "plugin_job", table.c.project_id == str(project_id),
+            table.c.payload["state"].as_string().not_in(("succeeded", "failed", "cancelled")),
+        )
+        if layer_id is not None:
+            query = query.where(table.c.layer_id == str(layer_id))
+        with self._scope() as connection:
+            return connection.execute(query.limit(1)).first() is not None
+
     def list_plugin_jobs(
         self, project_id: Any, *, as_of: datetime | None = None
     ) -> tuple[Any, ...]:
@@ -405,16 +552,29 @@ class PostgresProjectionStore:
         from kraken_manager.infrastructure.projections.review_work_orders import synchronize_review_work_orders
         synchronize_review_work_orders(self, batch)
 
+    def list_project_active_review_batches(self, project_id, *, include_archived_layers):
+        sa, _ = _sqlalchemy()
+        batch = self.current.alias("batch")
+        layer = self.current.alias("layer")
+        query = sa.select(batch.c.payload).select_from(batch.join(layer, sa.and_(
+            layer.c.entity_id == batch.c.layer_id, layer.c.project_id == batch.c.project_id,
+        ))).where(
+            batch.c.kind == "review_batch", layer.c.kind == "layer", batch.c.project_id == str(project_id),
+            batch.c.payload["state"].as_string().not_in(("completed", "cancelled")),
+        )
+        if not include_archived_layers:
+            query = query.where(layer.c.archived.is_(False))
+        with self._scope() as connection:
+            rows = connection.execute(query.order_by(batch.c.sort_order, batch.c.entity_id)).scalars()
+            return tuple(decode_model(self._class("review_batch"), raw) for raw in rows)
+
     def list_active_review_batches(
         self, project_id: Any, layer_id: Any, *, as_of: datetime | None = None
     ) -> tuple[Any, ...]:
-        terminal = {"completed", "cancelled"}
-        return tuple(
-            batch
-            for batch in self._list(
-                "review_batch", "project_id", project_id, include_archived=True, as_of=as_of
-            )
-            if str(batch.layer_id) == str(layer_id) and batch.state.value not in terminal
+        return self._list(
+            "review_batch", "project_id", project_id, layer_id=layer_id,
+            excluded_states=("completed", "cancelled"),
+            include_archived=True, as_of=as_of,
         )
 
     def list_review_batches(
@@ -422,18 +582,13 @@ class PostgresProjectionStore:
         project_id: Any,
         *,
         layer_id: Any | None = None,
+        frame_ids: tuple[str, ...] | None = None,
         as_of: datetime | None = None,
     ) -> tuple[Any, ...]:
-        return tuple(
-            batch
-            for batch in self._list(
-                "review_batch",
-                "project_id",
-                project_id,
-                include_archived=True,
-                as_of=as_of,
-            )
-            if layer_id is None or str(batch.layer_id) == str(layer_id)
+        return self._list(
+            "review_batch", "project_id", project_id, layer_id=layer_id,
+            review_frame_ids=frame_ids,
+            include_archived=True, as_of=as_of,
         )
 
     def get_work_order(self, order_id: Any, *, as_of: datetime | None = None) -> Any | None:
@@ -456,8 +611,23 @@ class PostgresProjectionStore:
             valid_to=None if row["valid_to"] is None else row["valid_to"].isoformat(),
             snapshot=row["payload"]) for row in rows)
 
-    def list_work_orders(self, project_id: Any, *, as_of: datetime | None = None) -> tuple[Any, ...]:
-        return self._list("work_order", "project_id", project_id, include_archived=True, as_of=as_of)
+    def file_work_job_ids(self, project_id, job_ids):
+        sa, _ = _sqlalchemy()
+        t = self.current
+        related = t.c.payload["related_job_id"].as_string()
+        query = sa.select(related).distinct().where(t.c.kind == "work_order", t.c.project_id == str(project_id),
+            t.c.payload["transport"].as_string() == "files", related.in_(tuple(job_ids)))
+        with self._scope() as connection:
+            return frozenset(connection.execute(query).scalars())
+
+    def list_work_orders(
+        self, project_id: Any, *, as_of: datetime | None = None,
+        assignee_ids: tuple[str, ...] | None = None, idempotency_key: str | None = None,
+    ) -> tuple[Any, ...]:
+        return self._list(
+            "work_order", "project_id", project_id, include_archived=True, as_of=as_of,
+            assignee_ids=assignee_ids, idempotency_key=idempotency_key,
+        )
 
     def get_note(self, note_id: str, *, as_of: datetime | None = None) -> Any | None:
         return self._get("note", note_id, as_of=as_of)
@@ -470,17 +640,10 @@ class PostgresProjectionStore:
         frame_id: str | None = None,
         as_of: datetime | None = None,
     ) -> tuple[Any, ...]:
-        return tuple(
-            note
-            for note in self._list(
-                "note",
-                "project_id",
-                project_id,
-                include_archived=True,
-                as_of=as_of,
-            )
-            if (layer_id is None or str(note.layer_id) == str(layer_id))
-            and (frame_id is None or str(note.frame_id) == str(frame_id))
+        return self._list(
+            "note", "project_id", project_id, layer_id=layer_id,
+            frame_id=frame_id,
+            include_archived=True, as_of=as_of,
         )
 
     def save_note(self, note: Any) -> None:

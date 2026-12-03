@@ -16,6 +16,9 @@ from kraken_manager.domain.project import (
 )
 
 
+from kraken_hub.infrastructure.remote.parts.extract_review_archive import RemoteServerError
+
+
 class CreateRepresentationMixin:
     def reorder_layer(
         self, *, principal: Principal, project: Project, layer: Layer,
@@ -96,6 +99,27 @@ class CreateRepresentationMixin:
             raise TypeError("Server returned an invalid layer")
         return self._layer(project.id, payload)
 
+    def get_representation(
+        self, project_id: object, representation_id: object,
+        *, layer_id: object | None = None, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> Representation | None:
+        params = {}
+        if include_archived:
+            params["include_archived"] = "true"
+        if as_of is not None:
+            params["as_of"] = as_of.isoformat()
+        suffix = "?" + urlencode(params) if params else ""
+        scope = f"/layers/{layer_id}" if layer_id is not None else ""
+        try:
+            payload = self._call("GET", f"/api/v1/projects/{project_id}{scope}/representations/{representation_id}{suffix}")
+        except RemoteServerError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        if not isinstance(payload, Mapping):
+            raise TypeError("Server returned an invalid representation")
+        return self._representation(project_id, payload["layer_id"] if layer_id is None else layer_id, payload)
+
     def list_representations(
         self,
         project_id: object,
@@ -103,10 +127,15 @@ class CreateRepresentationMixin:
         *,
         include_archived: bool = False,
         as_of: datetime | None = None,
+        kind: str | None = None, source_image_representation_id: str | None = None, purpose: str | None = None,
     ) -> tuple[Representation, ...]:
         suffix = "?include_archived=true" if include_archived else ""
         if as_of is not None:
             suffix += ("&" if suffix else "?") + urlencode({"as_of": as_of.isoformat()})
+        for key, value in (("kind", kind), ("source_image_representation_id", source_image_representation_id),
+                           ("purpose", purpose)):
+            if value is not None:
+                suffix += ("&" if suffix else "?") + urlencode({key: str(value)})
         payload = self._call(
             "GET",
             f"/api/v1/projects/{project_id}/layers/{layer_id}/representations"
@@ -118,12 +147,14 @@ class CreateRepresentationMixin:
             for item in values
             if isinstance(item, Mapping)
         )
-        if include_archived:
-            return representations
         return tuple(
             item
             for item in representations
-            if item.state is not StructureState.ARCHIVED
+            if (include_archived or item.state is not StructureState.ARCHIVED)
+            and (kind is None or item.kind == kind)
+            and (purpose is None or item.purpose == purpose)
+            and (source_image_representation_id is None
+                 or str(item.source_image_representation_id) == str(source_image_representation_id))
         )
 
     def create_representation(

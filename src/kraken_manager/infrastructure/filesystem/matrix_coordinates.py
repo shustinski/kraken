@@ -81,12 +81,15 @@ def create_schema(connection: sqlite3.Connection) -> None:
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'matrix_coordinates'"
     ).fetchone() is None:
         invalidate(connection)
-    connection.executescript(SCHEMA)
+    for statement in SCHEMA.strip().rstrip(";").split(";"):
+        connection.execute(statement)
 
 
 def _current(connection: sqlite3.Connection) -> tuple[str, str | None]:
     values = dict(connection.execute(
-        "SELECT key, value FROM index_metadata WHERE key IN ('checkpoint', ?)", (_KEY,)
+        """SELECT key, value FROM index_metadata WHERE key = 'checkpoint' OR
+           (key = ? AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'matrix_coordinates'))""",
+        (_KEY,),
     ).fetchall())
     return values.get("checkpoint", "0"), values.get(_KEY)
 
@@ -105,6 +108,7 @@ def ensure_snapshot(connection: sqlite3.Connection) -> None:
     connection.execute("BEGIN IMMEDIATE")
     checkpoint, cached = _current(connection)
     if checkpoint != cached:
+        create_schema(connection)
         connection.execute("DELETE FROM matrix_coordinates")
         connection.execute(_REBUILD)
         connection.execute("INSERT OR REPLACE INTO index_metadata(key, value) VALUES (?, ?)", (_KEY, checkpoint))

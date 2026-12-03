@@ -12,6 +12,8 @@ from kraken_manager.domain.planning_templates import WorkPlanTemplate
 
 
 class WorkTemplateService:
+    PUBLISHED_EVENT = "work_template.published"
+
     def __init__(self, events, authorization=None):
         self.events = events
         self.authorization = authorization or AuthorizationPolicy()
@@ -21,10 +23,11 @@ class WorkTemplateService:
         return f"work-template:{validate_uuid(str(template_id))}"
 
     def load(self, project_id, template_id, *, version=None):
-        events = self.events.load_stream(self.stream_id(template_id))
         if version is not None and (isinstance(version, bool) or not isinstance(version, int) or version < 1):
             raise DomainValidationError("requested template version must be a positive integer")
-        event = next((e for e in reversed(events) if version is None or e.revision == version), None)
+        events = self.events.load_stream(self.stream_id(template_id), through_revision=version,
+                                         after_revision=0 if version is None else version - 1, latest_only=True)
+        event = next(iter(events), None)
         if event is None or str(event.project_id) != str(project_id):
             raise NotFoundError("Work template version not found in this project")
         template = WorkPlanTemplate.from_dict(event.payload)
@@ -66,7 +69,7 @@ class WorkTemplateService:
             if event.stream_id != self.stream_id(template.id) or event.payload.get("command") != command:
                 raise ConflictError("Idempotency key belongs to a different template command")
             return WorkPlanTemplate.from_dict(event.payload)
-        history = self.events.load_stream(self.stream_id(template.id))
+        history = self.events.load_stream(self.stream_id(template.id), latest_only=True)
         if history and str(history[-1].project_id) != template.project_id:
             raise NotFoundError("Work template does not belong to this project")
         if self.events.current_revision(self.stream_id(template.id)) != expected_version:
@@ -77,7 +80,7 @@ class WorkTemplateService:
             stream_id=self.stream_id(template.id),
             project_id=template.project_id,
             revision=template.version,
-            event_type="work_template.published",
+            event_type=self.PUBLISHED_EVENT,
             payload=payload,
             actor=ActorSnapshot.from_principal(principal),
             idempotency_key=idempotency_key,

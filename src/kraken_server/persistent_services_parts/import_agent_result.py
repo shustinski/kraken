@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 from kraken_manager.application.dto import (
     CancelPluginJobCommand,
@@ -260,6 +261,7 @@ class ImportAgentResultMixin:
         limit: int,
         event_types: Sequence[str] | None = None,
         scope_id: str | None = None,
+        as_of: datetime | None = None,
     ) -> dict[str, Any]:
         from kraken_manager.domain.history_scope import require_scope_id
 
@@ -276,6 +278,7 @@ class ImportAgentResultMixin:
             _project_id(project_id),
             after_position=after,
             limit=limit + 1,
+            as_of=as_of,
             event_types=event_types,
             scope_id=scope_id,
         )

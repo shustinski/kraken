@@ -1,5 +1,6 @@
 """persistent_services: create external layer."""
 from __future__ import annotations
+from datetime import datetime
 from collections.abc import Mapping
 from typing import Any
 from kraken_manager.application.authorization import AuthorizationPolicy
@@ -77,6 +78,21 @@ class CreateExternalLayerMixin:
         if context.expected_revision is None:
             raise ValidationError("If-Match is required for this command")
         return context.expected_revision
+
+    def get_layer(
+        self, project_id: str, layer_id: str,
+        *, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> dict[str, Any]:
+        self.get_project(project_id)
+        try:
+            value = self.projections.get_layer(_layer_id(layer_id), as_of=as_of)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("Invalid layer id") from exc
+        if value is None or str(value.project_id) != project_id:
+            raise NotFoundError(layer_id)
+        if not include_archived and value.state.value == "archived":
+            raise NotFoundError(layer_id)
+        return _layer_dict(value)
 
     def list_layers(
         self, project_id: str, *, include_archived: bool = False, as_of=None

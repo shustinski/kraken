@@ -32,6 +32,9 @@ class _Service:
         self.sync_calls += 1
         return self.jobs
 
+    def file_work_job_ids(self, project_id, job_ids):
+        return ()
+
     def work_orders(self, *, projects=None, assignee_ids=None):
         return ()
 

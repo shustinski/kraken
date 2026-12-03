@@ -125,6 +125,11 @@ class LayersOperations(Protocol):
         self, *, principal: Principal, project: Project, layer: Layer, confirmation_name: str, idempotency_key: str
     ) -> Layer: ...
 
+    def get_layer(
+        self, project_id: ProjectId | str, layer_id: LayerId | str,
+        *, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> Layer | None: ...
+
     def list_layers(
         self, project_id: ProjectId | str, *, as_of: datetime | None = ..., include_archived: bool = ...
     ) -> tuple[Layer, ...]: ...
@@ -195,6 +200,11 @@ class RepresentationsOperations(Protocol):
         idempotency_key: str,
     ) -> Representation: ...
 
+    def get_representation(
+        self, project_id: ProjectId | str, representation_id: RepresentationId | str,
+        *, layer_id: LayerId | str | None = None, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> Representation | None: ...
+
     def list_representations(
         self,
         project_id: ProjectId | str,
@@ -202,6 +212,7 @@ class RepresentationsOperations(Protocol):
         *,
         include_archived: bool = ...,
         as_of: datetime | None = ...,
+        kind: str | None = ..., source_image_representation_id: str | None = ..., purpose: str | None = ...,
     ) -> tuple[Representation, ...]: ...
 
     def materialize_representation_inputs(
@@ -329,6 +340,7 @@ class ArtifactsOperations(Protocol):
         *,
         as_of: datetime | None = ...,
         bounds: tuple[int, int, int, int] | None = ...,
+        frame_id: str | None = ...,
     ) -> tuple[FrameCellSnapshot, ...]: ...
 
     def frame_management_states(
@@ -344,12 +356,17 @@ class ArtifactsOperations(Protocol):
         self, project_id: ProjectId | str, artifact_version_id: ArtifactVersionId | str
     ) -> ArtifactVersion | None: ...
 
+    def artifact_version_catalog(self, project_id, category, *, layer_id=None) -> tuple: ...
+
     def list_artifact_series(
         self,
         project_id: ProjectId | str,
         *,
         layer_id: LayerId | str | None = ...,
         representation_id: RepresentationId | str | None = ...,
+        frame_id: str | None = ...,
+        scopes: tuple[str, ...] | None = ...,
+        series_ids: tuple[str, ...] | None = ...,
         include_archived: bool = ...,
     ) -> tuple[ArtifactSeries, ...]: ...
 
@@ -445,6 +462,8 @@ class WorkOperations(Protocol):
         self, *, project_id: object, title: object, principal: object, idempotency_key: object
     ) -> object: ...
 
+    def file_work_job_ids(self, project_id: object, job_ids: Iterable[str]) -> frozenset[str]: ...
+
     def get_work_plan(self, project_id: object, plan_id: object) -> object: ...
 
     def get_work_template(self, project_id: object, template_id: object, *, version: object = ...) -> object: ...
@@ -468,6 +487,8 @@ class WorkOperations(Protocol):
         transport: str | None = ...,
         companion_representations: tuple[tuple[str, str], ...] | None = ...,
     ) -> WorkOrder: ...
+
+    def work_plan_choices(self, project_id: object) -> tuple[tuple[str, str], ...]: ...
 
     def list_work_plans(self, project_id: object) -> object: ...
 
@@ -705,6 +726,8 @@ class PhysicalModelsOperations(Protocol):
 
 
 class IdentitiesOperations(Protocol):
+    def project_roles_by_principal(self, project_id: ProjectId | str) -> dict[str, frozenset[ProjectRole]]: ...
+
     def assign_project_role(
         self,
         *,
@@ -716,7 +739,12 @@ class IdentitiesOperations(Protocol):
         idempotency_key: str,
     ) -> frozenset[ProjectRole]: ...
 
-    def list_performers(self, *, include_archived: bool = ...) -> tuple[Performer, ...]: ...
+    def list_performers(
+        self, *, include_archived: bool = ...,
+        principal_ids: tuple[str, ...] | None = ..., performer_ids: tuple[str, ...] | None = ...,
+    ) -> tuple[Performer, ...]: ...
+
+    def principal_names(self, project_id: object, identifiers: Iterable[str]) -> dict[str, str]: ...
 
     def list_principals(self, *, include_inactive: bool = ...) -> tuple[Principal, ...]: ...
 
@@ -774,7 +802,9 @@ class WorkspaceOperations(Protocol):
 
 
 class HistoryOperations(Protocol):
-    def activity_records(self) -> tuple[ActivityRecord, ...]: ...
+    def activity_records(
+        self, *, project_id: ProjectId | str | None = None, as_of: datetime | None = None,
+    ) -> tuple[ActivityRecord, ...]: ...
 
     def history(
         self,

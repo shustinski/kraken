@@ -385,6 +385,13 @@ class LocalAccountStore:
             rows = connection.execute("SELECT role FROM global_roles WHERE account_id=?", (account_id,)).fetchall()
         return frozenset(str(row["role"]) for row in rows)
 
+    def global_roles_by_account(self) -> dict[str, frozenset[str]]:
+        roles: dict[str, set[str]] = {}
+        with self._connect() as connection:
+            for row in connection.execute("SELECT account_id, role FROM global_roles"):
+                roles.setdefault(str(row["account_id"]), set()).add(str(row["role"]))
+        return {identifier: frozenset(values) for identifier, values in roles.items()}
+
     def set_enabled(
         self,
         account_id: str,

@@ -142,6 +142,26 @@ class ListLayersMixin:
         )
         return project_from_server_dict(payload if isinstance(payload, Mapping) else {})
 
+    def get_layer(
+        self, project_id: object, layer_id: object,
+        *, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> Layer | None:
+        params = {}
+        if include_archived:
+            params["include_archived"] = "true"
+        if as_of is not None:
+            params["as_of"] = as_of.isoformat()
+        suffix = "?" + urlencode(params) if params else ""
+        try:
+            payload = self._call("GET", f"/api/v1/projects/{project_id}/layers/{layer_id}{suffix}")
+        except RemoteServerError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        if not isinstance(payload, Mapping):
+            raise TypeError("Server returned an invalid layer")
+        return self._layer(project_id, payload)
+
     def list_layers(
         self, project_id: object, *, include_archived: bool = False, as_of: datetime | None = None
     ) -> tuple[Layer, ...]:

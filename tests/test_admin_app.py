@@ -23,7 +23,19 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def fail_unexpected_error_dialogs(monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+
+    def fail(_parent, title, message, *_args, **_kwargs):
+        pytest.fail(f"Unexpected admin error dialog: {title}: {message}")
+
+    monkeypatch.setattr(QMessageBox, "warning", fail)
+    monkeypatch.setattr(QMessageBox, "critical", fail)
+
+
 class _Principal:
+    id = PROJECT_ID
     subject = "owner"
     display_name = "Owner"
 
@@ -35,6 +47,10 @@ class _Assignment:
 
 
 class _Identities:
+    def list_for_project(self, project_id, *, include_inactive=False):
+        assert include_inactive
+        return (_Principal(),)
+
     def assignments_for(self, project_id):
         del project_id
         return (_Assignment(),)
@@ -50,6 +66,38 @@ class _Services:
     def list_projects(self, *, include_archived: bool = False):
         del include_archived
         return [{"project_id": PROJECT_ID, "name": "Demo", "state": "active"}]
+
+
+def test_local_account_roles_batch_preserves_disabled_accounts(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    store = LocalAccountStore(tmp_path / "accounts.sqlite3", ScryptPasswordHasher())
+    assert store.global_roles_by_account() == {}
+    admin = store.create_account("admin", "Admin", "")
+    ordinary = store.create_account("ordinary", "Ordinary", "")
+    store.grant_global_role(admin.account_id, "server_admin")
+    store.set_enabled(admin.account_id, False)
+    monkeypatch.setattr(store, "global_roles_for", lambda *_: pytest.fail("per-account role read"))
+    queries = []
+    connect = store._connect
+
+    @contextmanager
+    def traced():
+        with connect() as connection:
+            connection.set_trace_callback(queries.append)
+            yield connection
+
+    monkeypatch.setattr(store, "_connect", traced)
+    assert store.global_roles_by_account() == {admin.account_id: frozenset({"server_admin"})}
+    assert queries == ["SELECT account_id, role FROM global_roles"]
+    from kraken_admin.application.accounts import account_rows
+
+    queries.clear()
+    rows = {row["account_id"]: row for row in account_rows(store)}
+    assert len(queries) == 2
+    assert rows[admin.account_id]["enabled"] is False
+    assert rows[admin.account_id]["system_roles"] == ["server_admin"]
+    assert rows[ordinary.account_id]["system_roles"] == []
 
 
 def test_admin_window_lists_accounts_projects_and_revokes_maintainer(qapp, tmp_path: Path, monkeypatch) -> None:

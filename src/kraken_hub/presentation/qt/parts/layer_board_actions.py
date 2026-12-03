@@ -39,10 +39,7 @@ class LayerBoardActionsMixin:
             ),
             (vector_id,),
         )
-        layer = next(
-            (item for item in self.service.list_layers(self._project_id) if str(item.id) == str(layer_id)),
-            None,
-        )
+        layer = self.service.get_layer(self._project_id, layer_id)
         dialog = CifReviewLayersDialog(
             source_layer_name="" if layer is None else layer.name,
             images=images,
@@ -89,14 +86,7 @@ class LayerBoardActionsMixin:
             vector = next((node for node in nodes if node.kind == "vector" and node.representation_id), None)
             image_id = str(image.representation_id) if image is not None else ""
             if vector is not None and image is None:
-                representation = next(
-                    (
-                        item
-                        for item in self.service.list_representations(self._project_id, layer_id)
-                        if str(item.id) == str(vector.representation_id)
-                    ),
-                    None,
-                )
+                representation = self.service.get_representation(self._project_id, vector.representation_id, layer_id=layer_id)
                 if representation is not None and representation.source_image_representation_id is not None:
                     image_id = str(representation.source_image_representation_id)
             if image_id:
@@ -220,10 +210,18 @@ class LayerBoardActionsMixin:
                 ),
                 vector_ids,
             )
-            names = {
-                identifier: tuple(label.split(" — ", 1)) if " — " in label else ("слой", label)
-                for identifier, label in self._board_image_choices()
-            }
+            names = {}
+            layers = {}
+            for identifier in ordered:
+                representation = self.service.get_representation(self._project_id, identifier)
+                if representation is None or representation.kind is not RepresentationKind.IMAGE:
+                    continue
+                parent_id = str(representation.layer_id)
+                if parent_id not in layers:
+                    layers[parent_id] = self.service.get_layer(self._project_id, parent_id)
+                parent_layer = layers[parent_id]
+                if parent_layer is not None:
+                    names[identifier] = (parent_layer.name, representation.name)
             primary = next((str(node.representation_id) for node in nodes if node.kind in {"source", "binary"} and node.representation_id), "")
             for folder, image_id in companion_export_plan(ordered, primary_image_id=primary, names_by_id=names):
                 if image_id in selected_ids:
@@ -258,11 +256,11 @@ class LayerBoardActionsMixin:
         return count
 
     def _layer_id_for_representation(self, representation_id: str) -> str | None:
-        for layer in self.service.list_layers(self._project_id):
-            for representation in self.service.list_representations(self._project_id, layer.id):
-                if str(representation.id) == str(representation_id):
-                    return str(layer.id)
-        return None
+        representation = self.service.get_representation(self._project_id, representation_id)
+        if representation is None:
+            return None
+        layer = self.service.get_layer(self._project_id, representation.layer_id)
+        return None if layer is None else str(layer.id)
 
 
 def board_nodes(nodes: tuple[PipelineNode, ...]) -> tuple[BoardNode, ...]:

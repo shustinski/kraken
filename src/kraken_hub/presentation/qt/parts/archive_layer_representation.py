@@ -12,25 +12,9 @@ class ArchiveLayerRepresentationMixin:
 
         workspace = self._workspace
         project = self.service.get_project(self._project_id)
-        layer = next(
-            (
-                item
-                for item in self.service.list_layers(self._project_id)
-                if str(item.id) == str(layer_id)
-            ),
-            None,
-        )
+        layer = self.service.get_layer(self._project_id, layer_id)
         representation_id = str(node.representation_id or node.node_id)
-        representation = next(
-            (
-                item
-                for item in self.service.list_representations(
-                    self._project_id, layer_id
-                )
-                if str(item.id) == representation_id
-            ),
-            None,
-        )
+        representation = self.service.get_representation(self._project_id, representation_id, layer_id=layer_id)
         if workspace is None or project is None or layer is None or representation is None:
             self._error("Блок больше не доступен")
             return

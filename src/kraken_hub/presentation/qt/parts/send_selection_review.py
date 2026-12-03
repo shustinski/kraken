@@ -118,7 +118,9 @@ class SendSelectionReviewMixin:
     def send_selection_for_review(self) -> None:
         self.issue_work_dialog(preset_kind="vector_review")
 
-    def issue_work_dialog(self, *, preset_kind: str = "vector_review", layer_id: str = "") -> None:
+    def issue_work_dialog(
+        self, *, preset_kind: str = "vector_review", layer_id: str = "", vector_representation_id: str = "",
+    ) -> None:
         from datetime import UTC
 
         from PyQt6.QtCore import QDateTime
@@ -238,12 +240,18 @@ class SendSelectionReviewMixin:
             return
         image_id = str(workspace.image_representation_combo.currentData() or "")
         vector_id = str(workspace.vector_representation_combo.currentData() or "")
+        if kind_box.currentData() == "vector_review" and vector_representation_id:
+            representation = self.service.get_representation(project_id, vector_representation_id, layer_id=selected_layer)
+            if representation is None:
+                self._error("Представление CIF больше не доступно.")
+                return
+            vector_id = vector_representation_id
+            image_id = str(representation.source_image_representation_id or image_id)
         coordinates = workspace.matrix_view.selected_coordinates(maximum=self.service.profile.capabilities.max_frames)
-        if not coordinates and kind_box.currentData() != "train":
+        if not coordinates and image_id and kind_box.currentData() != "train":
             coordinates = tuple(
                 (cell.x, cell.y)
                 for cell in self.service.frame_cells(project_id, selected_layer, image_id)
-                if image_id
             )
         try:
             deadline = due.dateTime().toPyDateTime().astimezone(UTC) if due_enabled.isChecked() else None

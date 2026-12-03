@@ -83,6 +83,13 @@ class LocalIdentityAclStore:
             ).fetchone()
         return None if row is None else self._principal(row)
 
+    def principal_names(self, identifiers) -> dict[str, str]:
+        with self._connect() as connection:
+            return dict(connection.execute(
+                "SELECT principal_id, display_name FROM principals WHERE principal_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(tuple(identifiers)),),
+            ))
+
     def get_by_external_key(self, external_key: str) -> Principal | None:
         with self._connect() as connection:
             row = connection.execute(
@@ -95,6 +102,24 @@ class LocalIdentityAclStore:
         with self._connect() as connection:
             rows = connection.execute(
                 f"SELECT * FROM principals {clause} ORDER BY display_name COLLATE NOCASE, principal_id"
+            ).fetchall()
+        return tuple(self._principal(row) for row in rows)
+
+    def list_for_project(
+        self, project_id: ProjectId, *, include_inactive: bool = False
+    ) -> tuple[Principal, ...]:
+        active_clause = "" if include_inactive else "AND p.active = 1"
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT p.* FROM principals p
+                WHERE p.principal_id IN (
+                    SELECT a.principal_id FROM project_acl a
+                    WHERE a.project_id=? AND a.revoked_at IS NULL
+                ) {active_clause}
+                ORDER BY p.display_name COLLATE NOCASE, p.principal_id
+                """,
+                (str(project_id),),
             ).fetchall()
         return tuple(self._principal(row) for row in rows)
 

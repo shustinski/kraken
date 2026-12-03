@@ -111,6 +111,15 @@ class PostgresIdentityAclStore:
             ).mappings().first()
         return None if row is None else self._principal(row)
 
+    def principal_names(self, identifiers) -> dict[str, str]:
+        sa, _ = _sqlalchemy()
+        table = self.principals
+        with self._scope() as connection:
+            rows = connection.execute(sa.select(table.c.principal_id, table.c.display_name).where(
+                table.c.principal_id.in_(tuple(identifiers))
+            ))
+            return {str(identifier): name for identifier, name in rows}
+
     def get_by_external_key(self, external_key: str) -> Principal | None:
         sa, _ = _sqlalchemy()
         with self._scope() as connection:
@@ -136,6 +145,25 @@ class PostgresIdentityAclStore:
             self.principals.c.display_name,
             self.principals.c.principal_id,
         )
+        with self._scope() as connection:
+            rows = connection.execute(statement).mappings().all()
+        return tuple(self._principal(row) for row in rows)
+
+    def list_for_project(
+        self, project_id: ProjectId, *, include_inactive: bool = False
+    ) -> tuple[Principal, ...]:
+        sa, _ = _sqlalchemy()
+        statement = sa.select(self.principals).where(
+            self.principals.c.principal_id.in_(
+                sa.select(self.acl.c.principal_id).where(
+                    self.acl.c.project_id == str(project_id),
+                    self.acl.c.revoked_at.is_(None),
+                )
+            )
+        )
+        if not include_inactive:
+            statement = statement.where(self.principals.c.enabled.is_(True))
+        statement = statement.order_by(self.principals.c.display_name, self.principals.c.principal_id)
         with self._scope() as connection:
             rows = connection.execute(statement).mappings().all()
         return tuple(self._principal(row) for row in rows)

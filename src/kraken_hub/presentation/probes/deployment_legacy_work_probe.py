@@ -43,7 +43,8 @@ def probe_legacy_work_orders(service, session, project, run, app):
         projection.destroy_cache()
         if service._projection(project.id).get_work_order(order.id) != order:
             raise RuntimeError("Imported legacy work did not survive cache destruction/replay")
-        events = [e for e in service.history(project.id) if e.event_type == "WorkOrderImportedFromProjectionV1"]
+        events = [e for e in service.history(project.id, event_types=("WorkOrderImportedFromProjectionV1",))
+                  if e.event_type == "WorkOrderImportedFromProjectionV1"]
         if len(events) != 1 or len(events[0].payload["legacy_observations"]) != 2:
             raise RuntimeError("Imported legacy work lost its cached observations")
         if (run / "absent-legacy-work-package").exists():

@@ -139,6 +139,46 @@ class PostgresAccountStore:
         with self.engine.connect() as connection:
             return int(connection.execute(sa.select(sa.func.count()).select_from(self.accounts)).scalar_one())
 
+    def global_roles_by_account(self) -> dict[str, frozenset[str]]:
+        sa, _ = _sqlalchemy()
+        with self.engine.connect() as connection:
+            rows = connection.execute(sa.select(self.roles.c.account_id, self.roles.c.role))
+            result: dict[str, set[str]] = {}
+            for identifier, role in rows:
+                result.setdefault(str(identifier), set()).add(str(role))
+        return {identifier: frozenset(roles) for identifier, roles in result.items()}
+
+    def project_accounts_with_roles(
+        self, project_id: str, *, include_disabled: bool = False
+    ) -> tuple[tuple[LocalAccount, frozenset[str]], ...]:
+        from .identity_store import _shared_identity_tables
+
+        sa, _ = _sqlalchemy()
+        _, _, acl = _shared_identity_tables()
+        account = self.accounts.c
+        statement = sa.select(
+            account.account_id, account.username, account.display_name, account.enabled,
+            account.created_at, account.auth_provider, self.roles.c.role,
+        ).select_from(
+            self.accounts.outerjoin(self.roles, account.account_id == self.roles.c.account_id)
+        ).where(account.account_id.in_(
+            sa.select(acl.c.principal_id).where(acl.c.project_id == project_id, acl.c.revoked_at.is_(None))
+        ))
+        if not include_disabled:
+            statement = statement.where(account.enabled.is_(True))
+        statement = statement.order_by(account.display_name, account.account_id, self.roles.c.role)
+        with self.engine.connect() as connection:
+            rows = connection.execute(statement).mappings().all()
+        people: dict[str, LocalAccount] = {}
+        roles: dict[str, set[str]] = {}
+        for row in rows:
+            identifier = str(row["account_id"])
+            people[identifier] = self._account(row)
+            values = roles.setdefault(identifier, set())
+            if row["role"] is not None:
+                values.add(str(row["role"]))
+        return tuple((person, frozenset(roles[identifier])) for identifier, person in people.items())
+
     def get_account(self, account_id: str) -> LocalAccount | None:
         sa, _ = _sqlalchemy()
         with self.engine.connect() as connection:

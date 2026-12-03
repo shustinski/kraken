@@ -133,29 +133,18 @@ class ShowNodePropertiesMixin:
                 history=_history_entries(events),
                 actions=actions,
             )
-        representations = self.service.list_representations(self._project_id, layer_id)
-        representation = next(
-            (
-                item
-                for item in representations
-                if str(item.id) in {str(node.representation_id), str(node.node_id)}
-            ),
-            None,
+        representation = self.service.get_representation(
+            self._project_id, node.representation_id or node.node_id, layer_id=layer_id
         )
+        if representation is None and node.representation_id and node.node_id != node.representation_id:
+            representation = self.service.get_representation(self._project_id, node.node_id, layer_id=layer_id)
         run_id = str(node.details.get("run_id", ""))
         if not run_id:
             for prefix in ("workspace-job:", "workspace-output:"):
                 if str(node.node_id).startswith(prefix):
                     run_id = str(node.node_id)[len(prefix):]
                     break
-        derived_run = next(
-            (
-                item
-                for item in self.service.list_derived_runs(self._project_id, layer_id)
-                if item.run_id == run_id
-            ),
-            None,
-        )
+        derived_run = self.service.get_derived_run(self._project_id, layer_id, run_id) if run_id else None
         kind_labels = {
             "source": "Исходное представление",
             "binary": "Бинарное представление",

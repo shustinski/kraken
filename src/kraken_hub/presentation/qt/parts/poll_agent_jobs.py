@@ -8,7 +8,7 @@ from kraken_core.frame_matrix import (
 from kraken_manager.domain.identity import Permission
 from kraken_manager.presentation.qt.models import ProjectListItem
 from kraken_hub.application.workspace import ProjectEventWake
-from kraken_hub.presentation.qt.parts.gateway_job import _file_work_job_ids
+from kraken_hub.presentation.qt.parts.gateway_job import _linked_file_jobs
 from kraken_hub.presentation.qt.parts.my_work_panel import _call_with_projects, _catalog_projects
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 from kraken_hub.presentation.qt.remote_change_bus import topics_for_event
@@ -239,10 +239,7 @@ class PollAgentJobsMixin:
             )
             if not local_jobs:
                 return
-            work_orders = getattr(self.service, "work_orders", None)
-            file_jobs = _file_work_job_ids(
-                () if work_orders is None else _call_with_projects(work_orders, projects)
-            )
+            file_jobs = _linked_file_jobs(self.service, local_jobs)
             active = next(
                 (
                     job
@@ -288,10 +285,7 @@ class PollAgentJobsMixin:
                 return self.service.synchronize_plugin_jobs(**arguments)
 
             jobs = tuple(_call_with_projects(synchronize, projects))
-            work_orders = getattr(self.service, "work_orders", None)
-            file_jobs = _file_work_job_ids(
-                () if work_orders is None else _call_with_projects(work_orders, projects)
-            )
+            file_jobs = _linked_file_jobs(self.service, (job for job in jobs if job.state.value == "importing"))
             started_import = False
             for job in jobs:
                 if job.state.value != "importing" or str(job.id) in file_jobs:

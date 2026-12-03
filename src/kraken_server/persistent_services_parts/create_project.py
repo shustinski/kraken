@@ -32,17 +32,43 @@ from kraken_manager.domain.common import (
     ProjectId,
     validate_uuid,
 )
-from kraken_manager.domain.identity import SystemRole
+from kraken_manager.domain.identity import Principal, SystemRole
 from kraken_manager.domain.project import (
     GridOrientation,
 )
 from kraken_manager.infrastructure.filesystem._codec import encode_model
+from kraken_manager.infrastructure.auth.local import LocalAccount
 from kraken_server.services import CommandContext, ConflictError, ForbiddenError, NotFoundError, ValidationError
 
 from kraken_server.persistent_services_parts.layer_source_scan import (
     _project_dict,
     _project_id,
 )
+
+
+def _principal_dict(principal: Principal) -> dict[str, Any]:
+    return {
+        "principal_id": str(principal.id),
+        "provider": principal.provider.value,
+        "subject": principal.subject,
+        "issuer": principal.issuer,
+        "display_name": principal.display_name,
+        "email": principal.email,
+        "active": principal.active,
+        "login": principal.login,
+        "avatar_url": principal.avatar_url,
+        "status_text": principal.status_text,
+        "system_roles": sorted(role.value for role in principal.system_roles),
+    }
+
+
+def _account_principal_dict(account: LocalAccount, roles: frozenset[str]) -> dict[str, Any]:
+    return {
+        "principal_id": str(account.account_id), "provider": "local", "subject": account.username,
+        "issuer": None, "display_name": account.display_name, "email": None,
+        "active": bool(account.enabled), "login": account.username, "avatar_url": None,
+        "status_text": None, "system_roles": sorted(roles),
+    }
 
 
 class CreateProjectMixin:
@@ -77,6 +103,17 @@ class CreateProjectMixin:
             return ()
         return tuple(sorted(self.identities.project_ids_for(identifier)))
 
+    def list_projects_for_principal(
+        self, principal_id: str, *, include_archived: bool = False
+    ) -> list[dict[str, Any]]:
+        try:
+            identifier = validate_uuid(principal_id, field="principal_id")
+        except (TypeError, ValueError):
+            return []
+        return [_project_dict(project) for project in self.projections.list_projects(
+            principal_id=identifier, include_archived=include_archived
+        )]
+
     def principal_system_roles(self, principal_id: str) -> tuple[str, ...]:
         try:
             identifier = PrincipalId(validate_uuid(principal_id, field="principal_id"))
@@ -87,21 +124,68 @@ class CreateProjectMixin:
             return ()
         return tuple(sorted(role.value for role in principal.system_roles))
 
+    def principal_has_project_access(self, project_id: str, principal_id: str) -> bool:
+        try:
+            project = ProjectId(validate_uuid(project_id, field="project_id"))
+            identifier = PrincipalId(validate_uuid(principal_id, field="principal_id"))
+        except (TypeError, ValueError):
+            return False
+        return bool(self.identities.roles_for(project, identifier))
+
+    def project_roles_by_principal(self, project_id: str) -> dict[str, list[str]]:
+        self.get_project(project_id)
+        roles: dict[str, list[str]] = {}
+        for assignment in self.identities.assignments_for(_project_id(project_id)):
+            roles.setdefault(str(assignment.principal_id), []).append(assignment.role.value)
+        return roles
+
+    def get_principal(self, principal_id: str) -> dict[str, Any] | None:
+        try:
+            identifier = PrincipalId(validate_uuid(principal_id, field="principal_id"))
+        except (TypeError, ValueError):
+            return None
+        person = self.identities.get(identifier)
+        if person is not None:
+            return _principal_dict(person)
+        accounts = getattr(self, "accounts", None)
+        account = None if accounts is None else accounts.get_account(str(identifier))
+        if account is None:
+            return None
+        roles_for = getattr(accounts, "global_roles_for", None)
+        roles = () if not callable(roles_for) else roles_for(str(identifier))
+        return _account_principal_dict(account, frozenset(str(role) for role in roles))
+
+    def list_project_principals(
+        self, project_id: str, *, include_inactive: bool = False
+    ) -> list[dict[str, Any]]:
+        self.get_project(project_id)
+        people = {
+            str(person.id): _principal_dict(person)
+            for person in self.identities.list_for_project(
+                _project_id(project_id), include_inactive=include_inactive
+            )
+        }
+        accounts = getattr(self, "accounts", None)
+        if accounts is not None:
+            for account, roles in accounts.project_accounts_with_roles(
+                project_id, include_disabled=include_inactive
+            ):
+                people.setdefault(str(account.account_id), _account_principal_dict(account, roles))
+        return list(people.values())
+
+    def principal_names(self, identifiers: tuple[str, ...]) -> dict[str, str]:
+        names = self.identities.principal_names(identifiers)
+        accounts = getattr(self, "accounts", None)
+        if accounts is not None:
+            for identifier in set(identifiers).difference(names):
+                account = accounts.get_account(identifier)
+                if account is not None:
+                    names[identifier] = account.display_name
+        return names
+
     def list_principals(self, *, include_inactive: bool = False) -> list[dict[str, Any]]:
         people = {
-            str(principal.id): {
-                "principal_id": str(principal.id),
-                "provider": principal.provider.value,
-                "subject": principal.subject,
-                "issuer": principal.issuer,
-                "display_name": principal.display_name,
-                "email": principal.email,
-                "active": principal.active,
-                "login": principal.login,
-                "avatar_url": principal.avatar_url,
-                "status_text": principal.status_text,
-                "system_roles": sorted(role.value for role in principal.system_roles),
-            }
+            str(principal.id): _principal_dict(principal)
             for principal in self.identities.list(include_inactive=include_inactive)
         }
         accounts = getattr(self, "accounts", None)
@@ -128,12 +212,17 @@ class CreateProjectMixin:
                 }
         return list(people.values())
 
-    def list_performers(self, *, include_archived: bool = False) -> list[dict[str, Any]]:
+    def list_performers(
+        self, *, include_archived: bool = False,
+        principal_ids: tuple[str, ...] | None = None, performer_ids: tuple[str, ...] | None = None,
+    ) -> list[dict[str, Any]]:
         if self.performer_store is None:
             raise ConflictError("Server performer store is not configured")
         return [
             encode_model(item)
-            for item in self.performer_store.list(include_archived=include_archived)
+            for item in self.performer_store.list(
+                include_archived=include_archived, principal_ids=principal_ids, performer_ids=performer_ids
+            )
         ]
 
     def _actor(self, actor_id: str) -> Any:

@@ -52,7 +52,17 @@ class QualityService:
 
     @classmethod
     def load(cls, events, project_id, issue_id):
+        head = events.load_stream(cls.stream_id(issue_id), latest_only=True)
+        return cls._validated_issue(head, project_id, issue_id)
+
+    @classmethod
+    def load_history(cls, events, project_id, issue_id):
         history = events.load_stream(cls.stream_id(issue_id))
+        cls._validated_issue(history, project_id, issue_id)
+        return history
+
+    @staticmethod
+    def _validated_issue(history, project_id, issue_id):
         if not history:
             raise NotFoundError("Quality issue was not found")
         issue = QualityIssue.from_dict(history[-1].payload["issue"])
@@ -62,13 +72,30 @@ class QualityService:
             raise DomainValidationError("Quality stream identity/revision mismatch")
         return issue
 
-    @staticmethod
-    def list_issues(events, project_id):
+    @classmethod
+    def list_issues(cls, events, project_id, *, artifact_version_id=None, frame_id=None):
         project_id = validate_uuid(str(project_id))
+        if artifact_version_id is not None:
+            artifact_version_id = validate_uuid(artifact_version_id)
+        if frame_id is not None:
+            frame_id = validate_uuid(frame_id)
+        event_types = tuple(f"quality.{op}" for op in cls.FIELDS)
         latest = {}
-        if hasattr(events, "list_project_events"):
+        backing = getattr(events, "backing", events)
+        if hasattr(backing, "list_quality_issue_events"):
+            latest = {event.stream_id: event.payload["issue"] for event in backing.list_quality_issue_events(
+                project_id, artifact_version_id=artifact_version_id, frame_id=frame_id,
+            )}
+            # Overlay every pending head before final filtering: a new revision
+            # can remove the reference that made the persisted head a candidate.
+            for event in getattr(events, "_pending", ()):
+                if event.stream_id.startswith("quality-issue:") and str(event.project_id) == project_id:
+                    latest[event.stream_id] = event.payload["issue"]
+        elif hasattr(events, "list_project_events"):
             position = 0
-            while batch := events.list_project_events(project_id, after_position=position, limit=1000):
+            while batch := events.list_project_events(
+                project_id, after_position=position, limit=1000, event_types=event_types,
+            ):
                 for position, event in batch:
                     if event.stream_id.startswith("quality-issue:"):
                         latest[event.stream_id] = event.payload["issue"]
@@ -76,15 +103,24 @@ class QualityService:
             # Filesystem UoW exposes its backing log for cross-stream reads;
             # pending events are included so gates also work in a transaction.
             backing = getattr(events, "backing", events)
-            for event in backing.iter_project():
+            for event in backing.iter_project(event_types=event_types):
                 if event.stream_id.startswith("quality-issue:"):
                     latest[event.stream_id] = event.data["payload"]["issue"]
             for event in getattr(events, "_pending", ()):
                 if event.stream_id.startswith("quality-issue:"):
                     latest[event.stream_id] = event.payload["issue"]
         issues = (QualityIssue.from_dict(payload) for payload in latest.values())
-        return tuple(sorted((i for i in issues if i.project_id == project_id),
-                            key=lambda i: (i.updated_at, i.id), reverse=True))
+        matched = []
+        for issue in issues:
+            if issue.project_id != project_id or (frame_id is not None and frame_id not in issue.scope.frame_ids):
+                continue
+            if artifact_version_id is not None:
+                versions = set(issue.source_version_ids) | set(issue.correction_version_ids)
+                versions.update(v for review in issue.reviews for v in review.evidence_version_ids)
+                if artifact_version_id not in versions:
+                    continue
+            matched.append(issue)
+        return tuple(sorted(matched, key=lambda i: (i.updated_at, i.id), reverse=True))
 
     @classmethod
     def blocking_issues(cls, events, project_id, artifact_version_ids, *, scope=None, projections=None):

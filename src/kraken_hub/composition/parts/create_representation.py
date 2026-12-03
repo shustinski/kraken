@@ -111,7 +111,7 @@ class CreateRepresentationMixin:
         active: bool = False,
         purpose: RepresentationPurpose = RepresentationPurpose.SOURCE,
     ) -> Representation:
-        current_layer = next((item for item in self.list_layers(project.id) if item.id == layer.id), None)
+        current_layer = self.get_layer(project.id, layer.id)
         if current_layer is None:
             raise ValueError("Layer is no longer available")
         command = CreateRepresentationCommand(

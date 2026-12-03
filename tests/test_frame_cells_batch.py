@@ -8,13 +8,75 @@ from kraken_manager.infrastructure.filesystem import SQLiteProjectionStore
 from tests.test_work_orders import _project_with_frames, _service
 
 
+def test_analysis_resolves_only_selected_versions_and_reuses_shared_bindings(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from kraken_hub.presentation.qt.parts.analysis_frames import AnalysisFramesMixin
+    from kraken_manager.infrastructure.filesystem import projection_store
+    from kraken_manager.domain.artifacts import ArtifactVersion
+
+    service = _service(tmp_path)
+    _, _, project, layer, images, _ = _project_with_frames(service, tmp_path / "source", with_vectors=False)
+    controller = AnalysisFramesMixin()
+    controller.service = service
+    coordinates = ((2, 1),)
+    workspace = SimpleNamespace(_selected_layer_id=layer.id, matrix_view=SimpleNamespace(
+        selected_coordinates=lambda **_: coordinates,
+    ))
+    decode = projection_store.decode_model
+    decoded = []
+
+    def track(model, payload):
+        if model is ArtifactVersion:
+            decoded.append(payload["id"])
+        return decode(model, payload)
+
+    monkeypatch.setattr(projection_store, "decode_model", track)
+    bindings = {"bindings": {"A": images.id, "B": images.id}}
+    frames, sources = controller._analysis_frames(workspace, project.id, bindings)
+    assert [item.frame_id for item in frames] == [project.frame_id_at(2, 1)]
+    assert decoded == [frames[0].artifacts[0].artifact_version_id]
+    assert len(frames[0].artifacts) == len(sources) == 2
+    coordinates = ((2, 1), (1, 1))
+    frames, _ = controller._analysis_frames(workspace, project.id, bindings)
+    assert [(item.x, item.y) for item in frames] == list(coordinates)
+    coordinates = ((2, 1), (5, 1))
+    with pytest.raises(ValueError, match=r"\(5, 1\)"):
+        controller._analysis_frames(workspace, project.id, bindings)
+
+
+def test_representation_filter_applies_before_decoding_current_and_historical_files(tmp_path, monkeypatch):
+    from kraken_manager.infrastructure.filesystem import projection_store
+    from kraken_manager.domain.artifacts import ArtifactSeries
+
+    service = _service(tmp_path)
+    _, _, project, layer, images, vectors = _project_with_frames(service, tmp_path / "source")
+    store = service._projection(project.id)
+    assert store.list_artifact_series(project.id, representation_id=vectors.id)
+    expected = store.list_artifact_series(project.id, representation_id=images.id)
+    original = projection_store.decode_model
+
+    def decode(model, payload):
+        if model is ArtifactSeries:
+            assert payload["representation_id"] == str(images.id)
+        return original(model, payload)
+
+    monkeypatch.setattr(projection_store, "decode_model", decode)
+    for at in (None, datetime.now(UTC)):
+        assert store.list_artifact_series(
+            project.id, layer_id=layer.id, representation_id=images.id, as_of=at,
+        ) == expected
+
+
 def test_current_cells_batch_versions_and_keep_parent_coordinates(tmp_path, monkeypatch):
     service = _service(tmp_path)
     owner, performer, project, layer, images, vectors = _project_with_frames(service, tmp_path / "source")
     original = service.frame_cells(project.id, layer.id, vectors.id)[0]
     before = datetime.now(UTC)
-    series = next(s for s in service.list_artifact_series(project.id, representation_id=vectors.id)
-                  if str(s.frame_id) == original.frame_id)
+    series, = service.list_artifact_series(
+        project.id, layer_id=layer.id, representation_id=vectors.id, frame_id=original.frame_id,
+    )
+    assert str(series.frame_id) == original.frame_id
     source = tmp_path / "changed.cif"
     source.write_text("DS 1 1 1; DF; E;", encoding="utf-8")
     changed = service.add_managed_artifact_version(

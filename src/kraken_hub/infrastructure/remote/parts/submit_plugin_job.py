@@ -174,8 +174,10 @@ class SubmitPluginJobMixin:
         from kraken_manager.domain.history_scope import event_mentions
 
         selected = None if event_types is None else tuple(event_types)
+        if selected == ():
+            return ()
         allowed = None if selected is None else frozenset(selected)
-        events = self._history_pages(project_id, cursor=None, event_types=selected, scope_id=scope_id)
+        events = self._history_pages(project_id, cursor=None, event_types=selected, scope_id=scope_id, as_of=as_of)
         return tuple(
             event for event in events
             if (as_of is None or event.recorded_at <= as_of)
@@ -194,11 +196,14 @@ class SubmitPluginJobMixin:
         return self._history_pages(project_id, cursor=cursor, scope_id=scope_id)
 
     def _history_pages(
-        self, project_id: object, *, cursor: str | None, event_types=None, scope_id: str | None = None
+        self, project_id: object, *, cursor: str | None, event_types=None, scope_id: str | None = None,
+        as_of: datetime | None = None,
     ) -> tuple[_RemoteHistoryEvent, ...]:
         events = []
         while True:
             pairs = [("limit", "500")]
+            if as_of is not None:
+                pairs.append(("as_of", as_of.isoformat()))
             if cursor is not None:
                 pairs.append(("cursor", cursor))
             if event_types:
@@ -225,13 +230,18 @@ class SubmitPluginJobMixin:
                 break
         return tuple(events)
 
-    def activity_records(self) -> tuple[object, ...]:
+    def activity_records(
+        self, *, project_id: object = None, as_of: datetime | None = None,
+    ) -> tuple[object, ...]:
         from kraken_manager.application.reporting import ActivityRecord
 
+        identifiers = (project_id,) if project_id is not None else (
+            project.id for project in self.list_projects(include_archived=True)
+        )
         records = [
             ActivityRecord.from_event(event)
-            for project in self.list_projects(include_archived=True)
-            for event in self.history(project.id)
+            for identifier in identifiers
+            for event in self.history(identifier, as_of=as_of)
         ]
         return tuple(
             sorted(records, key=lambda item: (item.recorded_at, item.event_id))

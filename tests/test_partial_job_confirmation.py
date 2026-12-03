@@ -93,6 +93,7 @@ def test_remote_partial_approval_never_starts_local_agent():
     job = SimpleNamespace(id="server-job", project_id="server-project")
     controller = SimpleNamespace(
         service=SimpleNamespace(
+            file_work_job_ids=lambda project, ids: set(),
             is_remote_project=lambda _id: True, confirm_partial_plugin_job=lambda **kwargs: calls.append(kwargs)
         ),
         session=SimpleNamespace(principal="owner"),

@@ -393,7 +393,10 @@ def _my_work_panel(
     def load_orders(projects=None):
         if not hasattr(service, "work_orders"):
             return ()
-        return service.work_orders(projects=projects, assignee_ids=assigned_ids())
+        assignees = assigned_ids()
+        if assignees == ():
+            return ()
+        return service.work_orders(projects=projects, assignee_ids=assignees)
 
     def populate(project_ids: tuple[str, ...] | None = None) -> None:
         nonlocal performer_cache
@@ -407,7 +410,9 @@ def _my_work_panel(
             batches_cache.clear()
             jobs_cache.clear()
             orders_cache.clear()
-            performer_cache = tuple(service.list_performers(include_archived=True))
+            principal_ids = _principal_ids_for_work(service, session)
+            filters = {"principal_ids": tuple(sorted(principal_ids))} if principal_ids else {}
+            performer_cache = tuple(service.list_performers(include_archived=True, **filters))
             target_rows = tuple(project_cache.values())
         else:
             project_rows = tuple(project_cache.values())
@@ -445,7 +450,6 @@ def _my_work_panel(
             for layer_id, name in project_layers.items()
         }
         performer_rows = performer_cache
-        performers = {str(performer.id): performer.name for performer in performer_rows}
         if not project_rows:
             batches = tuple(_call_with_projects(service.review_batches, project_rows))
             jobs = tuple(_call_with_projects(service.plugin_jobs, project_rows))
@@ -462,6 +466,12 @@ def _my_work_panel(
                 if str(getattr(performer, "principal_id", "") or "") in principal_ids
             }
             orders = tuple(order for order in orders if str(order.assignee_id) in assigned)
+        performers = {str(performer.id): performer.name for performer in performer_rows}
+        missing = {str(item.assignee_id) for item in (*batches, *orders)}.difference(performers)
+        if missing:
+            named = tuple(service.list_performers(include_archived=True, performer_ids=tuple(sorted(missing))))
+            performer_cache = (*performer_cache, *named)
+            performers.update((str(performer.id), performer.name) for performer in named)
         file_jobs = _file_work_job_ids(orders)
         jobs = tuple(job for job in jobs if str(job.id) not in file_jobs)
         work_states = {

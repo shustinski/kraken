@@ -368,11 +368,17 @@ class DualCatalogService(ProjectApplication):
             candidate.start_sync()
         return candidate
 
+    def project_session_principal(self, project_id: object, principal: Principal) -> Principal:
+        if self.is_remote_project(project_id) and self.remote is not None:
+            return self.remote.auth.principal
+        return principal
+
     def project_permissions(self, project_id, principal):
-        backend = self._backend(project_id)
-        if backend is self.remote and self.remote is not None:
-            return self.remote.project_permissions(project_id, self.remote.auth.principal)
-        return self.local.project_permissions(project_id, principal)
+        actor = self.project_session_principal(project_id, principal)
+        return self._backend(project_id).project_permissions(project_id, actor)
+
+    def project_roles_by_principal(self, project_id):
+        return self._backend(project_id).project_roles_by_principal(project_id)
 
     def list_project_principals(
         self,
@@ -381,13 +387,7 @@ class DualCatalogService(ProjectApplication):
         include_inactive: bool = False,
     ):
         backend = self._backend(project_id)
-        reader = getattr(backend, "list_project_principals", None)
-        if callable(reader):
-            return reader(
-                project_id,
-                include_inactive=include_inactive,
-            )
-        return backend.list_principals(include_inactive=include_inactive)
+        return backend.list_project_principals(project_id, include_inactive=include_inactive)
 
     def list_principals(self, *, include_inactive: bool = False):
         people = self.local.list_principals(include_inactive=include_inactive)
@@ -400,9 +400,17 @@ class DualCatalogService(ProjectApplication):
         """Role assignment includes users who do not yet belong to the project."""
         return self._backend(project_id).list_principals()
 
-    def list_performers(self, *, include_archived: bool = False):
-        local = self.local.list_performers(include_archived=include_archived)
-        remote = () if self.remote is None else self.remote.list_performers(include_archived=include_archived)
+    def list_performers(
+        self, *, include_archived: bool = False,
+        principal_ids: tuple[str, ...] | None = None, performer_ids: tuple[str, ...] | None = None,
+    ):
+        filters = {}
+        if principal_ids is not None:
+            filters["principal_ids"] = principal_ids
+        if performer_ids is not None:
+            filters["performer_ids"] = performer_ids
+        local = self.local.list_performers(include_archived=include_archived, **filters)
+        remote = () if self.remote is None else self.remote.list_performers(include_archived=include_archived, **filters)
         merged = {str(item.id): item for item in (*local, *remote)}
         return tuple(sorted(merged.values(), key=lambda item: (item.name.casefold(), str(item.id))))
 
@@ -416,9 +424,11 @@ class DualCatalogService(ProjectApplication):
         options = {"live_environment": live_environment} if live_environment else {}
         return self._backend(project_id).run_interactive_job(project_id, job_id, registry=registry, **options)
 
-    def activity_records(self):
-        local_records = self.local.activity_records()
-        remote_records = () if self.remote is None else self.remote.activity_records()
+    def activity_records(self, *, project_id=None, as_of: datetime | None = None):
+        if project_id is not None:
+            return self._backend(project_id).activity_records(project_id=project_id, as_of=as_of)
+        local_records = self.local.activity_records(as_of=as_of)
+        remote_records = () if self.remote is None else self.remote.activity_records(as_of=as_of)
         return tuple(
             sorted(
                 (*local_records, *remote_records),
@@ -435,7 +445,7 @@ class DualCatalogService(ProjectApplication):
             ReportService,
         )
 
-        records = self.local.activity_records()
+        records = self.local.activity_records(project_id=project_id, as_of=kwargs["end"])
         filters = ReportFilters(
             kwargs["start"],
             kwargs["end"],
@@ -447,6 +457,11 @@ class DualCatalogService(ProjectApplication):
             for granularity in ReportGranularity
         }
 
+    def get_derived_run(self, project_id, layer_id, run_id):
+        if self.is_remote_project(project_id):
+            return None
+        return self.local.get_derived_run(project_id, layer_id, run_id)
+
     def list_derived_runs(self, project_id, layer_id=""):
         if self.is_remote_project(project_id):
             # Server execution is represented by durable plugin jobs; legacy
@@ -454,7 +469,9 @@ class DualCatalogService(ProjectApplication):
             return ()
         return self.local.list_derived_runs(project_id, layer_id)
 
-    def external_artifact_changed(self, version):
+    def external_artifact_changed(self, version, *, project_id=None):
+        if project_id is not None:
+            return self._backend(project_id).external_artifact_changed(version)
         series = None
         for project in self.list_projects(include_archived=True):
             candidate = self.artifact_version(project.id, version.id)
@@ -474,6 +491,10 @@ class DualCatalogService(ProjectApplication):
         return local_projects, remote_projects
 
     def work_orders(self, *, projects: Iterable[Project] | None = None, assignee_ids: Iterable[object] | None = None):
+        if assignee_ids is not None:
+            assignee_ids = tuple(assignee_ids)
+            if not assignee_ids:
+                return ()
         local_projects, remote_projects = self._scoped_projects(projects)
         local_orders = list(self.local.work_orders(projects=local_projects, assignee_ids=assignee_ids))
         remote_orders = (
@@ -489,6 +510,9 @@ class DualCatalogService(ProjectApplication):
     def refresh_stitch(self, **kwargs):
         return self._backend(kwargs["project_id"]).refresh_stitch(**kwargs)
 
+    def local_pipeline_workflows(self, project_id: object) -> tuple[dict[str, object], ...]:
+        return self._local_operations(project_id, "local_pipeline_workflows").local_pipeline_workflows(project_id)
+
     def tick_layer_pipeline(self, **kwargs):
         return self._backend(kwargs["project_id"]).tick_layer_pipeline(**kwargs)
 
@@ -503,6 +527,15 @@ class DualCatalogService(ProjectApplication):
 
     def server_analysis_run(self, project_id, run_id):
         return self._backend(project_id).server_analysis_run(project_id, run_id)
+
+    def source_version_preview(self, project_id, layer_id, representation_id):
+        return self._local_operations(project_id, "source_version_preview").source_version_preview(
+            project_id, layer_id, representation_id,
+        )
+
+    def analysis_frame_versions(self, project_id, layer_id, representation_id, coordinates):
+        backend = self._local_operations(project_id, "analysis_frame_versions")
+        return backend.analysis_frame_versions(project_id, layer_id, representation_id, coordinates)
 
     def server_analysis_frames(self, project_id, run_id, metric_key):
         return self._backend(project_id).server_analysis_frames(project_id, run_id, metric_key)

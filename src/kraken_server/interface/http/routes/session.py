@@ -25,14 +25,7 @@ def register(ctx: HttpContext) -> None:
 
     @app.get(f"{API_PREFIX}/session")
     def current_session(subject: SessionPrincipal = Depends(principal)) -> dict[str, Any]:
-        actor = next(
-            (
-                item
-                for item in backend.list_principals(include_inactive=True)
-                if str(item.get("principal_id")) == subject.principal_id
-            ),
-            None,
-        )
+        actor = backend.get_principal(subject.principal_id)
         if actor is None:
             return {
                 "principal_id": subject.principal_id,

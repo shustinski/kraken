@@ -136,6 +136,7 @@ def account_type_label(auth_provider: object) -> str:
 
 
 def account_rows(store: object) -> list[dict[str, object]]:
+    roles = store.global_roles_by_account()  # type: ignore[attr-defined]
     return [
         {
             "account_id": account.account_id,
@@ -143,7 +144,7 @@ def account_rows(store: object) -> list[dict[str, object]]:
             "display_name": account.display_name,
             "enabled": bool(account.enabled),
             "auth_provider": getattr(account, "auth_provider", "local"),
-            "system_roles": sorted(store.global_roles_for(account.account_id)),  # type: ignore[attr-defined]
+            "system_roles": sorted(roles.get(str(account.account_id), ())),
             "created_at": str(account.created_at),
         }
         for account in store.list_accounts(include_disabled=True)  # type: ignore[attr-defined]
@@ -199,10 +200,15 @@ def project_rows(services: object) -> list[dict[str, object]]:
 
 def maintainer_rows(services: object, project_id: str) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
+    people = {
+        str(person.id): person for person in services.identities.list_for_project(  # type: ignore[attr-defined]
+            ProjectId(project_id), include_inactive=True
+        )
+    }
     for assignment in services.identities.assignments_for(ProjectId(project_id)):  # type: ignore[attr-defined]
         if not assignment.active:
             continue
-        principal = services.identities.get(assignment.principal_id)  # type: ignore[attr-defined]
+        principal = people.get(str(assignment.principal_id))
         rows.append(
             {
                 "principal_id": str(assignment.principal_id),

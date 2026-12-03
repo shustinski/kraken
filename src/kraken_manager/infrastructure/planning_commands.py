@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from uuid import UUID, uuid5
 
+from kraken_manager.application.planning import PLAN_EVENT_TYPES
 from kraken_manager.domain.common import DomainValidationError, require_non_empty, validate_uuid
 from kraken_manager.domain.planning import (
     AcceptanceCriterion,
@@ -77,8 +78,8 @@ def decode_arguments(operation, args, projections, project, performers, idempote
                 ids.append(project.frame_id_at(xy[0], xy[1]))
             data["frame_ids"] = ids
         elif data.get("frame_ids"):
-            known = {str(s.frame_id) for s in projections.list_artifact_series(project.id) if s.frame_id}
-            if not set(data["frame_ids"]) <= known:
+            requested = {validate_uuid(identifier) for identifier in data["frame_ids"]}
+            if requested != set(projections.frame_series_ids(project.id, requested).values()):
                 raise DomainValidationError("Unknown frame IDs; use project frame_coordinates for unimported frames")
         decoded = WorkScope(**data)
         for layer_id in decoded.layer_ids:
@@ -191,23 +192,21 @@ def decode_arguments(operation, args, projections, project, performers, idempote
     return result
 
 
+def work_plan_choices(events, project_id):
+    rows = events.latest_project_payloads(
+        project_id, stream_prefix="work-plan:", event_types=PLAN_EVENT_TYPES,
+        fields=(("plan", "project_id"), ("plan", "id"), ("plan", "title"), ("plan", "updated_at")),
+    )
+    matching = (r for r in rows if r["project_id"] == str(project_id))
+    return tuple((r["id"], r["title"]) for r in sorted(
+        matching, key=lambda r: (datetime.fromisoformat(r["updated_at"]), r["id"]), reverse=True,
+    ))
+
+
 def list_plans(events, project_id):
     """Read plan snapshots from either supported event-store backend."""
-    latest = {}
-    if hasattr(events, "list_project_events"):
-        position = 0
-        while True:
-            batch = events.list_project_events(project_id, after_position=position, limit=1000)
-            if not batch:
-                break
-            for position, event in batch:
-                if event.stream_id.startswith("work-plan:"):
-                    latest[event.stream_id] = event.payload
-    else:
-        for event in events.iter_project():
-            if event.stream_id.startswith("work-plan:"):
-                latest[event.stream_id] = event.data["payload"]
-    plans = (WorkPlan.from_dict(payload) for payload in latest.values())
+    payloads = events.latest_project_payloads(project_id, stream_prefix="work-plan:", event_types=PLAN_EVENT_TYPES)
+    plans = (WorkPlan.from_dict(payload) for payload in payloads)
     return tuple(
         sorted((p for p in plans if p.project_id == str(project_id)), key=lambda p: (p.updated_at, p.id), reverse=True)
     )

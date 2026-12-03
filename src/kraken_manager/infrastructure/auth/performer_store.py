@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import json
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -88,12 +89,23 @@ class LocalSQLitePerformerStore:
             ).fetchone()
         return None if row is None else self._performer(row)
 
-    def list(self, *, include_archived: bool = False) -> tuple[Performer, ...]:
-        predicate = "" if include_archived else "WHERE active=1"
+    def list(
+        self, *, include_archived: bool = False,
+        principal_ids: tuple[str, ...] | None = None, performer_ids: tuple[str, ...] | None = None,
+    ) -> tuple[Performer, ...]:
+        if principal_ids == () or performer_ids == ():
+            return ()
+        clauses = [] if include_archived else ["active=1"]
+        parameters = []
+        for column, identifiers in (("principal_id", principal_ids), ("performer_id", performer_ids)):
+            if identifiers is not None:
+                clauses.append(f"{column} IN (SELECT value FROM json_each(?))")
+                parameters.append(json.dumps(identifiers))
+        predicate = "WHERE " + " AND ".join(clauses) if clauses else ""
         with self._connect() as connection:
             rows = connection.execute(
                 f"SELECT * FROM performers {predicate} "
-                "ORDER BY name COLLATE NOCASE, performer_id"
+                "ORDER BY name COLLATE NOCASE, performer_id", parameters,
             ).fetchall()
         performers = (self._performer(row) for row in rows)
         return tuple(sorted(performers, key=lambda item: (item.name.casefold(), str(item.id))))

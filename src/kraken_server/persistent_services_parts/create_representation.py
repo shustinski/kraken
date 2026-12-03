@@ -1,5 +1,6 @@
 """persistent_services: create representation."""
 from __future__ import annotations
+from datetime import datetime
 from collections.abc import Mapping
 from typing import Any
 from kraken_manager.application.dto import (
@@ -147,8 +148,28 @@ class CreateRepresentationMixin:
             self._translate_lifecycle_error(exc)
             raise AssertionError("unreachable")
 
+    def get_representation(
+        self, project_id: str, representation_id: str,
+        *, layer_id: str | None = None, include_archived: bool = False, as_of: datetime | None = None,
+    ) -> dict[str, Any]:
+        self.get_project(project_id)
+        if layer_id is not None:
+            self.get_layer(project_id, layer_id, include_archived=True, as_of=as_of)
+        try:
+            value = self.projections.get_representation(RepresentationId(representation_id), as_of=as_of)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("Invalid representation id") from exc
+        if value is None or str(value.project_id) != project_id:
+            raise NotFoundError(representation_id)
+        if layer_id is not None and str(value.layer_id) != layer_id:
+            raise NotFoundError(representation_id)
+        if not include_archived and value.state.value == "archived":
+            raise NotFoundError(representation_id)
+        return _representation_dict(value)
+
     def list_representations(
-        self, project_id: str, layer_id: str, *, include_archived: bool = False, as_of=None
+        self, project_id: str, layer_id: str, *, include_archived: bool = False, as_of=None,
+        kind: str | None = None, source_image_representation_id: str | None = None, purpose: str | None = None,
     ) -> list[dict[str, Any]]:
         self.get_project(project_id)
         try:
@@ -160,7 +181,8 @@ class CreateRepresentationMixin:
         return [
             _representation_dict(representation)
             for representation in self.projections.list_representations(
-                layer.id, include_archived=include_archived, as_of=as_of
+                layer.id, include_archived=include_archived, as_of=as_of,
+                kind=kind, source_image_representation_id=source_image_representation_id, purpose=purpose,
             )
         ]
 

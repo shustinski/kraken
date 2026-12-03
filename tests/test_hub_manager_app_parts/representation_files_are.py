@@ -41,6 +41,10 @@ def test_representation_files_are_saved_without_blocking_qt(qapp, monkeypatch) -
             return project
 
         @staticmethod
+        def get_layer(_project_id, _layer_id, **_kwargs):
+            return layer
+
+        @staticmethod
         def list_layers(_project_id):
             return (layer,)
 

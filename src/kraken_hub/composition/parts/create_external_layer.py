@@ -83,10 +83,7 @@ class CreateExternalLayerMixin:
         except Exception:
             self.workspace_registry.remove_layer(str(project.id), str(reserved_layer_id))
             current_project = self.get_project(project.id) or project
-            current_layer = next(
-                (item for item in self.list_layers(project.id) if item.id == reserved_layer_id),
-                None,
-            )
+            current_layer = self.get_layer(project.id, reserved_layer_id)
             if current_layer is not None:
                 try:
                     self.archive_layer(

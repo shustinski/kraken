@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -415,6 +415,22 @@ def is_training_dataset_artifact(version: ArtifactVersion) -> bool:
     role = parameters.get("artifact_role", parameters.get("plugin_output_role"))
     legacy = parameters.get("plugin_output_role")
     return version.media_type == "application/zip" and role == "dataset" and (legacy is None or legacy == role)
+
+
+type ArtifactCatalogRow = tuple[str, str | None, ArtifactVersion]
+
+
+def select_catalog_versions(category: str, rows: Iterable[ArtifactCatalogRow]) -> tuple[ArtifactCatalogRow, ...]:
+    """Apply the domain role rules to storage candidates, retaining the newest training dataset."""
+    if category == "dataset":
+        latest = max((row for row in rows if is_training_dataset_artifact(row[2])),
+                     key=lambda row: row[2].created_at, default=None)
+        return () if latest is None else (latest,)
+    if category == "model":
+        return tuple(row for row in rows if is_published_model_artifact(row[2]))
+    if category == "managed_attachment":
+        return tuple(rows)
+    raise ValueError(f"Unknown artifact catalog: {category}")
 
 
 __all__ = [

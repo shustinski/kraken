@@ -390,8 +390,14 @@ def test_global_template_stream_cannot_be_updated_from_another_project(tmp_path)
     class GlobalEvents:
         events = ()
 
-        def load_stream(self, stream_id):
-            return self.events
+        def load_stream(self, stream_id, *, after_revision=0, as_of=None, event_types=None,
+                        through_revision=None, latest_only=False, payload_match=None):
+            matches = tuple(event for event in self.events
+                            if event.revision > after_revision and (as_of is None or event.recorded_at <= as_of)
+                            and (through_revision is None or event.revision <= through_revision)
+                            and (event_types is None or event.event_type in event_types)
+                        and (payload_match is None or event.payload.get(payload_match[0]) == payload_match[1]))
+            return matches[-1:] if latest_only else matches
 
         def current_revision(self, stream_id):
             return len(self.events)

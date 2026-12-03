@@ -74,7 +74,10 @@ class StitchingDialog(QDialog):
 
     def refresh(self):
         service = self._controller.service
-        available = {str(s.id): s for s in service.list_artifact_series(self._project_id, layer_id=self._layer_id)}
+        requested = tuple(str(stitching_series_id(self._layer_id, kind)) for kind in self._controls)
+        available = {str(s.id): s for s in service.list_artifact_series(
+            self._project_id, layer_id=self._layer_id, series_ids=requested,
+        )}
         statuses = {}
         for event in service.history(
             self._project_id, scope_id=self._layer_id, event_types=("LayerStitchingStatusChangedV1",)
@@ -146,7 +149,7 @@ class StitchingDialog(QDialog):
             series = next(
                 (
                     s
-                    for s in service.list_artifact_series(self._project_id, layer_id=self._layer_id)
+                    for s in service.list_artifact_series(self._project_id, layer_id=self._layer_id, series_ids=(str(series_id),))
                     if s.id == series_id
                 ),
                 None,

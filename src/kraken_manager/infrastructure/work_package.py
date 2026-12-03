@@ -19,7 +19,7 @@ from kraken_core.safe_files import (
     contained_path, ensure_regular_directory, make_contained_directories, open_exclusive_write, open_regular_read,
 )
 from kraken_manager.infrastructure.review.package import ReviewPackageLimits, _zip_members
-from kraken_manager.domain.artifacts import deterministic_frame_series_id, is_training_dataset_artifact
+from kraken_manager.domain.artifacts import deterministic_frame_series_id
 from kraken_manager.domain.common import PerformerId, PluginJobId, new_uuid
 from kraken_manager.domain.project import RepresentationKind
 from kraken_manager.domain.selection import FrameRowRange, FrameSelectionV1
@@ -363,17 +363,6 @@ class WorkIssueRequest:
     remote: bool
     now: datetime
     companion_representations: tuple[tuple[str, str], ...] = ()
-
-
-def latest_dataset_version(series_list, versions_of):
-    candidates = []
-    for series in series_list:
-        for version in versions_of(series.id):
-            if is_training_dataset_artifact(version):
-                candidates.append(version)
-    if not candidates:
-        return None
-    return max(candidates, key=lambda item: item.created_at)
 
 
 def place_work_order(request: WorkIssueRequest, *, active_version, read_bytes, dataset_version) -> WorkOrder:

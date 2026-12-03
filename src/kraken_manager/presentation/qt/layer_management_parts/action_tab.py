@@ -50,6 +50,10 @@ class ActionTabMixin:
         columns: tuple[tuple[str, str], ...],
     ) -> QTableWidget:
         table = self._table(tuple(label for _key, label in columns))
+        self._populate_mapping_table(table, rows, columns)
+        return table
+
+    def _populate_mapping_table(self, table, rows, columns) -> None:
         table.setRowCount(len(rows))
         for row, values in enumerate(rows):
             for column, (key, _label) in enumerate(columns):
@@ -63,7 +67,6 @@ class ActionTabMixin:
                 table.setItem(row, column, item)
         table.resizeRowsToContents()
         cap_table_row_heights(table)
-        return table
 
     def _action_tab(
         self,

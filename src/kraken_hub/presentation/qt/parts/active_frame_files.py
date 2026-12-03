@@ -8,34 +8,29 @@ class ActiveFrameFilesMixin:
         self,
         x: int,
         y: int,
+        *,
+        representation_combo=None,
     ) -> tuple[tuple[str, ArtifactSeries, ArtifactVersion], ...]:
         workspace = self._workspace
         project_id = str(self._project_id or "")
         layer_id = str(
             getattr(workspace, "_selected_layer_id", "") if workspace else ""
         )
-        project = self.service.get_project(project_id) if project_id else None
-        if workspace is None or project is None or not layer_id:
+        if workspace is None or not project_id or not layer_id:
+            return ()
+        combos = ((workspace.image_representation_combo, workspace.vector_representation_combo)
+                  if representation_combo is None else (representation_combo,))
+        if not any(combo.currentData() for combo in combos):
+            return ()
+        project = self.service.get_project(project_id)
+        if project is None:
             return ()
         frame_id = str(project.frame_id_at(int(x), int(y)))
-        representation_ids = tuple(
-            identifier
-            for identifier in (
-                str(workspace.image_representation_combo.currentData() or ""),
-                str(workspace.vector_representation_combo.currentData() or ""),
-            )
-            if identifier
-        )
-        representations = {
-            str(representation.id): representation.name
-            for representation in self.service.list_representations(
-                project.id,
-                layer_id,
-            )
-            if str(representation.id) in representation_ids
-        }
         files: list[tuple[str, ArtifactSeries, ArtifactVersion]] = []
-        for representation_id in representation_ids:
+        for combo in combos:
+            representation_id = str(combo.currentData() or "")
+            if not representation_id:
+                continue
             series = next(
                 (
                     candidate
@@ -43,6 +38,7 @@ class ActiveFrameFilesMixin:
                         project.id,
                         layer_id=layer_id,
                         representation_id=representation_id,
+                        frame_id=frame_id,
                     )
                     if str(candidate.frame_id or "") == frame_id
                     and not candidate.archived
@@ -55,7 +51,7 @@ class ActiveFrameFilesMixin:
             if version is not None:
                 files.append(
                     (
-                        representations.get(representation_id, series.name),
+                        combo.currentText() or series.name,
                         series,
                         version,
                     )

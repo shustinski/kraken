@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from datetime import datetime
 from uuid import uuid4
+from kraken_manager.domain.project import RepresentationKind, RepresentationPurpose
 
 from kraken_server.interface.http.context import HttpContext
 from kraken_server.interface.http.prefix import API_PREFIX
@@ -59,16 +60,48 @@ def register(ctx: HttpContext) -> None:
         async with heavy_operations:
             return await run_in_threadpool(operation, project_id, layer_id, representation_id, payload, context)
 
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/representations/{{representation_id}}")
+    def get_project_representation(
+        project_id: str,
+        representation_id: str,
+        include_archived: bool = False,
+        as_of: datetime | None = None,
+        _: SessionPrincipal = Depends(project_reader),
+    ) -> dict[str, Any]:
+        return backend.get_representation(
+            project_id, representation_id, include_archived=include_archived, as_of=as_of
+        )
+
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/layers/{{layer_id}}/representations/{{representation_id}}")
+    def get_representation(
+        project_id: str,
+        layer_id: str,
+        representation_id: str,
+        include_archived: bool = False,
+        as_of: datetime | None = None,
+        _: SessionPrincipal = Depends(project_reader),
+    ) -> dict[str, Any]:
+        return backend.get_representation(project_id, representation_id, layer_id=layer_id, include_archived=include_archived, as_of=as_of)
+
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/layers/{{layer_id}}/representations")
     def list_representations(
         project_id: str,
         layer_id: str,
         include_archived: bool = False,
         as_of: datetime | None = None,
+        kind: RepresentationKind | None = None,
+        source_image_representation_id: str | None = None,
+        purpose: RepresentationPurpose | None = None,
         _: SessionPrincipal = Depends(project_reader),
     ) -> dict[str, Any]:
-        return {"items": backend.list_representations(project_id, layer_id, include_archived=include_archived,
-                                                      **({} if as_of is None else {"as_of": as_of}))}
+        options = {} if as_of is None else {"as_of": as_of}
+        for key, value in (("kind", kind), ("source_image_representation_id", source_image_representation_id),
+                           ("purpose", purpose)):
+            if value is not None:
+                options[key] = value
+        return {"items": backend.list_representations(
+            project_id, layer_id, include_archived=include_archived, **options
+        )}
 
     @app.post(
         f"{API_PREFIX}/projects/{{project_id}}/layers/{{layer_id}}/representations",

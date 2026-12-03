@@ -14,6 +14,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
+from kraken_manager.domain.events import ActorSnapshot
+
 from ._atomic import atomic_write_bytes
 from .layout import FileProjectLayout
 from .locking import ProjectFileLock
@@ -335,27 +337,170 @@ class FilesystemEventStore:
         *,
         after_revision: int = 0,
         as_of: datetime | None = None,
+        event_types: tuple[str, ...] | None = None,
+        latest_only: bool = False,
+        payload_match: tuple[str, str] | None = None,
+        through_revision: int | None = None,
     ) -> tuple[Any, ...]:
         _validate_stream_id(stream_id)
         result: list[Any] = []
-        for event in self._verified_log().streams.get(stream_id, ()):
+        history = self._verified_log().streams.get(stream_id, ())
+        for event in reversed(history) if latest_only else history:
             if event.revision <= after_revision:
+                continue
+            if through_revision is not None and event.revision > through_revision:
+                continue
+            if event_types is not None and event.data.get("event_type", event.data.get("type")) not in event_types:
+                continue
+            if payload_match is not None and event.data.get("payload", {}).get(payload_match[0]) != payload_match[1]:
                 continue
             if as_of is not None:
                 recorded_at = event.data.get("recorded_at")
                 if recorded_at is None or _parse_datetime(recorded_at) > as_of:
                     continue
             result.append(self._decode(copy.deepcopy(event)))
+            if latest_only:
+                break
         return tuple(result)
 
     read_stream = load_stream
 
+    def stitch_request_actor(self, project_id: str, job_id: str, actor_id: str) -> ActorSnapshot | None:
+        if str(project_id) != self.project_id:
+            return None
+        for event in self._verified_log().streams.get(f"multilayer:{project_id}", ()):
+            actor = event.data.get("actor")
+            if actor is not None and str(actor["principal_id"]) == str(actor_id):
+                renders = event.data["payload"]["model"].get("stitch_renders", ())
+                if any(render["job_id"] == job_id for render in renders):
+                    return ActorSnapshot(**actor)
+        return None
+
+    def _latest_karakal_record(self, project_id, layer_id, *, as_of=None):
+        if str(project_id) != self.project_id:
+            return None
+        # Match payload ownership as well as event type: imported legacy events
+        # need not use today's per-layer stream naming convention.
+        return next((event for event in reversed(self._verified_log().events)
+                     if event.data.get("event_type") == "KarakalAnalysisPublished"
+                     and str(event.data["payload"].get("layer_id", "")) == str(layer_id)
+                     and (as_of is None or _parse_datetime(event.data["recorded_at"]) <= as_of)), None)
+
+    def latest_karakal_event(self, project_id, layer_id, *, as_of=None):
+        event = self._latest_karakal_record(project_id, layer_id, as_of=as_of)
+        if event is None:
+            return None
+        decoded = self._decode(copy.deepcopy(event))
+        if isinstance(decoded, StoredEvent):
+            from .history import GenericHistoryEvent
+            return GenericHistoryEvent.from_stored(decoded)
+        return decoded
+
+    def karakal_frame_confidence(self, project_id, layer_id, frame_ids, *, as_of=None):
+        selected = set(frame_ids)
+        if not selected:
+            return {}
+        event = self._latest_karakal_record(project_id, layer_id, as_of=as_of)
+        values = {} if event is None else event.data["payload"].get("frame_confidence", {})
+        return {identifier: float(values[identifier]) for identifier in selected if identifier in values}
+
+    def accepted_review_versions(self, project_id, version_ids, *, as_of=None):
+        selected = set(version_ids)
+        if not selected or str(project_id) != self.project_id:
+            return set()
+        accepted = set()
+        for event in self._verified_log().events:
+            if (event.data.get("event_type") == "ReviewBatchAccepted"
+                    and (as_of is None or _parse_datetime(event.data["recorded_at"]) <= as_of)):
+                accepted.update(selected.intersection(event.data["payload"].get("candidate_version_ids", ())))
+        return accepted
+
+    def latest_project_payloads(self, project_id, *, stream_prefix, event_types, fields=()):
+        if str(project_id) != self.project_id:
+            return ()
+        selected = frozenset(event_types)
+        result = []
+        for stream, records in self._verified_log().streams.items():
+            if stream.startswith(stream_prefix):
+                for event in reversed(records):
+                    if event.data.get("event_type", event.data.get("type")) in selected:
+                        payload = event.data["payload"]
+                        if fields:
+                            selected_fields = {}
+                            for path in fields:
+                                value = payload
+                                for key in path:
+                                    value = value[key]
+                                selected_fields[path[-1]] = copy.deepcopy(value)
+                            result.append(selected_fields)
+                        else:
+                            result.append(copy.deepcopy(payload))
+                        break
+        return tuple(result)
+
+    def list_quality_issue_events(
+        self, project_id: str, *, frame_id: str | None = None, artifact_version_id: str | None = None,
+    ) -> tuple[Any, ...]:
+        """Decode matching current quality heads, never superseded snapshots."""
+        if str(project_id) != self.project_id:
+            return ()
+        result = []
+        for stream_id, history in self._verified_log().streams.items():
+            if not stream_id.startswith("quality-issue:"):
+                continue
+            event = history[-1]
+            issue = event.data["payload"]["issue"]
+            if frame_id is not None and frame_id not in issue["scope"]["frame_ids"]:
+                continue
+            if artifact_version_id is not None:
+                versions = set(issue["source_version_ids"]) | set(issue["correction_version_ids"])
+                versions.update(v for review in issue["reviews"] for v in review["evidence_version_ids"])
+                if artifact_version_id not in versions:
+                    continue
+            result.append(self._decode(copy.deepcopy(event)))
+        return tuple(result)
+
+    def iter_planning_events(self, project_id, *, event_types, as_of=None, plan_ids=(), layer_ids=()):
+        if str(project_id) != self.project_id:
+            return
+        selected_types = set(event_types)
+        streams = {f"work-plan:{identifier}" for identifier in plan_ids}
+        layers = set(layer_ids)
+        for event in self._verified_log().events:
+            data = event.data
+            if data.get("event_type") not in selected_types:
+                continue
+            if data["event_type"] == "LayerPipelineWorkflowV1":
+                if layers and str(data["payload"].get("workflow", {}).get("layer_id", "")) not in layers:
+                    continue
+            elif streams and event.stream_id not in streams:
+                continue
+            if as_of is not None and _parse_datetime(data["recorded_at"]) > as_of:
+                continue
+            yield copy.deepcopy(data)
+
+    def recent_audit_rows(self, limit: int) -> tuple[tuple[datetime, str, str], ...]:
+        """Read only the display metadata of the most recent audit entries."""
+        from heapq import nlargest
+
+        ordered = nlargest(limit, self._verified_log().events,
+                           key=lambda event: _parse_datetime(event.data["recorded_at"]))
+        result = []
+        for event in ordered:
+            actor = event.data.get("actor") or {}
+            result.append((_parse_datetime(event.data["recorded_at"]), event.data["event_type"],
+                           str(actor.get("display_name") or actor.get("principal_id") or "")))
+        return tuple(result)
+
     def iter_project(
-        self, *, after_global_position: int = 0, event_types: Iterable[str] | None = None
+        self, *, after_global_position: int = 0, event_types: Iterable[str] | None = None,
+        as_of: datetime | None = None,
     ) -> Iterator[StoredEvent]:
         selected = None if event_types is None else frozenset(event_types)
         for event in self._verified_log().events[max(0, after_global_position) :]:
             if selected is not None and event.data.get("event_type", event.data.get("type")) not in selected:
+                continue
+            if as_of is not None and _parse_datetime(event.data["recorded_at"]) > as_of:
                 continue
             yield copy.deepcopy(event)
 

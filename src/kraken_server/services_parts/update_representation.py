@@ -5,6 +5,7 @@ import base64
 import json
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
+from itertools import islice
 from typing import Any
 from uuid import uuid4
 
@@ -126,6 +127,7 @@ class UpdateRepresentationMixin:
         limit: int,
         event_types: Iterable[str] | None = None,
         scope_id: str | None = None,
+        as_of: datetime | None = None,
     ) -> dict[str, Any]:
         from kraken_manager.domain.history_scope import event_mentions, require_scope_id
 
@@ -140,17 +142,19 @@ class UpdateRepresentationMixin:
         offset = self._decode_cursor(cursor)
         allowed = None if event_types is None else frozenset(event_types)
         with self._lock:
-            events = [
+            if offset >= len(self._events[project_id]):
+                return {"items": [], "next_cursor": None}
+            events = (
                 item
                 for item in self._events[project_id]
                 if (allowed is None or item.get("event_type") in allowed)
+                and (as_of is None or datetime.fromisoformat(str(item["recorded_at"])) <= as_of)
                 and (scope_id is None or event_mentions(item, scope_id))
-            ]
-            page = [dict(item) for item in events[offset : offset + limit]]
-        next_offset = offset + len(page)
+            )
+            page = [dict(item) for item in islice(events, offset, offset + limit + 1)]
         return {
-            "items": page,
-            "next_cursor": self._encode_cursor(next_offset) if next_offset < len(events) else None,
+            "items": page[:limit],
+            "next_cursor": self._encode_cursor(offset + limit) if len(page) > limit else None,
         }
 
     def stream_revision(self, project_id: str, stream_id: str) -> int:
@@ -216,7 +220,7 @@ class UpdateRepresentationMixin:
                 },
                 "payload": dict(payload),
             }
-            self._events[project_id].append(event)
+            self._record_event(project_id, event)
             self._idempotency[key] = event
             return dict(event)
 

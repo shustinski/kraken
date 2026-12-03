@@ -41,12 +41,14 @@ class PipelineExecutionService:
         return f"layer-pipeline:{validate_uuid(str(layer_id))}"
 
     def load(self, layer_id):
-        events = self.events.load_stream(self.stream(layer_id))
-        for event in reversed(events):
-            if event.event_type == "LayerPipelineWorkflowV1":
-                value = deepcopy(dict(event.payload["workflow"]))
-                value["revision"] = events[-1].revision
-                return value
+        stream = self.stream(layer_id)
+        head = self.events.current_revision(stream)
+        events = self.events.load_stream(stream, event_types=("LayerPipelineWorkflowV1",),
+                                         through_revision=head, latest_only=True)
+        if events:
+            value = deepcopy(dict(events[0].payload["workflow"]))
+            value["revision"] = head
+            return value
         raise NotFoundError("Executable layer pipeline was not defined")
 
     def save(self, state, *, revision, principal, command, key=None, at):

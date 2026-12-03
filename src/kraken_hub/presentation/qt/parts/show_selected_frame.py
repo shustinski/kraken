@@ -1,6 +1,7 @@
 """manager_app: show selected frame."""
 from __future__ import annotations
 from collections.abc import Mapping
+from functools import cache
 from uuid import uuid4
 from kraken_manager.domain.identity import Permission
 from kraken_manager.presentation.qt import (
@@ -28,90 +29,112 @@ class ShowSelectedFrameMixin:
         x, y = coordinates[0]
         cell = workspace.matrix_view.cell_data(x, y)
         payload = cell.payload if isinstance(cell.payload, Mapping) else {}
-        frame_id = str(payload.get("frame_id") or payload.get("key") or "")
+        frame_id = str(payload.get("frame_id", payload.get("key")) or "")
         project = self.service.get_project(project_id)
         permissions = self.service.project_permissions(
             project_id,
             self.session.principal,
         )
         layer_id = str(getattr(workspace, "_selected_layer_id", ""))
-        layer = next(
-            (item for item in self.service.list_layers(project_id) if str(item.id) == layer_id),
-            None,
-        )
-        representations = self.service.list_representations(project_id, layer_id)
-        image_id = str(workspace.image_representation_combo.currentData() or "")
-        vector_id = str(workspace.vector_representation_combo.currentData() or "")
-        image = next((item for item in representations if str(item.id) == image_id), None)
-        vector = next((item for item in representations if str(item.id) == vector_id), None)
-        events = tuple(
-            event
-            for event in (self.service.history(project_id, scope_id=frame_id) if frame_id else ())
-            if frame_id and frame_id in str(_event_payload(event))
-        )
-        principals = {
-            str(principal.id): principal.display_name
-            for principal in self.service.list_principals(include_inactive=True)
-        }
-        series_values = tuple(
-            series
-            for series in self.service.list_artifact_series(
+        layer = workspace.layer_model.layer_by_id(layer_id)
+        image_combo = workspace.image_representation_combo
+        vector_combo = workspace.vector_representation_combo
+        image_id = str(image_combo.currentData() or "")
+        vector_id = str(vector_combo.currentData() or "")
+
+        @cache
+        def frame_history() -> tuple[ObjectHistoryEntry, ...]:
+            if not frame_id:
+                return ()
+            events = self.service.history(project_id, scope_id=frame_id)
+            return _history_entries(tuple(event for event in events if frame_id in str(_event_payload(event))))
+
+        @cache
+        def series_values():
+            if not frame_id:
+                return ()
+            return self.service.list_artifact_series(
                 project_id,
                 layer_id=layer_id,
+                frame_id=frame_id,
                 include_archived=True,
             )
-            if str(series.frame_id or "") == frame_id
-        )
-        notes = self.service.list_notes(
-            project_id,
-            layer_id=layer_id,
-            frame_id=frame_id,
-        )
-        files: list[Mapping[str, object]] = []
-        versions: list[Mapping[str, object]] = []
-        for series in series_values:
-            active = self.service.active_artifact_version(project_id, series.id)
-            files.append(
+
+        @cache
+        def active_version(series_id):
+            return self.service.active_artifact_version(project_id, series_id)
+
+        @cache
+        def frame_notes():
+            return self.service.list_notes(project_id, layer_id=layer_id, frame_id=frame_id) if frame_id else ()
+
+        def note_rows():
+            notes = frame_notes()
+            authors = {str(note.author_principal_id) for note in notes}
+            principals = self.service.principal_names(project_id, authors) if authors else {}
+            return tuple(
                 {
-                    "_series": series,
-                    "name": series.name,
-                    "scope": series.scope.value,
-                    "active_version": None if active is None else active.filename,
-                    "archived": series.archived,
+                    "revision": note.revision,
+                    "body": note.body,
+                    "author": principals.get(
+                        str(note.author_principal_id),
+                        str(note.author_principal_id),
+                    ),
+                    "recorded_at": note.recorded_at.isoformat(),
                 }
+                for note in notes
             )
-            for version in self.service.artifact_versions(project_id, series.id):
-                if version.size_bytes < 1024:
-                    size = f"{version.size_bytes} байт"
-                elif version.size_bytes < 1024 * 1024:
-                    size = f"{version.size_bytes / 1024:.1f} КБ"
-                else:
-                    size = f"{version.size_bytes / (1024 * 1024):.1f} МБ"
-                versions.append(
+
+        def file_rows():
+            files = []
+            for series in series_values():
+                active = active_version(series.id)
+                files.append(
                     {
-                        "_version": version,
-                        "filename": version.filename,
-                        "size": size,
-                        "sha256": version.sha256,
-                        "author": principals.get(
-                            str(version.author_principal_id),
-                            str(version.author_principal_id),
-                        ),
-                        "created_at": version.created_at.isoformat(),
-                        "parent": (
-                            None
-                            if version.parent_version_id is None
-                            else str(version.parent_version_id)
-                        ),
-                        "tool": " ".join(
-                            value
-                            for value in (version.tool_name, version.tool_version)
-                            if value
-                        ),
-                        "provenance": dict(version.parameters),
-                        "active": active is not None and active.id == version.id,
+                        "_series": series,
+                        "name": series.name,
+                        "scope": series.scope.value,
+                        "active_version": None if active is None else active.filename,
+                        "archived": series.archived,
                     }
                 )
+            return tuple(files)
+
+        def version_rows():
+            versions = []
+            series_versions = [
+                (series, self.service.artifact_versions(project_id, series.id)) for series in series_values()
+            ]
+            authors = {str(version.author_principal_id) for _, items in series_versions for version in items}
+            principals = self.service.principal_names(project_id, authors) if authors else {}
+            for series, items in series_versions:
+                active = active_version(series.id)
+                for version in items:
+                    if version.size_bytes < 1024:
+                        size = f"{version.size_bytes} байт"
+                    elif version.size_bytes < 1024 * 1024:
+                        size = f"{version.size_bytes / 1024:.1f} КБ"
+                    else:
+                        size = f"{version.size_bytes / (1024 * 1024):.1f} МБ"
+                    versions.append(
+                        {
+                            "_version": version,
+                            "filename": version.filename,
+                            "size": size,
+                            "sha256": version.sha256,
+                            "author": principals.get(
+                                str(version.author_principal_id),
+                                str(version.author_principal_id),
+                            ),
+                            "created_at": version.created_at.isoformat(),
+                            "parent": (None if version.parent_version_id is None else str(version.parent_version_id)),
+                            "tool": " ".join(value for value in (version.tool_name, version.tool_version) if value),
+                            "provenance": dict(version.parameters),
+                            "active": active is not None and active.id == version.id,
+                        }
+                    )
+
+            return tuple(versions)
 
         def add_note() -> None:
             from PyQt6.QtWidgets import QInputDialog, QMessageBox
@@ -144,6 +167,7 @@ class ShowSelectedFrameMixin:
         def revise_latest_note() -> None:
             from PyQt6.QtWidgets import QInputDialog, QMessageBox
 
+            notes = frame_notes()
             if not notes:
                 QMessageBox.information(self.shell, "Нет заметок", "Сначала создайте заметку.")
                 return
@@ -317,7 +341,7 @@ class ShowSelectedFrameMixin:
                 )
                 return
             try:
-                changed = self.service.external_artifact_changed(version)
+                changed = self.service.external_artifact_changed(version, project_id=project_id)
             except Exception as exc:
                 QMessageBox.warning(self.shell, "Не удалось проверить файл", str(exc))
                 return
@@ -336,10 +360,10 @@ class ShowSelectedFrameMixin:
             ("Исполнитель", cell.performer_initials or "—"),
             ("Качество", payload.get("quality")),
             ("Проверка", payload.get("review_status")),
-            ("Изображение", None if image is None else image.name),
+            ("Изображение", image_combo.currentText() if image_id else None),
             ("Версия изображения", payload.get("asset_revision")),
             ("SHA-256 изображения", payload.get("asset_sha256")),
-            ("CIF", None if vector is None else vector.name),
+            ("CIF", vector_combo.currentText() if vector_id else None),
             ("Активная версия CIF", payload.get("artifact_version_id")),
             ("Изменён", payload.get("modified_at")),
             (
@@ -358,21 +382,17 @@ class ShowSelectedFrameMixin:
             )
             if historical_project is None or layer is None:
                 return None
-            historical_cells = []
-            for representation in (image, vector):
-                if representation is None:
+            historical = None
+            for representation_id in (vector_id, image_id):
+                if not representation_id or not frame_id:
                     continue
-                historical_cells.extend(
-                    candidate
-                    for candidate in self.service.frame_cells(
-                        project_id,
-                        layer.id,
-                        representation.id,
-                        as_of=moment,
-                    )
-                    if str(candidate.frame_id) == frame_id
+                cells = self.service.frame_cells(
+                    project_id, layer_id, representation_id, frame_id=frame_id,
+                    bounds=(x, y, x, y), as_of=moment,
                 )
-            historical = historical_cells[-1] if historical_cells else None
+                if cells:
+                    historical = cells[-1]
+                    break
             return ObjectPropertiesSnapshot(
                 title=f"Кадр ({x}, {y}) — на {entry.recorded_at}",
                 object_kind="frame-temporal",
@@ -398,7 +418,7 @@ class ShowSelectedFrameMixin:
                 ),
                 history=tuple(
                     history
-                    for history in _history_entries(events)
+                    for history in frame_history()
                     if history.recorded_at <= entry.recorded_at
                 ),
             )
@@ -408,22 +428,11 @@ class ShowSelectedFrameMixin:
                 title=f"Кадр ({x}, {y})",
                 object_kind="frame",
                 properties=properties,
-                history=_history_entries(events),
+                history_loader=frame_history,
                 temporal_loader=temporal,
-                notes=tuple(
-                    {
-                        "revision": note.revision,
-                        "body": note.body,
-                        "author": principals.get(
-                            str(note.author_principal_id),
-                            str(note.author_principal_id),
-                        ),
-                        "recorded_at": note.recorded_at.isoformat(),
-                    }
-                    for note in notes
-                ),
-                files=tuple(files),
-                versions=tuple(versions),
+                notes_loader=note_rows,
+                files_loader=file_rows,
+                versions_loader=version_rows,
                 actions=(
                     (
                         ("Добавить заметку", add_note),

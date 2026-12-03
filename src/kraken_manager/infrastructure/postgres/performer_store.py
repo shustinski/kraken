@@ -91,11 +91,20 @@ class PostgresPerformerStore:
             ).mappings().first()
         return None if row is None else self._performer(row)
 
-    def list(self, *, include_archived: bool = False) -> tuple[Performer, ...]:
+    def list(
+        self, *, include_archived: bool = False,
+        principal_ids: tuple[str, ...] | None = None, performer_ids: tuple[str, ...] | None = None,
+    ) -> tuple[Performer, ...]:
+        if principal_ids == () or performer_ids == ():
+            return ()
         sa, _ = _sqlalchemy()
         query = sa.select(self.performers)
         if not include_archived:
             query = query.where(self.performers.c.active.is_(True))
+        if principal_ids is not None:
+            query = query.where(self.performers.c.principal_id.in_(principal_ids))
+        if performer_ids is not None:
+            query = query.where(self.performers.c.performer_id.in_(performer_ids))
         query = query.order_by(self.performers.c.name, self.performers.c.performer_id)
         with self._scope() as connection:
             rows = connection.execute(query).mappings().all()

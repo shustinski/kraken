@@ -65,10 +65,7 @@ class PublishWorkspacePluginResultMixin:
         representation: Representation | None = None
         if published.kind in {DerivedRunKind.VECTOR, DerivedRunKind.RESULT}:
             current_project = self.get_project(project.id) or project
-            current_layer = next(
-                (item for item in self.list_layers(project.id) if item.id == layer.id),
-                layer,
-            )
+            current_layer = (self.get_layer(project.id, layer.id) or layer)
             kind = (
                 RepresentationKind.VECTOR
                 if published.kind is DerivedRunKind.VECTOR

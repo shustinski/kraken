@@ -149,6 +149,21 @@ class RegisterLocalMixin:
             raise RemoteServerError("Kraken Server returned an invalid session")
         return _principal_from_server_payload(payload)
 
+    def principal_names(self, project_id, identifiers) -> dict[str, str]:
+        from urllib.parse import urlencode
+
+        names = {}
+        authors = sorted(set(identifiers))
+        for offset in range(0, len(authors), 80):
+            query = urlencode({"id": authors[offset:offset + 80]}, doseq=True)
+            try:
+                names.update(self._call("GET", f"/api/v1/principals/names?{query}"))
+            except RemoteServerError as exc:
+                if exc.status == 404:  # Older servers have no name lookup.
+                    break
+                raise
+        return names
+
     def list_principals(
         self,
         *,
@@ -169,29 +184,52 @@ class RegisterLocalMixin:
         *,
         include_inactive: bool = False,
     ) -> tuple[Principal, ...]:
-        selected: list[Principal] = []
-        for principal in self.list_principals(include_inactive=include_inactive):
-            try:
-                roles = self.project_roles(project_id, principal.id)
-            except RemoteServerError as exc:
-                if exc.status == 404:
-                    continue
-                raise
-            if roles:
-                selected.append(principal)
-        return tuple(selected)
-
-    def list_performers(
-        self, *, include_archived: bool = False
-    ) -> tuple[Performer, ...]:
-        suffix = "?include_archived=true" if include_archived else ""
-        payload = self._call("GET", f"/api/v1/performers{suffix}")
+        suffix = "?include_inactive=true" if include_inactive else ""
+        payload = self._call("GET", f"/api/v1/projects/{project_id}/principals{suffix}")
         values = payload.get("items", ()) if isinstance(payload, Mapping) else ()
         return tuple(
-            decode_model(Performer, item)
+            _principal_from_server_payload(item)
             for item in values
             if isinstance(item, Mapping)
         )
+
+    def list_performers(
+        self, *, include_archived: bool = False,
+        principal_ids: tuple[str, ...] | None = None, performer_ids: tuple[str, ...] | None = None,
+    ) -> tuple[Performer, ...]:
+        from itertools import product
+        from urllib.parse import urlencode
+
+        if principal_ids == () or performer_ids == ():
+            return ()
+        def batches(identifiers):
+            return (None,) if identifiers is None else tuple(
+                identifiers[offset:offset + 80] for offset in range(0, len(identifiers), 80)
+            )
+        found = {}
+        for principals, performers in product(batches(principal_ids), batches(performer_ids)):
+            query = {"include_archived": "true"} if include_archived else {}
+            if principals is not None:
+                query["principal_id"] = principals
+            if performers is not None:
+                query["performer_id"] = performers
+            suffix = "?" + urlencode(query, doseq=True) if query else ""
+            payload = self._call("GET", f"/api/v1/performers{suffix}")
+            values = payload.get("items", ()) if isinstance(payload, Mapping) else ()
+            for item in values:
+                if isinstance(item, Mapping):
+                    performer = decode_model(Performer, item)
+                    found[str(performer.id)] = performer
+        return tuple(sorted(found.values(), key=lambda item: (item.name.casefold(), str(item.id))))
+
+    def get_performer(self, performer_id: object) -> Performer | None:
+        try:
+            payload = self._call("GET", f"/api/v1/performers/{performer_id}")
+        except RemoteServerError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        return decode_model(Performer, payload)
 
     def add_wake_handler(self, handler: Callable[[ProjectEventWake], None]) -> None:
         self._wake_handlers.append(handler)

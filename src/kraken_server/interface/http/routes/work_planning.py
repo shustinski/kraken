@@ -14,6 +14,11 @@ def register_work_planning_routes(app, backend, project_reader, shared_mutation_
         if not hasattr(backend, "transport_create_work_plan"):
             raise ConflictError("Work planning requires a persistent project backend")
 
+    @app.get("/api/v1/projects/{project_id}/work-plan-choices")
+    def work_plan_choices(project_id: str, _=Depends(project_reader)) -> dict[str, Any]:
+        capability()
+        return {"items": backend.work_plan_choices(project_id)}
+
     @app.get("/api/v1/projects/{project_id}/work-plans")
     def list_work_plans(project_id: str, _=Depends(project_reader)) -> dict[str, Any]:
         capability()

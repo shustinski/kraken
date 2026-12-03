@@ -25,14 +25,7 @@ class NeuralTrainLaunchArgumentsMixin:
                 "выбранная опубликованная выборка не содержит папки images и cif"
             )
         project = self.service.get_project(self._project_id)
-        layer = next(
-            (
-                value
-                for value in self.service.list_layers(self._project_id)
-                if str(value.id) == str(layer_id)
-            ),
-            None,
-        )
+        layer = self.service.get_layer(self._project_id, layer_id)
         if project is None or layer is None:
             raise ValueError("проект или слой больше не доступен")
         workspace = self.service.project_workspace(project.id)

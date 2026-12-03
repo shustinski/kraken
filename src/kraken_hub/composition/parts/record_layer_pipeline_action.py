@@ -67,7 +67,7 @@ class RecordLayerPipelineActionMixin:
         project = self.get_project(project_id)
         if project is None:
             raise ValueError("Project does not exist")
-        if not any(str(value.id) == str(layer_id) for value in self.list_layers(project.id)):
+        if self.get_layer(project.id, layer_id) is None:
             raise ValueError("Layer does not exist")
         stream_id = f"layer-pipeline:{layer_id}"
         store = FilesystemEventStore(self.catalog_root, str(project.id))

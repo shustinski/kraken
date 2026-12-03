@@ -236,7 +236,7 @@ def test_initiator_deactivation_stops_queued_work_and_records_scheduler_rejectio
     with TestClient(app) as client:
         first = request(client, pid, payload)
     job_id = first["model"]["stitch_renders"][-1]["job_id"]
-    service.identities.save(replace(owner, active=False))
+    service.identities.save(replace(owner, active=False, display_name="Changed since request"))
     service.run_stitch_cycle()
     state = service.get_multilayer_model(pid)["model"]["stitch_renders"][-1]
     assert state["state"] == "failed" and state["error"].startswith("Authorization lost:") and state["output"] is None
@@ -244,4 +244,6 @@ def test_initiator_deactivation_stops_queued_work_and_records_scheduler_rejectio
     event = service.events.load_stream(f"multilayer:{pid}")[-1]
     assert event.payload["operation"] == "reject_layer_stitch_authorization"
     assert event.program.name == "Kraken Server scheduler"
-    assert event.actor.principal_id == owner.id
+    from kraken_manager.domain.events import ActorSnapshot
+
+    assert event.actor == ActorSnapshot.from_principal(owner)

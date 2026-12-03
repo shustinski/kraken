@@ -132,8 +132,16 @@ class RevokeProjectRoleMixin:
             raise RuntimeError("The new local account could not be signed in")
         return DesktopSession(session.token, principal, session.expires_at)
 
-    def list_performers(self, *, include_archived: bool = False) -> tuple[Performer, ...]:
-        return self.performers.list(include_archived=include_archived)
+    def list_performers(
+        self, *, include_archived: bool = False,
+        principal_ids: tuple[str, ...] | None = None, performer_ids: tuple[str, ...] | None = None,
+    ) -> tuple[Performer, ...]:
+        return self.performers.list(
+            include_archived=include_archived, principal_ids=principal_ids, performer_ids=performer_ids
+        )
+
+    def get_performer(self, performer_id: PerformerId | str) -> Performer | None:
+        return self.performers.get(PerformerId(str(performer_id)))
 
     def create_manual_performer(self, *, name: str, color: str) -> Performer:
         return self.performers.create(Performer.create(name=name, color=color))
@@ -158,6 +166,15 @@ class RevokeProjectRoleMixin:
     ) -> frozenset[ProjectRole]:
         return self.identities.roles_for(ProjectId(str(project_id)), PrincipalId(str(principal_id)))
 
+    def project_roles_by_principal(self, project_id: ProjectId | str) -> dict[str, frozenset[ProjectRole]]:
+        roles: dict[str, set[ProjectRole]] = {}
+        for assignment in self.identities.assignments_for(ProjectId(str(project_id))):
+            roles.setdefault(str(assignment.principal_id), set()).add(assignment.role)
+        return {identifier: frozenset(values) for identifier, values in roles.items()}
+
+    def principal_names(self, project_id, identifiers) -> dict[str, str]:
+        return self.identities.principal_names(identifiers)
+
     def list_principals(self, *, include_inactive: bool = False) -> tuple[Principal, ...]:
         return self.identities.list(include_inactive=include_inactive)
 
@@ -167,11 +184,8 @@ class RevokeProjectRoleMixin:
         *,
         include_inactive: bool = False,
     ) -> tuple[Principal, ...]:
-        project = ProjectId(str(project_id))
-        return tuple(
-            principal
-            for principal in self.list_principals(include_inactive=include_inactive)
-            if self.identities.roles_for(project, principal.id)
+        return self.identities.list_for_project(
+            ProjectId(str(project_id)), include_inactive=include_inactive
         )
 
     def project_role_revision(

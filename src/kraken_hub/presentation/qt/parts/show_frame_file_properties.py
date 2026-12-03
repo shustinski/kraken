@@ -20,11 +20,10 @@ class ShowFrameFilePropertiesMixin:
         active: ArtifactVersion,
     ) -> None:
         project_id = series.project_id
-        principals = {
-            str(principal.id): principal.display_name
-            for principal in self.service.list_principals(include_inactive=True)
-        }
         versions = self.service.artifact_versions(project_id, series.id)
+        authors = {str(version.author_principal_id) for version in versions}
+        authors.add(str(active.author_principal_id))
+        principals = self.service.principal_names(project_id, authors)
         history = tuple(
             event
             for event in self.service.history(project_id, scope_id=str(series.id))
@@ -103,7 +102,7 @@ class ShowFrameFilePropertiesMixin:
                         "Внешний путь",
                         None if active.external is None else active.external.uri,
                     ),
-                    ("Автор", principals.get(str(active.author_principal_id))),
+                    ("Автор", principals.get(str(active.author_principal_id), str(active.author_principal_id))),
                     ("Создан", active.created_at.isoformat()),
                     (
                         "Родительская версия",

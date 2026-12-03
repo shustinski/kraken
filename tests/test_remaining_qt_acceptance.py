@@ -128,6 +128,50 @@ def test_role_buttons_assign_reopen_and_revoke_on_real_service(qtbot, tmp_path, 
     assert ProjectRole.VIEWER not in EmbeddedProjectService(service.data_dir).project_roles(project.id, target.id)
 
 
+def test_remote_role_button_uses_server_login(qtbot, tmp_path, desktop_acting_role):
+    from kraken_hub.application.remote_error import RemoteServerError
+    from kraken_hub.composition.catalog import DualCatalogService
+    from kraken_manager.presentation.qt.models import ProjectListItem
+    from kraken_manager.presentation.qt.pages import ProjectCatalogPage
+
+    local = _service(tmp_path)
+    local_session = local.create_initial_account("local", "Local", "")
+    remote_actor = Principal.local(subject="remote", display_name="Remote owner")
+    project = ProjectListItem("remote-project", "Remote project", 1, 1)
+    catalog = DualCatalogService(local)
+    catalog.remote = SimpleNamespace(
+        auth=SimpleNamespace(principal=remote_actor),
+        get_project=lambda *args, **kwargs: SimpleNamespace(id=project.project_id, name=project.name),
+        list_principals=lambda: (remote_actor,),
+        project_roles_by_principal=lambda _: {str(remote_actor.id): {ProjectRole.ADMIN}},
+    )
+    catalog._remote_ids.add(project.project_id)
+    controller = object.__new__(DesktopController)
+    controller.shell = QDialog()
+    qtbot.addWidget(controller.shell)
+    controller.session = local_session
+    controller.service = catalog
+    page = ProjectCatalogPage(parent=controller.shell)
+    page.project_model.replace_items([project])
+    page.project_list.setCurrentIndex(page.project_model.index(0, 0))
+    page.participantsRequested.connect(controller.manage_project_participants)
+
+    def inspect(dialog):
+        assert dialog.acting.currentData() == ProjectRole.ADMIN
+        assert catalog.remote.acting_role == ProjectRole.ADMIN.value
+
+    modal_action(qtbot, page.participants_button.click, RoleManagementDialog, inspect)
+
+    def unavailable(_project_id):
+        raise RemoteServerError("HTTP 503")
+
+    catalog.remote.project_roles_by_principal = unavailable
+    errors = []
+    controller._error = errors.append
+    page.participants_button.click()
+    assert len(errors) == 1 and "HTTP 503" in errors[0]
+
+
 def test_performer_add_button_persists_and_reopens(qtbot, tmp_path):
     service = _service(tmp_path)
     panel = _performer_panel(service)
@@ -323,14 +367,32 @@ def test_statistics_calculate_and_export_buttons_use_real_history(qtbot, tmp_pat
         qtbot.waitUntil(lambda: panel._report_worker is None, timeout=10000)
         combo = panel.findChild(QComboBox, "statisticsProjectFilter")
         combo.setCurrentIndex(combo.findData(str(project.id)))
+        def forbid_global(**kwargs):
+            raise AssertionError("A selected-project report must not read all projects")
+
+        monkeypatch.setattr(service, "activity_records", forbid_global)
         click("Обновить")
         assert panel.findChild(QTableWidget, "statisticsSummary").item(0, 1).text() == "2"
+        # Exports of the displayed report must retain its captured event set.
+        from datetime import UTC, datetime
+        from kraken_manager.infrastructure.filesystem import FilesystemEventStore
+
+        FilesystemEventStore(service.catalog_root, project.id).append(
+            "late-statistics", expected_revision=0,
+            events=[{"event_id": "after-calculation", "event_type": "artifact.imported",
+                     "payload": {}, "recorded_at": datetime.now(UTC).isoformat()}],
+        )
+        def forbid_reread(*args, **kwargs):
+            raise AssertionError("Export must reuse the calculated event snapshot")
+
+        monkeypatch.setattr(service, "history", forbid_reread)
         export = next(button for button in panel.findChildren(QPushButton) if button.text() == "Экспорт")
         for action in export.menu().actions():
             assert action.isEnabled()
             action.trigger()
             qtbot.waitUntil(lambda: panel._report_worker is None, timeout=10000)
         assert (tmp_path / "kraken-report.csv").stat().st_size > 100
+        assert "after-calculation" not in (tmp_path / "kraken-report.csv").read_text(encoding="utf-8")
         workbook = load_workbook(tmp_path / "kraken-report.xlsx", read_only=True)
         assert workbook.sheetnames
         workbook.close()

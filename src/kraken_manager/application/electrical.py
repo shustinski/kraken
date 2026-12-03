@@ -37,7 +37,7 @@ class ElectricalService:
 
     def load(self, project_id):
         self.physical._project(project_id)
-        events = self.events.load_stream(self.stream(project_id))
+        events = self.events.load_stream(self.stream(project_id), latest_only=True)
         if not events:
             return ElectricalModel(str(project_id))
         model = ElectricalModel.from_dict(events[-1].payload)

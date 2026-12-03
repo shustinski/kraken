@@ -14,7 +14,6 @@ from kraken_manager.application.errors import AuthorizationError
 from kraken_manager.application.work_order_lifecycle import record_work_order
 from kraken_manager.infrastructure.work_package import (
     WorkIssueRequest,
-    latest_dataset_version,
     package_has_result,
     place_work_order,
     selection_from_coordinates,
@@ -67,14 +66,26 @@ class IssueWorkMixin:
             self._translate_lifecycle_error(error)
             raise
 
+    def get_work_order(self, project_id: str, order_id: str) -> dict[str, Any] | None:
+        try:
+            identifier = validate_uuid(order_id)
+        except ValueError:
+            return None
+        order = self.projections.get_work_order(identifier)
+        return encode_model(order) if order is not None and str(order.project_id) == project_id else None
+
+    def get_performer(self, performer_id: str) -> dict[str, Any] | None:
+        performer = self.performer_store.get(PerformerId(validate_uuid(performer_id))) if self.performer_store else None
+        return encode_model(performer) if performer is not None else None
+
+    def file_work_job_ids(self, project_id, job_ids):
+        return sorted(self.projections.file_work_job_ids(_project_id(project_id), job_ids))
+
     def list_work_orders(self, project_id: str, assignee_ids: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
         project = self.projections.get_project(_project_id(project_id))
         if project is None:
             raise NotFoundError("Project was not found")
-        allowed = None if assignee_ids is None else {str(item) for item in assignee_ids}
-        orders = self.projections.list_work_orders(project.id)
-        if allowed is not None:
-            orders = tuple(order for order in orders if str(order.assignee_id) in allowed)
+        orders = self.projections.list_work_orders(project.id, assignee_ids=assignee_ids)
         return [encode_model(order) for order in orders]
 
     @guarded_storage
@@ -164,14 +175,9 @@ class IssueWorkMixin:
         performer = self.performer_store.get(PerformerId(str(payload.get("assignee_id", ""))))
         if performer is None or not performer.active:
             raise ValidationError("Исполнитель не найден или архивирован")
-        existing = next(
-            (
-                order
-                for order in self.projections.list_work_orders(project.id)
-                if order.idempotency_key and order.idempotency_key == context.idempotency_key
-            ),
-            None,
-        )
+        existing = next(iter(self.projections.list_work_orders(
+            project.id, idempotency_key=context.idempotency_key,
+        )), None)
         if existing is not None:
             if self.events.find_by_idempotency_key(project.id, context.idempotency_key):
                 return encode_model(self._record_work(project, context, "issue", lambda _projections: existing, command=payload))
@@ -194,10 +200,8 @@ class IssueWorkMixin:
                 return projections.get_active_artifact_version(series_id)
 
             def current_dataset():
-                return latest_dataset_version(
-                    projections.list_artifact_series(project.id, layer_id=layer.id),
-                    projections.list_artifact_versions,
-                )
+                rows = projections.artifact_version_catalog(project.id, "dataset", layer_id=layer.id)
+                return rows[0][2] if rows else None
             return place_work_order(
                 WorkIssueRequest(
                     project=project,

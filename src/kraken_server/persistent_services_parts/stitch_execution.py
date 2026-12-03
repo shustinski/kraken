@@ -147,12 +147,14 @@ class StitchExecutionMixin:
         if self.agent_gateway is None or not hasattr(self.agent_gateway, "submit_stitch"):
             return 0
         count = 0
-        for project in self.projections.list_projects(include_archived=True):
+        for project_id in self.events.stitch_project_ids():
             try:
-                self.dispatch_stitch_project(str(project.id))
+                # Imported/failed/cancelled intents and archived projects still
+                # reconcile or cancel their durable Agent queue entries.
+                self.dispatch_stitch_project(project_id)
                 count += 1
             except Exception:
-                logging.getLogger(__name__).exception("Stitch dispatch intent remains pending: %s", project.id)
+                logging.getLogger(__name__).exception("Stitch dispatch intent remains pending: %s", project_id)
         return count
 
     def import_stitch_agent_result(self, job_id, agent):

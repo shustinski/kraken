@@ -19,9 +19,7 @@ class WorkspaceLayerDeletionStorage:
         return self._files is not None and self._files.registry.get_layer(project_id, layer_id) is not None
 
     def has_running_runs(self, project_id, layer_id):
-        return self._files is not None and any(
-            run.state.value == "running" for run in self._files.registry.list_runs(project_id, layer_id)
-        )
+        return self._files is not None and self._files.registry.has_running_runs(project_id, layer_id)
 
     def stage(self, project_id, layer_id, delete_id):
         files = self._files

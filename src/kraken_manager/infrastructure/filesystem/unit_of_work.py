@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from kraken_manager.domain.events import EventEnvelope
+from kraken_manager.domain.events import ActorSnapshot, EventEnvelope
 
 from kraken_manager.infrastructure.blob import FilesystemBlobStore
 
@@ -47,16 +47,38 @@ class _StagedEventStore:
         *,
         after_revision: int = 0,
         as_of: datetime | None = None,
+        event_types: tuple[str, ...] | None = None,
+        latest_only: bool = False,
+        payload_match: tuple[str, str] | None = None,
+        through_revision: int | None = None,
     ) -> tuple[EventEnvelope, ...]:
-        persisted = self.backing.load_stream(stream_id, after_revision=after_revision, as_of=as_of)
         pending = tuple(
             event
             for event in self._pending
             if event.stream_id == stream_id
             and event.revision > after_revision
+            and (through_revision is None or event.revision <= through_revision)
+            and (event_types is None or event.event_type in event_types)
+            and (payload_match is None or event.payload.get(payload_match[0]) == payload_match[1])
             and (as_of is None or event.recorded_at <= as_of)
         )
+        if latest_only and pending:
+            return pending[-1:]
+        persisted = self.backing.load_stream(stream_id, after_revision=after_revision, as_of=as_of,
+                                             event_types=event_types, through_revision=through_revision,
+                                             latest_only=latest_only, payload_match=payload_match)
         return persisted + pending
+
+    def stitch_request_actor(self, project_id: str, job_id: str, actor_id: str) -> ActorSnapshot | None:
+        persisted = self.backing.stitch_request_actor(project_id, job_id, actor_id)
+        if persisted is not None or str(project_id) != self.backing.project_id:
+            return persisted
+        for event in self._pending:
+            if (event.stream_id == f"multilayer:{project_id}" and event.actor is not None
+                    and str(event.actor.principal_id) == str(actor_id)
+                    and any(render["job_id"] == job_id for render in event.payload["model"].get("stitch_renders", ()))):
+                return event.actor
+        return None
 
     def find_by_idempotency_key(self, project_id: Any, idempotency_key: str) -> tuple[EventEnvelope, ...]:
         persisted = self.backing.find_by_idempotency_key(project_id, idempotency_key)
@@ -158,6 +180,14 @@ class _StagedProjectionStore:
             as_of=as_of,
         )
 
+    def layer_names(self, project_id: Any, layer_ids: tuple[str, ...]) -> dict[str, str]:
+        names = self.backing.layer_names(project_id, layer_ids)
+        selected = set(layer_ids)
+        for (kind, identifier), (layer, _) in self._current.items():
+            if kind == "layer" and identifier in selected and str(layer.project_id) == str(project_id):
+                names[identifier] = layer.name
+        return names
+
     def save_layer(self, layer: Any) -> None:
         self._save("layer", layer)
 
@@ -165,21 +195,40 @@ class _StagedProjectionStore:
         return self._get("representation", representation_id, as_of=as_of)
 
     def list_representations(
-        self, layer_id: Any, *, include_archived: bool = False, as_of: datetime | None = None
+        self, layer_id: Any, *, include_archived: bool = False, as_of: datetime | None = None,
+        kind: str | None = None, source_image_representation_id: str | None = None, purpose: str | None = None,
     ) -> tuple[Any, ...]:
-        return self._merge_list(
+        merged = self._merge_list(
             "representation",
-            self.backing.list_representations(layer_id, include_archived=True, as_of=as_of),
+            self.backing.list_representations(
+                layer_id, include_archived=True, as_of=as_of, kind=kind,
+                source_image_representation_id=source_image_representation_id, purpose=purpose,
+            ),
             lambda model: str(model.layer_id) == str(layer_id),
             include_archived=include_archived,
             as_of=as_of,
         )
+        return tuple(model for model in merged
+                     if (kind is None or model.kind == kind)
+                     and (purpose is None or model.purpose == purpose)
+                     and (source_image_representation_id is None
+                          or str(model.source_image_representation_id) == str(source_image_representation_id)))
 
     def save_representation(self, representation: Any) -> None:
         self._save("representation", representation)
 
     def get_artifact_series(self, series_id: Any, *, as_of: datetime | None = None) -> Any | None:
         return self._get("artifact_series", series_id, as_of=as_of)
+
+    def frame_series_ids(self, project_id, frame_ids) -> dict[str, str]:
+        wanted = set(frame_ids)
+        result = self.backing.frame_series_ids(project_id, wanted)
+        for (kind, identifier), (model, _) in self._current.items():
+            if kind == "artifact_series":
+                result.pop(identifier, None)
+                if model.project_id == project_id and model.frame_id in wanted and not model.archived:
+                    result[identifier] = str(model.frame_id)
+        return result
 
     def save_artifact_series(self, series: Any) -> None:
         self._save("artifact_series", series)
@@ -213,6 +262,16 @@ class _StagedProjectionStore:
 
     def get_plugin_job(self, job_id: Any, *, as_of: datetime | None = None) -> Any | None:
         return self._get("plugin_job", job_id, as_of=as_of)
+
+    def has_unfinished_plugin_jobs(self, project_id, layer_id=None) -> bool:
+        staged = []
+        for (kind, identifier), (job, _) in self._current.items():
+            if kind == "plugin_job":
+                if (job.project_id == project_id and (layer_id is None or job.layer_id == layer_id)
+                        and job.state.value not in {"succeeded", "failed", "cancelled"}):
+                    return True
+                staged.append(identifier)
+        return self.backing.has_unfinished_plugin_jobs(project_id, layer_id, exclude_ids=staged)
 
     def list_plugin_jobs(
         self, project_id: Any, *, as_of: datetime | None = None
@@ -254,13 +313,15 @@ class _StagedProjectionStore:
         project_id: Any,
         *,
         layer_id: Any | None = None,
+        frame_ids: tuple[str, ...] | None = None,
         as_of: datetime | None = None,
     ) -> tuple[Any, ...]:
-        return self._merge_list(
+        values = self._merge_list(
             "review_batch",
             self.backing.list_review_batches(
                 project_id,
                 layer_id=layer_id,
+                frame_ids=frame_ids,
                 as_of=as_of,
             ),
             lambda model: (
@@ -270,6 +331,8 @@ class _StagedProjectionStore:
             include_archived=True,
             as_of=as_of,
         )
+        return tuple(model for model in values
+                     if frame_ids is None or any(str(item.frame_id) in frame_ids for item in model.items))
 
     def get_note(self, note_id: str, *, as_of: datetime | None = None) -> Any | None:
         return self._get("note", note_id, as_of=as_of)

@@ -24,6 +24,18 @@ def register(ctx: HttpContext) -> None:
     project_reader = ctx.project_reader
     command_context = ctx.command_context
 
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/layers/{{layer_id}}")
+    def get_layer(
+        project_id: str,
+        layer_id: str,
+        include_archived: bool = False,
+        as_of: datetime | None = None,
+        _: SessionPrincipal = Depends(project_reader),
+    ) -> dict[str, Any]:
+        return backend.get_layer(
+            project_id, layer_id, include_archived=include_archived, as_of=as_of
+        )
+
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/layers")
     def list_layers(
         project_id: str,

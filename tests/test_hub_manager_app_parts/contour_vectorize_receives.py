@@ -27,6 +27,10 @@ def test_contour_vectorize_receives_staged_base_layer_path(tmp_path: Path) -> No
         data_dir = tmp_path
 
         @staticmethod
+        def get_representation(_project_id, _representation_id, **_kwargs):
+            return representation
+
+        @staticmethod
         def list_representations(_project_id, _layer_id):
             return (representation,)
 

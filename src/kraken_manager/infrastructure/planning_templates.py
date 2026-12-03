@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from kraken_manager.application.planning_templates import WorkTemplateService
 from kraken_manager.domain.planning_templates import (
     TemplateCriterion,
     TemplateDependency,
@@ -34,21 +35,6 @@ def decode_template_definition(definition, *, template_id, project_id, version):
 
 
 def list_templates(events, project_id):
-    from kraken_manager.domain.planning_templates import WorkPlanTemplate
-
-    latest = {}
-    if hasattr(events, "list_project_events"):
-        position = 0
-        while True:
-            batch = events.list_project_events(project_id, after_position=position, limit=1000)
-            if not batch:
-                break
-            for position, event in batch:
-                if event.stream_id.startswith("work-template:"):
-                    latest[event.stream_id] = event.payload
-    else:
-        for event in events.iter_project():
-            if event.stream_id.startswith("work-template:"):
-                latest[event.stream_id] = event.data["payload"]
-    result = (WorkPlanTemplate.from_dict(payload) for payload in latest.values())
+    payloads = events.latest_project_payloads(project_id, stream_prefix="work-template:", event_types=(WorkTemplateService.PUBLISHED_EVENT,))
+    result = (WorkPlanTemplate.from_dict(payload) for payload in payloads)
     return tuple(sorted((t for t in result if t.project_id == str(project_id)), key=lambda t: (t.title, t.id)))

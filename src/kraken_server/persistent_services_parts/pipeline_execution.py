@@ -3,6 +3,7 @@
 import logging
 
 from kraken_manager.infrastructure.pipeline_runtime import PipelineRuntime
+from kraken_manager.domain.project import ProjectState, StructureState
 from .layer_source_scan import SystemClock
 
 
@@ -46,21 +47,21 @@ class PipelineExecutionMixin:
         if getattr(self, "_submit_plugin_job", None) is None and not hasattr(getattr(self, "agent_gateway", None), "submit_stitch"):
             return 0
         count = 0
-        for project in self.list_projects():
-            project_id = str(project["project_id"])
-            for layer in self.projections.list_layers(project_id):
-                events = self.events.load_stream(f"layer-pipeline:{layer.id}")
-                event = next((e for e in reversed(events) if e.event_type == "LayerPipelineWorkflowV1"), None)
-                if event is None:
+        for event in self.events.latest_pipeline_workflows():
+            project_id = str(event.project_id)
+            layer_id = event.stream_id.removeprefix("layer-pipeline:")
+            try:
+                project = self.projections.get_project(project_id)
+                if project is None or project.state is not ProjectState.ACTIVE:
+                    continue
+                layer = self.projections.get_layer(layer_id)
+                if (layer is None or str(layer.project_id) != project_id
+                        or layer.state is StructureState.ARCHIVED):
                     continue
                 state = event.payload["workflow"]
-                # Completed runs are also checked for subsequently stale inputs.
-                if state["status"] in {"draft", "cancelled"}:
-                    continue
-                try:
-                    actor = self._actor(state["actor_id"])
-                    self._layer_runtime().tick(project_id, str(layer.id), principal=actor)
-                    count += 1
-                except Exception:
-                    logging.getLogger(__name__).exception("Pipeline cycle failed for layer %s", layer.id)
+                actor = self._actor(state["actor_id"])
+                self._layer_runtime().tick(project_id, layer_id, principal=actor)
+                count += 1
+            except Exception:
+                logging.getLogger(__name__).exception("Pipeline cycle failed for layer %s", layer_id)
         return count

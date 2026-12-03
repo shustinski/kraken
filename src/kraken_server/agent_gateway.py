@@ -422,6 +422,15 @@ class PostgresAgentGateway:
                 self.jobs.c.project_id == project_id))
             return {str(row[0]): dict(row[1] or {}) for row in rows}
 
+    def job_execution_state(self, project_id: str, job_id: str) -> dict[str, Any]:
+        import sqlalchemy as sa
+
+        with self.engine.connect() as connection:
+            snapshot = connection.execute(sa.select(self.jobs.c.execution_state).where(
+                self.jobs.c.project_id == project_id, self.jobs.c.job_id == job_id,
+            )).scalar_one_or_none()
+        return dict(snapshot or {})
+
     def heartbeat(self, job_id: str, agent: AgentIdentity, *, seconds: int = 60, telemetry: Any = None) -> str:
         import sqlalchemy as sa
 
@@ -476,9 +485,16 @@ class PostgresAgentGateway:
         import sqlalchemy as sa
 
         now = datetime.now(UTC)
+        host_id = self.jobs.c.telemetry["sample"]["host_id"].as_string()
+        received_at = sa.cast(self.jobs.c.telemetry["received_at"].as_string(), sa.DateTime(timezone=True))
         with self.engine.connect() as connection:
             packets = (
-                connection.execute(sa.select(self.jobs.c.telemetry).where(self.jobs.c.telemetry.is_not(None)))
+                connection.execute(
+                    sa.select(self.jobs.c.telemetry)
+                    .where(self.jobs.c.telemetry.is_not(None), host_id.is_not(None))
+                    .distinct(host_id)
+                    .order_by(host_id, received_at.desc(), self.jobs.c.job_id)
+                )
                 .scalars()
                 .all()
             )
@@ -488,18 +504,14 @@ class PostgresAgentGateway:
                 continue
             received = datetime.fromisoformat(packet["received_at"])
             identifier = packet["sample"]["host_id"]
-            if identifier not in hosts or received > hosts[identifier][0]:
-                age = max(0, (now - received).total_seconds())
-                hosts[identifier] = (
-                    received,
-                    {
-                        **packet,
-                        "age_seconds": age,
-                        "stale": age > 120,
-                        "attribution": "authenticated_agent_report_whole_host",
-                    },
-                )
-        return tuple(hosts[key][1] for key in sorted(hosts))
+            age = max(0, (now - received).total_seconds())
+            hosts[identifier] = {
+                **packet,
+                "age_seconds": age,
+                "stale": age > 120,
+                "attribution": "authenticated_agent_report_whole_host",
+            }
+        return tuple(hosts[key] for key in sorted(hosts))
 
     def admission_reason(self, job_id: str) -> str | None:
         import sqlalchemy as sa

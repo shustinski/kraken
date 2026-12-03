@@ -87,8 +87,8 @@ def test_remote_workflow_uses_signal_and_incremental_history(qtbot, tmp_path, mo
         return tuple(Positioned(event, index + 1) for index, event in enumerate(original_history(project_id)))
 
     monkeypatch.setattr(local, "history", history)
-    monkeypatch.setattr(local, "history_since", lambda project_id, position:
-                        incremental_reads.append((project_id, position)) or (), raising=False)
+    monkeypatch.setattr(local, "history_since", lambda project_id, position, *, scope_id:
+                        incremental_reads.append((project_id, position, scope_id)) or (), raising=False)
     bus = RemoteChangeBus()
     bus.status = "synchronized"
     dialog = LayerPipelineDialog(local, actor, project.id, layer.id, change_bus=bus)
@@ -103,6 +103,7 @@ def test_remote_workflow_uses_signal_and_incremental_history(qtbot, tmp_path, mo
     wait_done(qtbot, dialog)
     assert len(full_reads) == baseline
     assert incremental_reads[0][1] > 0
+    assert incremental_reads[0][2] == str(layer.id)
     dialog.close()
     bus.statusChanged.emit("reconnecting")
     assert not dialog._timer.isActive()

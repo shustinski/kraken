@@ -15,6 +15,8 @@ from kraken_manager.presentation.qt.models import ProjectListItem
 class RenameProjectMixin:
     def refresh_projects(self) -> None:
         label_for = getattr(self.service, "project_storage_label", None)
+        # Background job recovery/polling consumes _known_projects, including
+        # archived projects. Visibility must not narrow that reconciliation set.
         projects = tuple(self.service.list_projects(include_archived=True))
         self._known_projects = projects
         show_archived = self.catalog_page.show_archived_check.isChecked()

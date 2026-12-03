@@ -58,31 +58,44 @@ class PluginJobsMixin:
 
         store = FilesystemEventStore(self.catalog_root, str(project_id))
         events = []
-        for stored in store.iter_project(event_types=event_types):
+        for stored in store.iter_project(event_types=event_types, as_of=as_of):
             event = store._decode(stored)
             if isinstance(event, StoredEvent):
                 event = GenericHistoryEvent.from_stored(event)
             if scope_id is not None and not event_mentions(event, scope_id):
                 continue
-            if as_of is None or event.recorded_at <= as_of:
-                events.append(event)
+            events.append(event)
         return tuple(events)
 
-    def activity_records(self) -> tuple[ActivityRecord, ...]:
+    def activity_records(
+        self, *, project_id: ProjectId | str | None = None, as_of: datetime | None = None,
+    ) -> tuple[ActivityRecord, ...]:
+        identifiers = (project_id,) if project_id is not None else (
+            project.id for project in self.list_projects(include_archived=True)
+        )
         records = [
             ActivityRecord.from_event(event)
-            for project in self.list_projects(include_archived=True)
-            for event in self.history(project.id)
+            for identifier in identifiers
+            for event in self.history(identifier, as_of=as_of)
         ]
         return tuple(sorted(records, key=lambda item: (item.recorded_at, item.event_id)))
+
+    def recent_audit_rows(self, projects, *, limit=500):
+        from heapq import nlargest
+
+        rows = ((project.name, timestamp, kind, actor)
+                for project in projects
+                for timestamp, kind, actor in FilesystemEventStore(
+                    self.catalog_root, str(project.id),
+                ).recent_audit_rows(limit))
+        return nlargest(limit, rows, key=lambda row: row[1])
 
     def active_review_batches(self) -> tuple[ReviewBatch, ...]:
         batches: dict[str, ReviewBatch] = {}
         for project in self.list_projects(include_archived=True):
             projection = self._projection(project.id)
-            for layer in projection.list_layers(project.id, include_archived=True):
-                for batch in projection.list_active_review_batches(project.id, layer.id):
-                    batches[str(batch.id)] = batch
+            for batch in projection.list_project_active_review_batches(project.id, include_archived_layers=True):
+                batches[str(batch.id)] = batch
         return tuple(sorted(batches.values(), key=lambda item: (item.due_at is None, item.due_at, str(item.id))))
 
     def review_batches(self, *, projects: Iterable[object] | None = None) -> tuple[ReviewBatch, ...]:
@@ -132,7 +145,7 @@ class PluginJobsMixin:
             return None
         removed = any(
             event.payload.get("remove_task") and str(event.payload.get("plugin_job_id", "")) == str(job.id)
-            for event in self.history(project_id, event_types=("LayerPipelineActionRemoved",))
+            for event in self.history(project_id, event_types=("LayerPipelineActionRemoved",), scope_id=str(job.id))
         )
         if removed:
             return None

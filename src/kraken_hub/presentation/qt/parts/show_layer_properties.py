@@ -17,14 +17,7 @@ from kraken_hub.presentation.qt.parts.event_matches_node import (
 
 class ShowLayerPropertiesMixin:
     def _show_layer_properties(self, layer_id: str) -> None:
-        layer = next(
-            (
-                item
-                for item in self.service.list_layers(self._project_id)
-                if str(item.id) == str(layer_id)
-            ),
-            None,
-        )
+        layer = self.service.get_layer(self._project_id, layer_id)
         if layer is None:
             self._error("Слой больше не доступен")
             return
@@ -87,18 +80,7 @@ class ShowLayerPropertiesMixin:
             from datetime import datetime
 
             moment = datetime.fromisoformat(entry.recorded_at)
-            value = next(
-                (
-                    candidate
-                    for candidate in self.service.list_layers(
-                        self._project_id,
-                        as_of=moment,
-                        include_archived=True,
-                    )
-                    if candidate.id == layer.id
-                ),
-                None,
-            )
+            value = self.service.get_layer(self._project_id, layer.id, as_of=moment, include_archived=True)
             if value is None:
                 return None
             return ObjectPropertiesSnapshot(

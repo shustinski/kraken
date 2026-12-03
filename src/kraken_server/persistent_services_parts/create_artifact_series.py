@@ -12,7 +12,7 @@ from kraken_manager.application.dto import (
 from kraken_manager.application.errors import (
     ConflictError as ApplicationConflictError,
 )
-from kraken_manager.domain.artifacts import ArtifactScope, BlobRef
+from kraken_manager.domain.artifacts import ArtifactScope, ArtifactVersion, BlobRef
 from kraken_manager.domain.common import (
     ArtifactSeriesId,
     ArtifactVersionId,
@@ -49,6 +49,20 @@ class CreateArtifactSeriesMixin:
             copied["blob"] = dict(blob)
         return copied
 
+    def artifact_version_by_digest(self, project_id, digest):
+        value = self.projections.artifact_version_by_digest(_project_id(project_id), digest)
+        if value is None:
+            raise NotFoundError("Managed artifact was not found in the project")
+        return encode_model(value)
+
+    def artifact_version_catalog(self, project_id, category, *, layer_id=None):
+        self.get_project(project_id)
+        rows = self.projections.artifact_version_catalog(
+            _project_id(project_id), category,
+            layer_id=None if layer_id is None else validate_uuid(layer_id, field="layer_id"),
+        )
+        return [{"name": name, "layer_id": layer, "version": encode_model(version)} for name, layer, version in rows]
+
     def list_artifact_series(
         self,
         project_id: str,
@@ -56,6 +70,8 @@ class CreateArtifactSeriesMixin:
         layer_id: str | None = None,
         representation_id: str | None = None,
         frame_id: str | None = None,
+        scopes: tuple[str, ...] | None = None,
+        series_ids: tuple[str, ...] | None = None,
         include_archived: bool = False,
     ) -> list[dict[str, Any]]:
         self.get_project(project_id)
@@ -70,7 +86,7 @@ class CreateArtifactSeriesMixin:
                     else RepresentationId(validate_uuid(representation_id, field="representation_id"))
                 ),
                 frame_id=None if frame_id is None else FrameId(validate_uuid(frame_id, field="frame_id")),
-                include_archived=include_archived,
+                scopes=scopes, series_ids=series_ids, include_archived=include_archived,
             )
         ]
 

@@ -10,7 +10,6 @@ from kraken_core.analysis_run_protocol import (
     AnalysisSourceBinding,
     payload_sha256,
 )
-from kraken_manager.domain.project import RepresentationKind
 
 
 class AnalysisFramesMixin:
@@ -26,27 +25,23 @@ class AnalysisFramesMixin:
         raw_bindings = configuration.get("bindings")
         if not isinstance(raw_bindings, dict):
             raise ValueError("Некорректные привязки моделей A/B/C")
-        representations = {
-            str(item.id): item
-            for item in self.service.list_representations(project_id, layer_id)
-        }
-        resolved: dict[str, tuple[object, dict[tuple[int, int], object]]] = {}
+        resolved = {}
+        by_representation = {}
         source_bindings: list[AnalysisSourceBinding] = []
         for key, identifier_value in raw_bindings.items():
             identifier = str(identifier_value)
-            representation = representations.get(identifier)
-            if representation is None or representation.kind is not RepresentationKind.IMAGE:
+            if identifier not in by_representation:
+                by_representation[identifier] = self.service.analysis_frame_versions(
+                    project_id, layer_id, identifier, coordinates,
+                )
+            representation, cells = by_representation[identifier]
+            if representation is None:
                 raise ValueError(f"Модель {key} не является доступным изображением этого слоя")
-            cells = {
-                (item.x, item.y): item
-                for item in self.service.frame_cells(project_id, layer_id, identifier)
-            }
-            selected_cells = [cells.get(coordinate) for coordinate in coordinates]
-            missing = [coordinate for coordinate, cell in zip(coordinates, selected_cells, strict=True) if cell is None]
+            missing = [coordinate for coordinate in coordinates if coordinate not in cells]
             if missing:
                 preview = ", ".join(f"({x}, {y})" for x, y in missing[:5])
                 raise ValueError(f"У модели {key} нет {len(missing)} выбранных кадров: {preview}")
-            digests = [str(cell.sha256) for cell in selected_cells if cell is not None]
+            digests = [str(cells[coordinate][1].sha256) for coordinate in coordinates]
             source_bindings.append(
                 AnalysisSourceBinding(
                     binding_key=str(key),
@@ -62,13 +57,10 @@ class AnalysisFramesMixin:
             artifacts: list[AnalysisArtifactInput] = []
             frame_id = ""
             for key, (representation, cells) in resolved.items():
-                cell = cells[(x, y)]
-                if frame_id and frame_id != cell.frame_id:
+                selected_id, version_item = cells[(x, y)]
+                if frame_id and frame_id != selected_id:
                     raise ValueError(f"Привязки моделей расходятся по идентификатору кадра ({x}, {y})")
-                frame_id = cell.frame_id
-                version_item = self.service.get_artifact_version(project_id, cell.artifact_version_id)
-                if version_item is None:
-                    raise ValueError(f"Версия артефакта для кадра ({x}, {y}) больше недоступна")
+                frame_id = selected_id
                 suffix = Path(version_item.filename).suffix.lower()
                 artifacts.append(
                     AnalysisArtifactInput(

@@ -216,6 +216,10 @@ class PostgresEventStore:
         *,
         after_revision: int = 0,
         as_of: datetime | None = None,
+        event_types: tuple[str, ...] | None = None,
+        latest_only: bool = False,
+        payload_match: tuple[str, str] | None = None,
+        through_revision: int | None = None,
     ) -> tuple[EventEnvelope, ...]:
         sa, _ = _sqlalchemy()
         statement = sa.select(self.events).where(
@@ -224,7 +228,17 @@ class PostgresEventStore:
         )
         if as_of is not None:
             statement = statement.where(self.events.c.recorded_at <= as_of)
-        statement = statement.order_by(self.events.c.revision)
+        if event_types is not None:
+            statement = statement.where(self.events.c.event_type.in_(event_types))
+        if payload_match is not None:
+            key, value = payload_match
+            statement = statement.where(self.events.c.payload[key].as_string() == value)
+        if through_revision is not None:
+            statement = statement.where(self.events.c.revision <= through_revision)
+        if latest_only:
+            statement = statement.order_by(self.events.c.revision.desc()).limit(1)
+        else:
+            statement = statement.order_by(self.events.c.revision)
         with self._scope() as connection:
             rows = connection.execute(statement).mappings().all()
         return tuple(_event_from_row(row) for row in rows)
@@ -361,6 +375,185 @@ class PostgresEventStore:
         if row is None:
             return None
         return int(row["position"]), _event_from_row(row)
+
+    def _latest_karakal_statement(self, project_id, layer_id, *, as_of=None):
+        sa, _ = _sqlalchemy()
+        statement = sa.select(self.events).where(
+            self.events.c.project_id == str(project_id),
+            self.events.c.event_type == "KarakalAnalysisPublished",
+            self.events.c.payload["layer_id"].as_string() == str(layer_id),
+        )
+        if as_of is not None:
+            statement = statement.where(self.events.c.recorded_at <= as_of)
+        return statement.order_by(self.events.c.position.desc()).limit(1)
+
+    def latest_karakal_event(self, project_id, layer_id, *, as_of=None):
+        with self._scope() as connection:
+            row = connection.execute(self._latest_karakal_statement(project_id, layer_id, as_of=as_of)).mappings().first()
+        return None if row is None else _event_from_row(row)
+
+    def karakal_frame_confidence(self, project_id, layer_id, frame_ids, *, as_of=None):
+        selected = tuple(set(frame_ids))
+        if not selected:
+            return {}
+        sa, _ = _sqlalchemy()
+        latest = self._latest_karakal_statement(project_id, layer_id, as_of=as_of).subquery()
+        with self._scope() as connection:
+            values = latest.c.payload["frame_confidence"]
+            if connection.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+                entries = sa.func.jsonb_each_text(sa.cast(values, JSONB)).table_valued("key", "value")
+                matches = entries.c.key == sa.any_(sa.cast(list(selected), ARRAY(sa.Text)))
+            else:
+                import json
+                entries = sa.func.json_each(values).table_valued("key", "value")
+                requested = sa.func.json_each(json.dumps(selected)).table_valued("value")
+                matches = entries.c.key.in_(sa.select(requested.c.value))
+            statement = sa.select(entries.c.key, entries.c.value).select_from(latest.join(entries, sa.true()))
+            rows = connection.execute(statement.where(matches)).all()
+        return {str(key): float(value) for key, value in rows}
+
+    def accepted_review_versions(self, project_id, version_ids, *, as_of=None):
+        selected = set(version_ids)
+        if not selected:
+            return set()
+        sa, _ = _sqlalchemy()
+        candidates = self.events.c.payload["candidate_version_ids"]
+        statement = sa.select(candidates).where(
+            self.events.c.project_id == str(project_id), self.events.c.event_type == "ReviewBatchAccepted",
+        )
+        if as_of is not None:
+            statement = statement.where(self.events.c.recorded_at <= as_of)
+        with self._scope() as connection:
+            if connection.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+                statement = statement.where(sa.cast(candidates, JSONB).has_any(sa.cast(list(selected), ARRAY(sa.Text))))
+            rows = connection.execute(statement).scalars().all()
+        return {str(identifier) for values in rows if values is not None for identifier in values if identifier in selected}
+
+    def latest_project_payloads(self, project_id, *, stream_prefix, event_types, fields=()):
+        sa, _ = _sqlalchemy()
+        e = self.events
+        heads = sa.select(e.c.stream_id, sa.func.max(e.c.revision).label("revision")).where(
+            e.c.project_id == str(project_id), e.c.stream_id.startswith(stream_prefix),
+            e.c.event_type.in_(event_types),
+        ).group_by(e.c.stream_id).subquery()
+        columns = [e.c.payload[path].as_string().label(path[-1]) for path in fields] or [e.c.payload]
+        query = sa.select(*columns).join(heads, sa.and_(e.c.stream_id == heads.c.stream_id,
+                                                e.c.revision == heads.c.revision))
+        with self._scope() as connection:
+            rows = connection.execute(query)
+            return tuple(dict(row) for row in rows.mappings()) if fields else tuple(rows.scalars())
+
+    def list_quality_issue_events(
+        self, project_id: str, *, frame_id: str | None = None, artifact_version_id: str | None = None,
+    ) -> tuple[EventEnvelope, ...]:
+        """Select current heads before narrowing by a referenced frame or version."""
+        sa, _ = _sqlalchemy()
+        heads = sa.select(
+            self.events.c.stream_id, sa.func.max(self.events.c.revision).label("revision"),
+        ).where(
+            self.events.c.project_id == str(project_id),
+            self.events.c.stream_id.startswith("quality-issue:"),
+        ).group_by(self.events.c.stream_id).subquery()
+        statement = sa.select(self.events).join(heads, sa.and_(
+            self.events.c.stream_id == heads.c.stream_id,
+            self.events.c.revision == heads.c.revision,
+        )).where(self.events.c.project_id == str(project_id))
+        issue = self.events.c.payload["issue"]
+        if frame_id is not None:
+            statement = statement.where(sa.cast(issue["scope"]["frame_ids"], sa.Text).contains(frame_id))
+        if artifact_version_id is not None:
+            statement = statement.where(sa.or_(
+                sa.cast(issue["source_version_ids"], sa.Text).contains(artifact_version_id),
+                sa.cast(issue["correction_version_ids"], sa.Text).contains(artifact_version_id),
+                sa.cast(issue["reviews"], sa.Text).contains(artifact_version_id),
+            ))
+        # JSON text predicates narrow candidates portably; the application checks
+        # exact membership (a review note can also contain a version identifier).
+        with self._scope() as connection:
+            rows = connection.execute(statement).mappings().all()
+        return tuple(_event_from_row(row) for row in rows)
+
+    def stitch_request_actor(self, project_id: str, job_id: str, actor_id: str) -> ActorSnapshot | None:
+        """Original matching actor snapshot, without transferring physical-model history."""
+        sa, _ = _sqlalchemy()
+        renders = self.events.c.payload[("model", "stitch_renders")]
+        if self.engine.dialect.name == "postgresql":
+            items = sa.func.json_array_elements(renders).table_valued("value")
+            identifier = sa.cast(items.c.value, sa.JSON)["job_id"].as_string()
+        else:
+            items = sa.func.json_each(renders).table_valued("value")
+            identifier = sa.func.json_extract(items.c.value, "$.job_id")
+        query = sa.select(self.events.c.actor).where(
+            self.events.c.project_id == str(project_id),
+            self.events.c.stream_id == f"multilayer:{project_id}",
+            self.events.c.actor["principal_id"].as_string() == str(actor_id),
+            sa.select(1).select_from(items).where(identifier == str(job_id)).exists(),
+        ).order_by(self.events.c.revision).limit(1)
+        with self._scope() as connection:
+            actor = connection.execute(query).scalar_one_or_none()
+        return None if actor is None else ActorSnapshot(**actor)
+
+    def latest_pipeline_workflows(self) -> tuple[EventEnvelope, ...]:
+        """Current executable workflow snapshots, including completed stale-input checks."""
+        sa, _ = _sqlalchemy()
+        heads = sa.select(
+            self.events.c.stream_id, sa.func.max(self.events.c.revision).label("revision"),
+        ).where(
+            self.events.c.stream_id.startswith("layer-pipeline:"),
+            self.events.c.event_type == "LayerPipelineWorkflowV1",
+        ).group_by(self.events.c.stream_id).subquery()
+        status = self.events.c.payload["workflow"]["status"].as_string()
+        statement = sa.select(self.events).join(heads, sa.and_(
+            self.events.c.stream_id == heads.c.stream_id,
+            self.events.c.revision == heads.c.revision,
+        )).where(sa.or_(status.not_in(("draft", "cancelled")), status.is_(None)))
+        with self._scope() as connection:
+            rows = connection.execute(statement).mappings().all()
+        return tuple(_event_from_row(row) for row in rows)
+
+    def stitch_project_ids(self) -> tuple[str, ...]:
+        """Projects with current stitch intents, including terminal reconciliation."""
+        sa, _ = _sqlalchemy()
+        heads = sa.select(
+            self.events.c.stream_id, sa.func.max(self.events.c.revision).label("revision"),
+        ).where(
+            self.events.c.stream_id.startswith("multilayer:"),
+        ).group_by(self.events.c.stream_id).subquery()
+        statement = sa.select(self.events.c.project_id).join(heads, sa.and_(
+            self.events.c.stream_id == heads.c.stream_id,
+            self.events.c.revision == heads.c.revision,
+        )).where(sa.func.json_array_length(self.events.c.payload[("model", "stitch_renders")]) > 0).distinct()
+        with self._scope() as connection:
+            return tuple(str(identifier) for identifier in connection.execute(statement).scalars())
+
+    def iter_planning_events(self, project_id, *, event_types, as_of=None, plan_ids=(), layer_ids=()):
+        """Page complete selected plan histories and scoped pipeline facts."""
+        sa, _ = _sqlalchemy()
+        statement = sa.select(self.events).where(
+            self.events.c.project_id == str(project_id), self.events.c.event_type.in_(tuple(event_types)),
+        )
+        pipeline = self.events.c.event_type == "LayerPipelineWorkflowV1"
+        plan_scope = sa.not_(pipeline)
+        if plan_ids:
+            plan_scope = sa.and_(plan_scope, self.events.c.stream_id.in_(tuple(f"work-plan:{value}" for value in plan_ids)))
+        pipeline_scope = pipeline
+        if layer_ids:
+            pipeline_scope = sa.and_(pipeline, self.events.c.payload["workflow"]["layer_id"].as_string().in_(layer_ids))
+        statement = statement.where(sa.or_(plan_scope, pipeline_scope))
+        if as_of is not None:
+            statement = statement.where(self.events.c.recorded_at <= as_of)
+        position = 0
+        while True:
+            page = statement.where(self.events.c.position > position).order_by(self.events.c.position).limit(1000)
+            with self._scope() as connection:
+                rows = connection.execute(page).mappings().all()
+            if not rows:
+                return
+            for row in rows:
+                position = int(row["position"])
+                yield _event_from_row(row)
 
     def list_project_events(
         self,

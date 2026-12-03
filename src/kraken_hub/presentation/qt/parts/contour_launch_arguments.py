@@ -29,27 +29,17 @@ class ContourLaunchArgumentsMixin:
         action: str,
         source_representation_id: str,
     ) -> tuple[tuple[str, ...], dict[str, object]]:
-        representations = self.service.list_representations(
-            self._project_id, layer_id
-        )
         input_representation_id = str(
             node.representation_id or source_representation_id
         )
-        representation = next(
-            (
-                item
-                for item in representations
-                if str(item.id) == input_representation_id
-            ),
-            None,
-        )
+        representation = self.service.get_representation(self._project_id, input_representation_id, layer_id=layer_id)
         if representation is None or representation.kind is not RepresentationKind.IMAGE:
             raise ValueError("выбранный базовый слой изображений не найден")
 
         if not all(
             hasattr(self.service, name)
             for name in (
-                "list_layers",
+                "get_layer",
                 "project_workspace",
                 "layer_file_binding",
                 "begin_derived_run",
@@ -106,14 +96,7 @@ class ContourLaunchArgumentsMixin:
                 },
             )
 
-        layer = next(
-            (
-                value
-                for value in self.service.list_layers(self._project_id)
-                if str(value.id) == str(layer_id)
-            ),
-            None,
-        )
+        layer = self.service.get_layer(self._project_id, layer_id)
         if layer is None:
             raise ValueError("слой больше не доступен")
         workspace = self.service.project_workspace(self._project_id)

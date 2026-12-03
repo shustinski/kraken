@@ -57,7 +57,7 @@ def test_selecting_active_image_refreshes_its_new_vector_representations(qtbot):
     controller = object.__new__(DesktopController)
     controller.service = SimpleNamespace(
         get_project=lambda _id: project,
-        list_layers=lambda _id: (layer,),
+        get_layer=lambda *_args: layer,
         list_representations=lambda *_args: (image,),
     )
     calls = []

@@ -22,12 +22,14 @@ def test_assigned_reviewer_downloads_server_package_without_path_access(tmp_path
     (package / "vectors" / "1_1.cif").write_bytes(b"vector")
 
     class Backend:
-        def list_work_orders(self, project_id, assignee_ids=None):
-            return [dict(id="order", project_id=project_id, placement="server", kind="vector_review",
-                         assignee_id="performer", related_batch_id="batch", destination=str(package))]
+        def get_work_order(self, project_id, order_id):
+            assert order_id == "order"
+            return dict(id="order", project_id=project_id, placement="server", kind="vector_review",
+                         assignee_id="performer", related_batch_id="batch", destination=str(package))
 
-        def list_performers(self, *, include_archived=False):
-            return [dict(id="performer", principal_id="reviewer")]
+        def get_performer(self, performer_id):
+            assert performer_id == "performer"
+            return dict(id="performer", principal_id="reviewer")
 
         def _server_work_directory(self, project_id, batch_id):
             assert (project_id, batch_id) == ("project", "batch")

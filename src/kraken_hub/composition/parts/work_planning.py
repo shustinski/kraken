@@ -8,7 +8,7 @@ from kraken_manager.domain.common import validate_uuid
 from kraken_manager.domain.planning import WorkPlan
 from kraken_manager.domain.project import ProjectState
 from kraken_manager.infrastructure.filesystem import FilesystemEventStore
-from kraken_manager.infrastructure.planning_commands import command_id, decode_arguments, list_plans
+from kraken_manager.infrastructure.planning_commands import command_id, decode_arguments, list_plans, work_plan_choices
 
 
 class WorkPlanningMixin:
@@ -27,6 +27,10 @@ class WorkPlanningMixin:
             )
             unit.commit()
             return result
+
+    def work_plan_choices(self, project_id):
+        self._planning_project(self._projection(project_id), project_id)
+        return work_plan_choices(FilesystemEventStore(self.catalog_root, str(project_id)), str(project_id))
 
     def list_work_plans(self, project_id):
         self._planning_project(self._projection(project_id), project_id)

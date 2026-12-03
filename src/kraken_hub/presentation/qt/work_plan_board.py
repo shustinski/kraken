@@ -72,6 +72,8 @@ class WorkPlanBoardWidget(QWidget):
             self._initial_filters = restored if isinstance(restored, dict) else {}
         except (ValueError, TypeError):
             self._initial_filters = {}
+        self._loaded_catalogs = set()
+        self._refresh_pending = False
         self.report = None
         self._end_follows_now = True
         self._has_plans = False
@@ -362,6 +364,8 @@ class WorkPlanBoardWidget(QWidget):
                 self._capacities = self._capacity_preferences()
             except (ValueError, TypeError):
                 self._capacities = {}
+        self.filters_button.toggled.connect(self._ensure_catalogs)
+        self.tabs.currentChanged.connect(self._ensure_catalogs)
         if refresh_on_init:
             self.refresh()
 
@@ -444,10 +448,11 @@ class WorkPlanBoardWidget(QWidget):
                 request[key] = [selected]
         return request
 
-    def _run(self, call, callback):
+    def _run(self, call, callback, *, disable_controls=True):
         if self._worker is not None:
             return
-        self.controls.setEnabled(False)
+        if disable_controls:
+            self.controls.setEnabled(False)
         worker = _BackgroundCallThread(call, parent=self)
         self._worker = worker
         if self._background_workers is not None:
@@ -467,34 +472,111 @@ class WorkPlanBoardWidget(QWidget):
                 self._background_workers.discard(worker)
             self._worker = None
             self.controls.setEnabled(True)
+            if self._refresh_pending:
+                self._refresh_pending = False
+                self.refresh()
 
         worker.finished.connect(finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()
 
+    def _needed_catalogs(self):
+        if self.filters_button.isChecked():
+            return {"performers", "layers"}
+        return {"performers"} if self.tabs.currentIndex() == 2 else set()
+
+    def _read_catalogs(self, project, needed):
+        catalogs = {}
+        if "performers" in needed:
+            reader = getattr(self.service, "list_project_performers", None)
+            people = (
+                self.service.list_performers(include_archived=True)
+                if reader is None
+                else reader(project, include_archived=True)
+            )
+            catalogs["performers"] = {str(p.id): p.name for p in people}
+        if "layers" in needed:
+            catalogs["layers"] = {
+                str(layer.id): layer.name for layer in self.service.list_layers(project, include_archived=True)
+            }
+        return catalogs
+
+    def _fill_catalogs(self, catalogs):
+        if "performers" in catalogs:
+            self._performer_names = catalogs["performers"]
+            options = [(name, identifier) for identifier, name in self._performer_names.items()]
+            self._fill(self.performers, options, self._t("Все исполнители", "All performers"))
+            self._fill(self.capacity_performer, options)
+        if "layers" in catalogs:
+            self._layer_names = catalogs["layers"]
+            self._fill(
+                self.layers,
+                [(name, identifier) for identifier, name in self._layer_names.items()],
+                self._t("Все слои", "All layers"),
+            )
+
+    def _ensure_catalogs(self, *_):
+        needed = self._needed_catalogs() - self._loaded_catalogs
+        project = self.project.currentData()
+        if not needed or not project or self.report is None:
+            return
+        if self._worker is not None:
+            self._worker.finished.connect(self._ensure_catalogs)
+            return
+
+        def loaded(catalogs):
+            if project != self.project.currentData():
+                return
+            self._fill_catalogs(catalogs)
+            self._loaded_catalogs.update(catalogs)
+            self._capacity_selected()
+
+        self._run(lambda: self._read_catalogs(project, needed), loaded, disable_controls=False)
+
     def refresh(self, *args):
         if self._worker is not None:
+            self._refresh_pending = True
             return
         self.status.setText(self._t("Загрузка работ…", "Loading work…"))
         request = self._request()
         project_id = self._fixed_project or self.project.currentData() or self._initial_filters.get("project_id")
 
+        needed = self._needed_catalogs()
+        if request.get("layer_ids"):
+            needed.add("layers")
+        if request.get("performer_ids"):
+            needed.add("performers")
+
         def load():
-            projects = tuple(self.service.list_projects(include_archived=True))
+            if self._fixed_project:
+                fixed = self.service.get_project(self._fixed_project)
+                projects = () if fixed is None else (fixed,)
+            else:
+                projects = tuple(self.service.list_projects(include_archived=True))
             known_projects = {str(p.id) for p in projects}
             if self._fixed_project and self._fixed_project not in known_projects:
                 raise NotFoundError("The selected project is no longer available")
             chosen = project_id if project_id in known_projects else (str(projects[0].id) if projects else None)
             if not chosen:
                 return projects, (), (), None, None
-            plans = self.service.list_work_plans(chosen)
-            performers = self.service.list_performers(include_archived=True)
-            layers = self.service.list_layers(chosen, include_archived=True)
-            for key, catalog in (("plan_ids", plans), ("performer_ids", performers), ("layer_ids", layers)):
-                if key in request and not set(request[key]) <= {str(item.id) for item in catalog}:
+            plans = self.service.work_plan_choices(chosen)
+            catalogs = self._read_catalogs(chosen, needed)
+            for key, identifiers in (
+                ("plan_ids", {identifier for identifier, _ in plans}),
+                ("performer_ids", catalogs.get("performers", {})),
+                ("layer_ids", catalogs.get("layers", {})),
+            ):
+                if key in request and not set(request[key]) <= set(identifiers):
                     request.pop(key)
             report = self.service.work_plan_analytics(chosen, principal=self.principal, **request)
-            return projects, plans, (performers, layers), chosen, report
+            # Older servers omit display names in reports.
+            missing = {
+                kind
+                for kind, field in (("layers", "layer_names"), ("performers", "performer_names"))
+                if kind not in catalogs and field not in report
+            }
+            catalogs.update(self._read_catalogs(chosen, missing))
+            return projects, plans, catalogs, chosen, report
 
         self._run(load, self._loaded)
 
@@ -536,15 +618,12 @@ class WorkPlanBoardWidget(QWidget):
             widget.blockSignals(True)
             widget.setDateTime(QDateTime.fromMSecsSinceEpoch(int(datetime.fromisoformat(value).timestamp() * 1000)))
             widget.blockSignals(False)
-        performers, layers = catalogs
-        self._performer_names = {str(p.id): p.name for p in performers}
-        self._layer_names = {str(layer.id): layer.name for layer in layers}
-        self._fill(self.plans, [(p.title, p.id) for p in plans], self._t("Все планы", "All plans"))
-        self._fill(
-            self.performers, [(p.name, str(p.id)) for p in performers], self._t("Все исполнители", "All performers")
-        )
-        self._fill(self.capacity_performer, [(p.name, str(p.id)) for p in performers])
-        self._fill(self.layers, [(layer.name, str(layer.id)) for layer in layers], self._t("Все слои", "All layers"))
+        self._loaded_catalogs = set(catalogs)
+        self._fill_catalogs({"performers": report.get("performer_names", {}),
+                             "layers": report.get("layer_names", {}), **catalogs})
+        self._fill(self.plans, [(title, identifier) for identifier, title in plans], self._t("Все планы", "All plans"))
+        if self._needed_catalogs() - self._loaded_catalogs:
+            self._ensure_catalogs()
         for combo, key in ((self.plans, "plan_ids"), (self.performers, "performer_ids"), (self.layers, "layer_ids")):
             if self._initial_filters.get(key):
                 combo.blockSignals(True)
@@ -889,8 +968,6 @@ class WorkPlanBoardWidget(QWidget):
         }
 
     def _project_changed(self):
-        if self._worker is not None:
-            return
         for combo in (self.plans, self.layers, self.performers):
             combo.blockSignals(True)
             combo.setCurrentIndex(0)

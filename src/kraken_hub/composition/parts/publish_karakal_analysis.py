@@ -13,6 +13,8 @@ from kraken_manager.domain.identity import (
 from kraken_manager.infrastructure.filesystem import (
     FilesystemEventStore,
 )
+from kraken_manager.infrastructure.filesystem.event_store import StoredEvent
+from kraken_manager.infrastructure.filesystem.history import GenericHistoryEvent
 
 
 class PublishKarakalAnalysisMixin:
@@ -31,10 +33,7 @@ class PublishKarakalAnalysisMixin:
         project = self.get_project(project_id)
         if project is None:
             raise ValueError("Project does not exist")
-        layer = next(
-            (value for value in self.list_layers(project.id) if str(value.id) == str(layer_id)),
-            None,
-        )
+        layer = self.get_layer(project.id, layer_id)
         if layer is None:
             raise ValueError("Layer does not exist")
         normalized: dict[str, float] = {}
@@ -43,20 +42,16 @@ class PublishKarakalAnalysisMixin:
             if not 0.0 <= value <= 1.0:
                 raise ValueError("Karakal confidence must be in range 0..1")
             normalized[str(frame_id)] = value
-        prior = next(
-            (
-                event
-                for event in reversed(self.history(
-                    project.id, event_types=("KarakalAnalysisPublished",), scope_id=str(layer.id)
-                ))
-                if event.event_type == "KarakalAnalysisPublished"
-                and event.idempotency_key == idempotency_key
-            ),
-            None,
-        )
+        store = FilesystemEventStore(self.catalog_root, str(project.id))
+        prior = None
+        for event in reversed(store.find_by_idempotency_key(project.id, idempotency_key)):
+            if isinstance(event, StoredEvent):
+                event = GenericHistoryEvent.from_stored(event)
+            if event.event_type == "KarakalAnalysisPublished" and event.payload.get("layer_id") == layer.id:
+                prior = event
+                break
         if prior is None:
             stream_id = f"karakal:{layer.id}"
-            store = FilesystemEventStore(self.catalog_root, str(project.id))
             revision = store.current_revision(stream_id)
             run_id = new_uuid()
             event = EventEnvelope.create(

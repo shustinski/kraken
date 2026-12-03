@@ -260,8 +260,8 @@ def test_cif_removal_archives_representation_and_refreshes_board(monkeypatch):
     representation = SimpleNamespace(id="cif-id", name="CIF — Исходные изображения")
     controller.service = SimpleNamespace(
         get_project=lambda _id: "project",
-        list_layers=lambda _id: [SimpleNamespace(id="layer")],
-        list_representations=lambda _project, _layer: [representation],
+        get_layer=lambda *_args: SimpleNamespace(id="layer"),
+        get_representation=lambda *_args, **_kwargs: representation,
         archive_representation=lambda **kwargs: archived.append(kwargs),
     )
     controller._error = pytest.fail

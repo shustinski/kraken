@@ -21,7 +21,7 @@ from kraken_manager.domain.common import (
     RepresentationId,
     ReviewBatchId,
 )
-from kraken_manager.domain.events import EventEnvelope
+from kraken_manager.domain.events import ActorSnapshot, EventEnvelope
 from kraken_manager.domain.identity import Performer, Principal, ProjectRole, ProjectRoleAssignment
 from kraken_manager.domain.project import Layer, Project, Representation
 from kraken_manager.domain.workflows import (
@@ -98,7 +98,13 @@ class EventStore(Protocol):
         *,
         after_revision: int = 0,
         as_of: datetime | None = None,
+        event_types: tuple[str, ...] | None = None,
+        latest_only: bool = False,
+        payload_match: tuple[str, str] | None = None,
+        through_revision: int | None = None,
     ) -> tuple[EventEnvelope, ...]: ...
+
+    def stitch_request_actor(self, project_id: str, job_id: str, actor_id: str) -> ActorSnapshot | None: ...
 
     def current_revision(self, stream_id: str) -> int: ...
 
@@ -133,6 +139,8 @@ class ProjectionStore(Protocol):
         as_of: datetime | None = None,
     ) -> tuple[Layer, ...]: ...
 
+    def layer_names(self, project_id: ProjectId, layer_ids: tuple[str, ...]) -> dict[str, str]: ...
+
     def save_layer(self, layer: Layer) -> None: ...
 
     def get_representation(
@@ -150,6 +158,7 @@ class ProjectionStore(Protocol):
         *,
         include_archived: bool = False,
         as_of: datetime | None = None,
+        kind: str | None = None, source_image_representation_id: str | None = None, purpose: str | None = None,
     ) -> tuple[Representation, ...]: ...
 
     def get_artifact_series(
@@ -163,6 +172,8 @@ class ProjectionStore(Protocol):
         layer_id: LayerId | None = None,
         representation_id: RepresentationId | None = None,
         frame_id: FrameId | None = None,
+        scopes: tuple[str, ...] | None = None,
+        series_ids: tuple[str, ...] | None = None,
         include_archived: bool = False,
         as_of: datetime | None = None,
     ) -> tuple[ArtifactSeries, ...]: ...
@@ -191,6 +202,8 @@ class ProjectionStore(Protocol):
 
     def get_plugin_job(self, job_id: PluginJobId, *, as_of: datetime | None = None) -> PluginJob | None: ...
 
+    def has_unfinished_plugin_jobs(self, project_id: ProjectId, layer_id: LayerId | None = None) -> bool: ...
+
     def list_plugin_jobs(
         self, project_id: ProjectId, *, as_of: datetime | None = None
     ) -> tuple[PluginJob, ...]: ...
@@ -214,6 +227,7 @@ class ProjectionStore(Protocol):
         project_id: ProjectId,
         *,
         layer_id: LayerId | None = None,
+        frame_ids: tuple[str, ...] | None = None,
         as_of: datetime | None = None,
     ) -> tuple[ReviewBatch, ...]: ...
 
@@ -273,7 +287,10 @@ class PerformerStore(Protocol):
 
     def get_by_principal(self, principal_id: PrincipalId) -> Performer | None: ...
 
-    def list(self, *, include_archived: bool = False) -> tuple[Performer, ...]: ...
+    def list(
+        self, *, include_archived: bool = False,
+        principal_ids: tuple[str, ...] | None = None, performer_ids: tuple[str, ...] | None = None,
+    ) -> tuple[Performer, ...]: ...
 
     def create(self, performer: Performer) -> Performer: ...
 

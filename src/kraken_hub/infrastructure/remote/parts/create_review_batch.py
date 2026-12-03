@@ -53,12 +53,9 @@ class CreateReviewBatchMixin:
     def read_project_blob(self, project_id: object, sha256: str) -> bytes:
         source_key = str(sha256)
         if len(source_key) == 64 and all(char in "0123456789abcdefABCDEF" for char in source_key):
-            version = next((
-                item
-                for series in self.list_artifact_series(project_id, include_archived=True)
-                for item in self.artifact_versions(project_id, series.id)
-                if item.blob is not None and item.blob.sha256 == source_key.lower()
-            ), None)
+            version = self.artifact_version_by_digest(project_id, source_key.lower())
+            if version is not None and (version.blob is None or version.blob.sha256 != source_key.lower()):
+                raise ValueError("Сервер вернул версию с другой контрольной суммой")
         else:
             # Older matrix references contain a version ID. Keep reading those
             # while also honoring the digest contract used by local projects.
@@ -78,7 +75,7 @@ class CreateReviewBatchMixin:
             raise ValueError("Сервер вернул blob с неверной контрольной суммой или размером")
         return bytes(content)
 
-    def external_artifact_changed(self, version: ArtifactVersion) -> bool:
+    def external_artifact_changed(self, version: ArtifactVersion, *, project_id=None) -> bool:
         if version.external is None:
             return False
         parsed = urlparse(version.external.uri)
@@ -180,14 +177,7 @@ class CreateReviewBatchMixin:
         idempotency_key: str,
     ) -> ReviewBatch:
         del principal
-        layer = next(
-            (
-                item
-                for item in self.list_layers(project_id)
-                if str(item.id) == str(layer_id)
-            ),
-            None,
-        )
+        layer = self.get_layer(project_id, layer_id)
         if layer is None:
             raise ValueError("Layer was not found")
         payload = self._call(

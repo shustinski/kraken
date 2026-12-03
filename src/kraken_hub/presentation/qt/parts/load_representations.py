@@ -11,9 +11,8 @@ class LoadRepresentationsMixin:
             workspace.matrix_view.set_visual_modes(*self.shell.visual_modes())
 
     def _load_representations(self, workspace, project_id, layer_id) -> None:
-        representations = self.service.list_representations(project_id, layer_id)
         images = sorted(
-            (value for value in representations if value.kind is RepresentationKind.IMAGE),
+            self.service.list_representations(project_id, layer_id, kind=RepresentationKind.IMAGE),
             key=lambda value: (not value.active, value.name.casefold()),
         )
         current_image_id = str(workspace.image_representation_combo.currentData() or "")
@@ -21,12 +20,10 @@ class LoadRepresentationsMixin:
             current_image_id = str(images[0].id) if images else ""
         current_vector_id = str(workspace.vector_representation_combo.currentData() or "")
         vectors = sorted(
-            (
-                value
-                for value in representations
-                if value.kind is RepresentationKind.VECTOR
-                and str(value.source_image_representation_id or "") == current_image_id
-            ),
+            self.service.list_representations(
+                project_id, layer_id, kind=RepresentationKind.VECTOR,
+                source_image_representation_id=current_image_id,
+            ) if current_image_id else (),
             key=lambda value: (not value.active, value.name.casefold()),
         )
         if not any(str(item.id) == current_vector_id for item in vectors):

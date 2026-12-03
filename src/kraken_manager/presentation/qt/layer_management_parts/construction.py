@@ -1,9 +1,11 @@
 """layer_management: construction."""
 from __future__ import annotations
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING
 from PyQt6.QtWidgets import (
     QDialogButtonBox,
+    QMessageBox,
     QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
@@ -61,21 +63,6 @@ class ConstructionMixin:
             ("Дата и время", "Пользователь", "Событие", "Подробности")
         )
         self.history_table.setObjectName("objectHistoryTable")
-        self.history_table.setRowCount(len(snapshot.history))
-        for row, entry in enumerate(snapshot.history):
-            timestamp = QTableWidgetItem(_local_timestamp(entry.recorded_at))
-            timestamp.setToolTip(entry.recorded_at)
-            self.history_table.setItem(row, 0, timestamp)
-            self.history_table.setItem(row, 1, QTableWidgetItem(entry.actor or "—"))
-            event_item = QTableWidgetItem(_event_type_label(entry.event_type))
-            event_item.setToolTip(entry.event_type)
-            self.history_table.setItem(row, 2, event_item)
-            summary = _format_history_payload(entry.event_type, entry.payload)
-            details = QTableWidgetItem(summary)
-            details.setToolTip(bounded_popup_text(_display_value(entry.payload)))
-            self.history_table.setItem(row, 3, details)
-        self.history_table.resizeRowsToContents()
-        cap_table_row_heights(self.history_table)
         if snapshot.temporal_loader is not None:
             self.history_table.setToolTip(
                 "Дважды щёлкните событие, чтобы открыть состояние объекта на этот момент"
@@ -83,46 +70,95 @@ class ConstructionMixin:
             self.history_table.cellDoubleClicked.connect(
                 self._open_temporal_state
             )
-        tabs.addTab(self.history_table, f"История изменений ({len(snapshot.history)})")
-        self.notes_table = self._mapping_table(
-            snapshot.notes,
+        history_index = tabs.addTab(self.history_table, "История изменений")
+
+        def populate_history():
+            self.history_table.setRowCount(len(self.snapshot.history))
+            for row, entry in enumerate(self.snapshot.history):
+                timestamp = QTableWidgetItem(_local_timestamp(entry.recorded_at))
+                timestamp.setToolTip(entry.recorded_at)
+                self.history_table.setItem(row, 0, timestamp)
+                self.history_table.setItem(row, 1, QTableWidgetItem(entry.actor or "—"))
+                event_item = QTableWidgetItem(_event_type_label(entry.event_type))
+                event_item.setToolTip(entry.event_type)
+                self.history_table.setItem(row, 2, event_item)
+                summary = _format_history_payload(entry.event_type, entry.payload)
+                details = QTableWidgetItem(summary)
+                details.setToolTip(bounded_popup_text(_display_value(entry.payload)))
+                self.history_table.setItem(row, 3, details)
+            self.history_table.resizeRowsToContents()
+            cap_table_row_heights(self.history_table)
+            tabs.setTabText(history_index, f"История изменений ({len(self.snapshot.history)})")
+
+        def load_history(index):
+            loader = self.snapshot.history_loader
+            if index == history_index and loader is not None:
+                try:
+                    entries = loader()
+                except Exception as exc:
+                    QMessageBox.warning(self, "Не удалось загрузить историю", str(exc))
+                    return
+                self.snapshot = replace(self.snapshot, history=entries, history_loader=None)
+                populate_history()
+
+        if snapshot.history_loader is None:
+            populate_history()
+        else:
+            tabs.currentChanged.connect(load_history)
+
+        def mapping_tab(name, title, columns, row_actions=(), general_actions=()):
+            rows = list(getattr(snapshot, name))
+            loader = getattr(snapshot, name + "_loader")
+            table = self._mapping_table(rows, columns)
+            table.setObjectName(f"object{name.title()}Table")
+            index = tabs.addTab(
+                self._action_tab(table, rows, row_actions, general_actions=general_actions),
+                title if loader else f"{title} ({len(rows)})",
+            )
+            if loader is not None:
+
+                def load(selected):
+                    if selected != index:
+                        return
+                    try:
+                        values = loader()
+                    except Exception as exc:
+                        QMessageBox.warning(self, f"Не удалось загрузить: {title}", str(exc))
+                        return
+                    rows[:] = values
+                    self._populate_mapping_table(table, rows, columns)
+                    self.snapshot = replace(self.snapshot, **{name: values, name + "_loader": None})
+                    tabs.setTabText(index, f"{title} ({len(values)})")
+                    tabs.currentChanged.disconnect(load)
+
+                tabs.currentChanged.connect(load)
+            return table
+
+        self.notes_table = mapping_tab(
+            "notes",
+            "Заметки",
             (
                 ("revision", "Ревизия"),
                 ("body", "Текст"),
                 ("author", "Автор"),
                 ("recorded_at", "Дата и время"),
             ),
+            general_actions=tuple(action for action in snapshot.actions if action not in parameter_actions),
         )
-        self.notes_table.setObjectName("objectNotesTable")
-        tabs.addTab(
-            self._action_tab(
-                self.notes_table,
-                snapshot.notes,
-                (),
-                general_actions=tuple(action for action in snapshot.actions if action not in parameter_actions),
-            ),
-            f"Заметки ({len(snapshot.notes)})",
-        )
-        self.files_table = self._mapping_table(
-            snapshot.files,
+        self.files_table = mapping_tab(
+            "files",
+            "Файлы",
             (
                 ("name", "Название"),
                 ("scope", "Тип"),
                 ("active_version", "Активная версия"),
                 ("archived", "Архив"),
             ),
+            row_actions=snapshot.file_actions,
         )
-        self.files_table.setObjectName("objectFilesTable")
-        tabs.addTab(
-            self._action_tab(
-                self.files_table,
-                snapshot.files,
-                snapshot.file_actions,
-            ),
-            f"Файлы ({len(snapshot.files)})",
-        )
-        self.versions_table = self._mapping_table(
-            snapshot.versions,
+        self.versions_table = mapping_tab(
+            "versions",
+            "Версии",
             (
                 ("filename", "Имя"),
                 ("size", "Размер"),
@@ -133,15 +169,7 @@ class ConstructionMixin:
                 ("provenance", "Provenance"),
                 ("active", "Активная"),
             ),
-        )
-        self.versions_table.setObjectName("objectVersionsTable")
-        tabs.addTab(
-            self._action_tab(
-                self.versions_table,
-                snapshot.versions,
-                snapshot.version_actions,
-            ),
-            f"Версии ({len(snapshot.versions)})",
+            row_actions=snapshot.version_actions,
         )
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)

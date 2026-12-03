@@ -59,8 +59,14 @@ class FakeEventStore:
     def __init__(self) -> None:
         self.streams: dict[str, list[object]] = defaultdict(list)
 
-    def load_stream(self, stream_id: str, *, after_revision: int = 0, as_of=None):
-        return tuple(event for event in self.streams[stream_id] if event.revision > after_revision)
+    def load_stream(self, stream_id, *, after_revision=0, as_of=None, event_types=None,
+                    through_revision=None, latest_only=False, payload_match=None):
+        matches = tuple(event for event in self.streams[stream_id]
+                        if event.revision > after_revision and (as_of is None or event.recorded_at <= as_of)
+                        and (through_revision is None or event.revision <= through_revision)
+                        and (event_types is None or event.event_type in event_types)
+                        and (payload_match is None or event.payload.get(payload_match[0]) == payload_match[1]))
+        return matches[-1:] if latest_only else matches
 
     def current_revision(self, stream_id: str) -> int:
         return len(self.streams[stream_id])
@@ -108,8 +114,13 @@ class FakeProjections:
     def get_representation(self, representation_id, *, as_of=None):
         return self.representations.get(representation_id)
 
-    def list_representations(self, layer_id, *, include_archived=False):
-        return tuple(item for item in self.representations.values() if item.layer_id == layer_id)
+    def list_representations(self, layer_id, *, include_archived=False, kind=None,
+                             source_image_representation_id=None, purpose=None):
+        return tuple(item for item in self.representations.values() if item.layer_id == layer_id
+                     and (kind is None or item.kind == kind)
+                     and (purpose is None or item.purpose == purpose)
+                     and (source_image_representation_id is None
+                          or str(item.source_image_representation_id) == str(source_image_representation_id)))
 
     def save_representation(self, representation) -> None:
         self.representations[representation.id] = representation

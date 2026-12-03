@@ -251,7 +251,7 @@ def _statistics_panel(
             return tuple(
                 ActivityRecord.from_event(event) for event in service.history(project_id, as_of=report_filters.end)
             )
-        return tuple(service.activity_records())
+        return tuple(service.activity_records(as_of=report_filters.end))
 
     def refresh() -> None:
         try:
@@ -280,7 +280,7 @@ def _statistics_panel(
                 # Older servers still expose the original events needed to compute the new metric.
                 records = project_history(selected_filters)
             if records is None:
-                records = tuple(service.activity_records())
+                records = project_history(selected_filters)
             metrics = reports.aggregate(records, selected_filters)
             series_by_granularity = {
                 granularity: reports.aggregate_series(
@@ -438,8 +438,10 @@ def _statistics_panel(
             QMessageBox.warning(host, "Не удалось экспортировать отчёт", str(exc))
             return
 
+        cached_records = calculated_records if selected_filters == calculated_filters else None
+
         def write():
-            records = service.activity_records()
+            records = cached_records if cached_records is not None else project_history(selected_filters)
             if extension == "csv":
                 return reports.write_csv(destination, records, selected_filters, assume_sorted=True)
             else:

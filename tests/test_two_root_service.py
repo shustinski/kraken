@@ -340,7 +340,9 @@ def test_managed_layer_mutations_are_blocked_by_active_agent_job(tmp_path: Path)
         factory = original_uow(project_id)
         def open_unit():
             unit = factory()
-            unit.projections.list_plugin_jobs = lambda _id: service.plugin_jobs()
+            unit.projections.has_unfinished_plugin_jobs = lambda _id, selected_layer: any(
+                job.layer_id == selected_layer and job.state.value == "running" for job in service.plugin_jobs()
+            )
             return unit
         return open_unit
     service._uow = with_active_jobs

@@ -143,8 +143,8 @@ def test_image_representation_source_picker_fills_selected_folder(qapp, monkeypa
             return object()
 
         @staticmethod
-        def list_layers(_project_id):
-            return (type("LayerStub", (), {"id": "layer-1"})(),)
+        def get_layer(_project_id, _layer_id):
+            return type("LayerStub", (), {"id": "layer-1"})()
 
     controller = object.__new__(DesktopController)
     controller.service = ServiceStub()

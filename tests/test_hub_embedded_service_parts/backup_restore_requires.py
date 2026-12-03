@@ -9,6 +9,53 @@ from kraken_manager.infrastructure.filesystem import SQLiteProjectionStore
 
 
 class BackupRestoreRequiresMixin:
+    def test_only_one_active_cif_across_image_sources_survives_rebuild(self) -> None:
+        with kraken_tempdir() as temporary:
+            service = EmbeddedProjectService(Path(temporary))
+            session = service.create_initial_account("owner", "Owner", "")
+            project = service.create_project(
+                principal=session.principal, name="CIF", width=1, height=1,
+                orientation=GridOrientation.Y_DOWN, idempotency_key="project",
+            )
+            layer = service.create_layer(
+                principal=session.principal, project=project, name="M", layer_type=LayerType.METAL,
+                order=1, idempotency_key="layer",
+            )
+
+            def create(name, kind, **options):
+                return service.create_representation(
+                    principal=session.principal, project=project, layer=layer, name=name,
+                    kind=kind, idempotency_key=name, **options,
+                )
+
+            def active_vectors():
+                return [
+                    item for item in service.list_representations(project.id, layer.id)
+                    if item.kind is RepresentationKind.VECTOR and item.active
+                ]
+
+            image_a = create("Image A", RepresentationKind.IMAGE)
+            image_b = create("Image B", RepresentationKind.IMAGE)
+            cif_a = create("CIF A", RepresentationKind.VECTOR, source_image_representation_id=image_a.id)
+            self.assertTrue(cif_a.active)
+            cif_b = create("CIF B", RepresentationKind.VECTOR, source_image_representation_id=image_b.id, active=True)
+            self.assertEqual([cif_b.id], [item.id for item in active_vectors()])
+
+            cif_a = next(item for item in service.list_representations(project.id, layer.id) if item.id == cif_a.id)
+            cif_a = service.activate_representation(
+                principal=session.principal, project=project, layer=service.list_layers(project.id)[0],
+                representation=cif_a, idempotency_key="activate-a",
+            )
+            self.assertEqual([cif_a.id], [item.id for item in active_vectors()])
+            service.archive_representation(
+                principal=session.principal, project=project, layer=service.list_layers(project.id)[0],
+                representation=cif_a, idempotency_key="archive-a",
+            )
+            self.assertEqual([cif_b.id], [item.id for item in active_vectors()])
+            SQLiteProjectionStore(service.catalog_root, str(project.id)).destroy_cache()
+            service = EmbeddedProjectService(Path(temporary))
+            self.assertEqual([cif_b.id], [item.id for item in active_vectors()])
+
     def test_backup_restore_requires_explicit_ownership_on_new_workstation(self) -> None:
         with kraken_tempdir() as temporary:
             root = Path(temporary)

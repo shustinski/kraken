@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -405,6 +406,11 @@ class Representation:
             active=False,
             revision=_next_revision(self.revision, expected_revision),
         )
+
+
+def primary_cif(vectors: Iterable[Representation]) -> Representation | None:
+    """Pick the primary CIF, with a deterministic fallback for legacy layers."""
+    return max(vectors, key=lambda value: (value.active, value.created_at, str(value.id)), default=None)
 
 
 __all__ = [

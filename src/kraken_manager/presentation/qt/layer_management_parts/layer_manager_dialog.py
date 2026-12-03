@@ -2,10 +2,11 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 from typing import Callable
-from PyQt6.QtCore import QEvent, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from kraken_core.settings import QSettings
 from PyQt6.QtWidgets import (
     QDialog,
+    QGridLayout,
     QPushButton,
     QSplitter,
     QVBoxLayout,
@@ -36,14 +37,17 @@ class LayerManagerDialog(QDialog):
         action_availability: Callable[[str], tuple[bool, str]] | None = None,
         action_availability_factory: Callable[[], Callable[[str], tuple[bool, str]]] | None = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(None, Qt.WindowType.Window)
+        if parent is not None:
+            parent.destroyed.connect(self.deleteLater)
         self.project_id = str(project_id)
         self.setObjectName("layerManagerDialog")
         self.setWindowTitle("Управление слоями")
         self.setModal(False)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
-        self._restoring_owner = False
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.resize(1180, 720)
         self.settings = QSettings("Kraken", "KrakenHub")
         splitter = QSplitter(self)
@@ -68,13 +72,30 @@ class LayerManagerDialog(QDialog):
             if item is not None:
                 self.layerActionRequested.emit(str(item.data(Qt.ItemDataRole.UserRole)), "edit_workflow")
         self.workflow_button.clicked.connect(open_workflow)
+        graph_panel = QWidget(splitter)
+        graph_layout = QGridLayout(graph_panel)
+        graph_layout.setContentsMargins(0, 0, 0, 0)
         self.graph = PipelineGraphView(
             self.settings,
+            graph_panel,
             action_availability=action_availability,
             action_availability_factory=action_availability_factory,
         )
+        graph_layout.addWidget(self.graph, 0, 0)
+        overlay_layout = QVBoxLayout()
+        scrollbar = self.graph.verticalScrollBar()
+        scrollbar_width = scrollbar.sizeHint().width() if scrollbar is not None else 0
+        overlay_layout.setContentsMargins(8, 8, 8 + self.graph.frameWidth() + scrollbar_width, 8)
+        self.arrange_button = QPushButton("Расставить упорядоченно", graph_panel)
+        self.arrange_button.setObjectName("layerManagerArrange")
+        self.arrange_button.setToolTip("Заменить позиции видимых карточек автоматической расстановкой по связям")
+        self.arrange_button.setEnabled(False)
+        self.arrange_button.clicked.connect(self.graph.arrange_nodes)
+        overlay_layout.addWidget(self.arrange_button, alignment=Qt.AlignmentFlag.AlignRight)
+        overlay_layout.addStretch()
+        graph_layout.addLayout(overlay_layout, 0, 0)
         splitter.addWidget(layer_panel)
-        splitter.addWidget(self.graph)
+        splitter.addWidget(graph_panel)
         splitter.setSizes([270, 910])
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -97,6 +118,7 @@ class LayerManagerDialog(QDialog):
 
     def set_pipeline(self, snapshot: LayerPipelineSnapshot) -> None:
         self.graph.set_snapshot(snapshot)
+        self.arrange_button.setEnabled(any(lane.nodes for lane in snapshot.lanes))
 
     def _node_activated(self, node: PipelineNode) -> None:
         if node.representation_id:
@@ -120,31 +142,6 @@ class LayerManagerDialog(QDialog):
     def hideEvent(self, event) -> None:  # type: ignore[override]
         self.graph.save_layout()
         super().hideEvent(event)
-
-    def changeEvent(self, event) -> None:  # type: ignore[override]
-        super().changeEvent(event)
-        if event.type() != QEvent.Type.WindowStateChange or self._restoring_owner:
-            return
-        if self.isMinimized():
-            QTimer.singleShot(0, self._restore_owner_after_minimize)
-
-    def _restore_owner_after_minimize(self) -> None:
-        """Keep the main window open when this owned dialog is minimized.
-
-        On Windows an owned window minimizes its owner. Restore the owner and
-        leave only this dialog minimized.
-        """
-        if self._restoring_owner or not self.isMinimized():
-            return
-        owner = self.parentWidget()
-        if owner is None or not owner.isMinimized():
-            return
-        self._restoring_owner = True
-        try:
-            owner.showNormal()
-            self.showMinimized()
-        finally:
-            self._restoring_owner = False
 
 if TYPE_CHECKING:
     from kraken_manager.presentation.qt.layer_management_parts.format_scalar import LayerPipelineSnapshot, PipelineNode

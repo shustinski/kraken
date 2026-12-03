@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QTimer, Qt
 
 from kraken_core.frame_matrix import profiling
 from kraken_manager.presentation.qt import (
@@ -110,6 +110,10 @@ class OpenLayerManagerMixin:
             return False
         if profile is not None:
             profile.checkpoint("pipeline_ready")
+        if self._layer_dialog.isMinimized():
+            self._layer_dialog.setWindowState(
+                self._layer_dialog.windowState() & ~Qt.WindowState.WindowMinimized
+            )
         self._layer_dialog.show()
         self._layer_dialog.raise_()
         self._layer_dialog.activateWindow()

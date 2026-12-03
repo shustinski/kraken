@@ -35,6 +35,8 @@ class GatewayJobMixin:
             return False
         # Jobs and results are durable. Reopening Hub reconnects to this Agent.
         self.agent_runtime.detach()
+        if (layer_dialog := getattr(self, "_layer_dialog", None)) is not None:
+            layer_dialog.close()
         return True
 
     def _gateway_for_job(self, job) -> AgentPluginGateway:

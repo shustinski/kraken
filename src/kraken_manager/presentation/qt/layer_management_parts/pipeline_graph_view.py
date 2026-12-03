@@ -1,12 +1,14 @@
 """layer_management: pipeline graph view."""
 from __future__ import annotations
+from collections import defaultdict, deque
 from dataclasses import replace
 from typing import TYPE_CHECKING
 from typing import Callable
-from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QTimer, Qt, pyqtSignal
 from kraken_core.settings import QSettings
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (
+    QApplication,
     QGraphicsPathItem,
     QGraphicsView,
     QInputDialog,
@@ -49,13 +51,24 @@ class PipelineGraphView(QGraphicsView):
         self._snapshot: LayerPipelineSnapshot | None = None
         self._expanded_lane_id = ""
         self._items: dict[str, PipelineNodeItem] = {}
+        self._laid_out_positions: dict[str, QPointF] = {}
         self._edges: list[tuple[QGraphicsPathItem, PipelineNodeItem, PipelineNodeItem]] = []
+        self._focused_node_id = ""
+        self._pending_activation = ""
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.timeout.connect(self._activate_pending_node)
 
     def apply_kraken_scene_theme(self) -> None:
         self.viewport().update()
 
     def set_snapshot(self, snapshot: LayerPipelineSnapshot) -> None:
         self.save_layout()
+        if self._snapshot and (self._snapshot.project_id, self._snapshot.layer_id) != (
+            snapshot.project_id, snapshot.layer_id,
+        ):
+            self._focused_node_id = ""
+            self._click_timer.stop()
         self._snapshot = snapshot
         self._expanded_lane_id = str(
             self._settings.value(self._key("expanded-lane"), "", type=str)
@@ -71,12 +84,13 @@ class PipelineGraphView(QGraphicsView):
     def _rebuild(self) -> None:
         self.graph_scene.clear()
         self._items.clear()
+        self._laid_out_positions.clear()
         self._edges.clear()
         snapshot = self._snapshot
         if snapshot is None:
             return
-        y = 30.0
-        occupied: list[QRectF] = []
+        lane_items: list[list[PipelineNodeItem]] = []
+        edges: list[tuple[str, str]] = []
         for lane in snapshot.lanes:
             visible_nodes = list(lane.nodes)
             visible_edges = list(lane.edges)
@@ -85,6 +99,7 @@ class PipelineGraphView(QGraphicsView):
                 for node in lane.nodes
                 if node.kind not in {"source", "vector", "missing"}
             ]
+            internal_ids = {node.node_id for node in internal_nodes}
             is_expanded = lane.lane_id == self._expanded_lane_id
             blackbox = _collapsed_node(lane.lane_id, internal_nodes)
             if internal_nodes and not is_expanded:
@@ -96,19 +111,19 @@ class PipelineGraphView(QGraphicsView):
                     visible_edges.append((sources[0].node_id, blackbox.node_id))
                 for vector in vectors:
                     visible_edges.append((blackbox.node_id, vector.node_id))
-            for column, node in enumerate(visible_nodes):
+            items: list[PipelineNodeItem] = []
+            for node in visible_nodes:
                 if not node.representation_id:
                     note = str(self._settings.value(self._key(f"note/{node.node_id}"), "") or "")
                     node = replace(node, details={**node.details, "note": note})
-                belongs_to_expanded_box = is_expanded and any(value.node_id == node.node_id for value in internal_nodes)
+                belongs_to_expanded_box = is_expanded and node.node_id in internal_ids
                 item = PipelineNodeItem(
                     node,
-                    activate=lambda value: self.nodeActivated.emit(value),
+                    activate=self._schedule_activation,
                     request_action=self._request_node_action,
                     request_selection_action=lambda nodes, action: self.selectionActionRequested.emit(nodes, action),
                     selected_nodes=self._selected_nodes,
                     request_properties=lambda value: self.nodePropertiesRequested.emit(value),
-                    expand=lambda lane_id=lane.lane_id: self.expand_lane(lane_id),
                     collapse=(
                         (lambda lane_id=lane.lane_id: self.collapse_lane(lane_id))
                         if belongs_to_expanded_box
@@ -118,30 +133,167 @@ class PipelineGraphView(QGraphicsView):
                     action_availability_factory=self._action_availability_factory,
                     position_changed=self._update_edges,
                 )
-                saved = self._settings.value(self._key(f"node/{node.node_id}"))
-                if saved is not None and isinstance(saved, QPointF):
-                    item.setPos(saved)
-                else:
-                    item.setPos(35 + column * 245, y)
-                # A new node can inherit the column of an older saved node
-                # after the pipeline grows. Keep both blocks reachable.
-                while any(item.sceneBoundingRect().intersects(bounds) for bounds in occupied):
-                    item.moveBy(245, 0)
                 self.graph_scene.addItem(item)
-                occupied.append(item.sceneBoundingRect())
                 self._items[node.node_id] = item
-            for source_id, target_id in visible_edges:
-                source, target = self._items.get(source_id), self._items.get(target_id)
-                if source is None or target is None:
+                items.append(item)
+            if items:
+                lane_items.append(items)
+            edges.extend(visible_edges)
+        self._place_nodes(lane_items, edges)
+        for source_id, target_id in edges:
+            source, target = self._items.get(source_id), self._items.get(target_id)
+            if source is None or target is None:
+                continue
+            edge = QGraphicsPathItem()
+            edge.setPen(QPen(QColor("#9ca39c"), 2))
+            edge.setZValue(-1)
+            self.graph_scene.addItem(edge)
+            self._edges.append((edge, source, target))
+        self._update_edges()
+        self._update_scene_rect()
+        self._focus_node(self._items.get(self._focused_node_id))
+
+    def _place_nodes(
+        self,
+        lanes: list[list[PipelineNodeItem]],
+        edges: list[tuple[str, str]],
+    ) -> None:
+        ranks = dict.fromkeys(self._items, 0)
+        parents: dict[str, list[str]] = defaultdict(list)
+        children: dict[str, list[str]] = defaultdict(list)
+        for source, target in edges:
+            if source in ranks and target in ranks:
+                parents[target].append(source)
+                children[source].append(target)
+        incoming = {node: len(parents[node]) for node in ranks}
+        ready = deque(node for node, count in incoming.items() if count == 0)
+        while incoming:
+            # Reusing an older result can create a cycle in the board. Start
+            # it at the node closest to an already placed input.
+            source = ready.popleft() if ready else max(incoming, key=lambda node: (ranks[node], -incoming[node]))
+            del incoming[source]
+            for target in children[source]:
+                if target not in incoming:
                     continue
-                edge = QGraphicsPathItem()
-                edge.setPen(QPen(QColor("#9ca39c"), 2))
-                edge.setZValue(-1)
-                self.graph_scene.addItem(edge)
-                self._edges.append((edge, source, target))
-            self._update_edges()
-            y += 168
-        self.graph_scene.setSceneRect(self.graph_scene.itemsBoundingRect().adjusted(-80, -80, 120, 120))
+                ranks[target] = max(ranks[target], ranks[source] + 1)
+                incoming[target] -= 1
+                if incoming[target] == 0:
+                    ready.append(target)
+
+        positions: dict[str, QPointF] = {}
+        row_centers: dict[str, float] = {}
+        lane_top = 30.0
+        gap = 28.0
+        for items in lanes:
+            columns: dict[int, list[PipelineNodeItem]] = defaultdict(list)
+            for item in items:
+                columns[ranks[item.node.node_id]].append(item)
+            heights = {
+                rank: sum(item.boundingRect().height() for item in column) + gap * (len(column) - 1)
+                for rank, column in columns.items()
+            }
+            lane_height = max(heights.values())
+
+            def parent_center(item: PipelineNodeItem) -> float:
+                centers = [row_centers[key] for key in parents[item.node.node_id] if key in row_centers]
+                return sum(centers) / len(centers) if centers else lane_top + lane_height / 2
+
+            for rank, column in sorted(columns.items()):
+                y = lane_top + (lane_height - heights[rank]) / 2
+                for item in sorted(column, key=parent_center):
+                    node_id = item.node.node_id
+                    height = item.boundingRect().height()
+                    positions[node_id] = QPointF(35 + rank * 245, y)
+                    row_centers[node_id] = y + height / 2
+                    y += height + gap
+            lane_top += lane_height + 80
+
+        obstacles: list[QRectF] = []
+        for node_id, item in self._items.items():
+            saved = self._settings.value(self._key(f"node/{node_id}"))
+            if isinstance(saved, QPointF):
+                item.setPos(saved)
+                obstacles.append(item.sceneBoundingRect())
+                del positions[node_id]
+        for node_id, position in positions.items():
+            item = self._items[node_id]
+            bounds = item.boundingRect().translated(position)
+            while overlapping := [obstacle.bottom() for obstacle in obstacles if obstacle.intersects(bounds)]:
+                bounds.moveTop(max(overlapping) + gap)
+            item.setPos(bounds.topLeft() - item.boundingRect().topLeft())
+            if item.pos() != position:
+                obstacles.append(item.sceneBoundingRect())
+        self._laid_out_positions = {node_id: item.pos() for node_id, item in self._items.items()}
+
+    def arrange_nodes(self) -> None:
+        for node_id in self._items:
+            self._settings.remove(self._key(f"node/{node_id}"))
+        self._rebuild()
+        for bar in (self.horizontalScrollBar(), self.verticalScrollBar()):
+            if bar is not None:
+                bar.setValue(bar.minimum())
+
+    def _schedule_activation(self, node: PipelineNode) -> None:
+        if node.representation_id or node.kind == "blackbox":
+            # Both actions rebuild the board. Wait for Qt to distinguish a
+            # single click from a double click on the same item.
+            self._pending_activation = node.node_id
+            self._click_timer.start(QApplication.doubleClickInterval())
+        else:
+            self.nodeActivated.emit(node)
+
+    def _activate_pending_node(self) -> None:
+        item = self._items.get(self._pending_activation)
+        if item is None:
+            return
+        if item.node.kind == "blackbox":
+            self.expand_lane(item.node.node_id.removesuffix(":blackbox"))
+        else:
+            self.nodeActivated.emit(item.node)
+
+    def _focus_node(self, item: PipelineNodeItem | None) -> None:
+        self._focused_node_id = item.node.node_id if item is not None else ""
+        highlighted = set()
+        highlighted_edges = set()
+        if item is not None:
+            self.graph_scene.clearSelection()
+            item.setSelected(True)
+            for downstream in (False, True):
+                neighbors: dict[PipelineNodeItem, list[tuple[PipelineNodeItem, QGraphicsPathItem]]] = {}
+                for edge, source, target in self._edges:
+                    origin, destination = (source, target) if downstream else (target, source)
+                    neighbors.setdefault(origin, []).append((destination, edge))
+                visited = {item}
+                pending = [item]
+                while pending:
+                    for destination, edge in neighbors.get(pending.pop(), ()):
+                        highlighted_edges.add(edge)
+                        if destination not in visited:
+                            visited.add(destination)
+                            pending.append(destination)
+                highlighted.update(visited)
+        for node in self._items.values():
+            node.setOpacity(1.0 if item is None or node in highlighted else 0.25)
+        for edge, _, _ in self._edges:
+            edge.setOpacity(1.0 if item is None or edge in highlighted_edges else 0.18)
+
+    def _node_at(self, event) -> PipelineNodeItem | None:
+        item = self.itemAt(event.position().toPoint())
+        while item is not None and not isinstance(item, PipelineNodeItem):
+            item = item.parentItem()
+        return item
+
+    def _update_scene_rect(self) -> None:
+        bounds = self.graph_scene.itemsBoundingRect().adjusted(-80, -80, 120, 120)
+        visible = self.mapToScene(self.viewport().rect()).boundingRect()
+        pad_x = max(0.0, (visible.width() + 160 - bounds.width()) / 2)
+        pad_y = max(0.0, (visible.height() + 160 - bounds.height()) / 2)
+        self.graph_scene.setSceneRect(bounds.adjusted(-pad_x, -pad_y, pad_x, pad_y))
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        if self._items:
+            self._update_scene_rect()
 
     def _request_node_action(self, node: PipelineNode, action: str) -> None:
         if action != "edit_node_note":
@@ -182,7 +334,10 @@ class PipelineGraphView(QGraphicsView):
 
     def save_layout(self) -> None:
         for identifier, item in self._items.items():
-            self._settings.setValue(self._key(f"node/{identifier}"), item.pos())
+            position = item.pos()
+            if position != self._laid_out_positions.get(identifier):
+                self._settings.setValue(self._key(f"node/{identifier}"), position)
+                self._laid_out_positions[identifier] = position
 
     def _selected_nodes(self) -> tuple[PipelineNode, ...]:
         return tuple(
@@ -198,7 +353,19 @@ class PipelineGraphView(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
+        if event.button() == Qt.MouseButton.LeftButton and self._focused_node_id and self._node_at(event) is None:
+            self._focus_node(None)
         super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            item = self._node_at(event)
+            if item is not None:
+                self._click_timer.stop()
+                self._focus_node(item)
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
         if self._panning:
@@ -220,12 +387,25 @@ class PipelineGraphView(QGraphicsView):
         self.save_layout()
 
     def wheelEvent(self, event) -> None:  # type: ignore[override]
+        angle = event.angleDelta()
+        pixels = event.pixelDelta()
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
-            self.scale(factor, factor)
-            event.accept()
-            return
-        super().wheelEvent(event)
+            delta = angle.y() or pixels.y()
+            if delta:
+                factor = 1.15 if delta > 0 else 1 / 1.15
+                self.scale(factor, factor)
+                self._update_scene_rect()
+        else:
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            if shift or pixels.x() or angle.x():
+                bar = self.horizontalScrollBar()
+                pixel_delta, angle_delta = pixels.x() or pixels.y(), angle.x() or angle.y()
+            else:
+                bar = self.verticalScrollBar()
+                pixel_delta, angle_delta = pixels.y(), angle.y()
+            distance = pixel_delta or round(angle_delta * QApplication.wheelScrollLines() * bar.singleStep() / 120)
+            bar.setValue(bar.value() - distance)
+        event.accept()
 
 def _collapsed_node(lane_id: str, internal_nodes: list[PipelineNode]) -> PipelineNode:
     described = tuple(

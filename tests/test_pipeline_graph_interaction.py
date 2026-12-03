@@ -2,29 +2,93 @@ from types import SimpleNamespace
 
 import pytest
 from PyQt6.QtCore import QPoint, QPointF, QSettings, Qt
+from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QGraphicsTextItem, QInputDialog, QMenu, QMessageBox
+from PyQt6.QtWidgets import QApplication, QGraphicsTextItem, QInputDialog, QMenu, QMessageBox
 
 from kraken_manager.presentation.qt.layer_management_parts.format_scalar import (
     LayerPipelineSnapshot, PipelineLane, PipelineNode,
 )
 from kraken_manager.presentation.qt.layer_management_parts.pipeline_graph_view import PipelineGraphView
+from kraken_manager.presentation.qt.layer_management_parts.layer_manager_dialog import LayerManagerDialog
 from kraken_hub.presentation.qt.parts.layer_manager_action import LayerManagerActionMixin
 from kraken_hub.presentation.qt.parts.archive_layer_representation import ArchiveLayerRepresentationMixin
 
 
-def graph(qtbot, tmp_path, nodes):
+def graph(qtbot, tmp_path, nodes, edges=()):
     settings = QSettings(str(tmp_path / "graph.ini"), QSettings.Format.IniFormat)
     settings.setValue("layer-manager/project/layer/expanded-lane", "lane")
     view = PipelineGraphView(settings)
     qtbot.addWidget(view)
     view.resize(850, 400)
     snapshot = LayerPipelineSnapshot("project", "layer", (
-        PipelineLane("lane", "Lane", tuple(nodes), ()),
+        PipelineLane("lane", "Lane", tuple(nodes), tuple(edges)),
     ))
     view.set_snapshot(snapshot)
     view.show()
     return view, snapshot
+
+
+def test_double_click_highlights_input_and_output_chains(qtbot, tmp_path):
+    view, _ = graph(qtbot, tmp_path, [
+        PipelineNode("source", "Images", "source"),
+        PipelineNode("job", "Chosen", "job"),
+        PipelineNode("result", "Result", "vector"),
+        PipelineNode("sibling", "Other", "job"),
+    ], [("source", "job"), ("job", "result"), ("source", "sibling")])
+    start = view.mapFromScene(view._items["job"].sceneBoundingRect().center())
+    QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    assert {key for key, item in view._items.items() if item.opacity() == 1} == {"source", "job", "result"}
+    assert [edge.opacity() == 1 for edge, _, _ in view._edges] == [True, True, False]
+    assert {node.node_id for node in view._selected_nodes()} == {"job"}
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(10, view.viewport().height() - 10))
+    assert all(item.opacity() == 1 for item in view._items.values())
+
+
+def test_double_click_on_cif_does_not_switch_active_representation(qtbot, tmp_path):
+    node = PipelineNode("cif", "CIF", "vector", representation_id="cif")
+    view, _ = graph(qtbot, tmp_path, [node])
+    activated = []
+    view.nodeActivated.connect(activated.append)
+    center = view.mapFromScene(view._items["cif"].sceneBoundingRect().center())
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=center)
+    QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=center)
+    assert not view._click_timer.isActive()
+    assert not activated
+    assert view._selected_nodes() == (node,)
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=center)
+    qtbot.waitUntil(lambda: activated == [node])
+
+
+def test_double_click_on_collapsed_card_highlights_without_expanding(qtbot, tmp_path):
+    view, _ = graph(qtbot, tmp_path, [PipelineNode("job", "Job", "job")])
+    view.collapse_lane("lane")
+    item = view._items["lane:blackbox"]
+    center = view.mapFromScene(item.sceneBoundingRect().center())
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=center)
+    QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=center)
+    assert not view._click_timer.isActive()
+    assert view._selected_nodes() == (item.node,)
+    assert view._expanded_lane_id == ""
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=center)
+    qtbot.waitUntil(lambda: view._expanded_lane_id == "lane")
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_mouse_wheel_scrolls_requested_axis(qtbot, tmp_path, horizontal):
+    view, _ = graph(qtbot, tmp_path, [PipelineNode("job", "Job", "job")])
+    view.graph_scene.setSceneRect(0, 0, 2000, 2000)
+    vertical_bar, horizontal_bar = view.verticalScrollBar(), view.horizontalScrollBar()
+    vertical_bar.setValue(200)
+    horizontal_bar.setValue(200)
+    modifier = Qt.KeyboardModifier.ShiftModifier if horizontal else Qt.KeyboardModifier.NoModifier
+    event = QWheelEvent(
+        QPointF(20, 20), QPointF(20, 20), QPoint(), QPoint(0, -120),
+        Qt.MouseButton.NoButton, modifier, Qt.ScrollPhase.NoScrollPhase, False,
+    )
+    QApplication.sendEvent(view.viewport(), event)
+    assert (vertical_bar.value() > 200) is (not horizontal)
+    assert (horizontal_bar.value() > 200) is horizontal
 
 
 @pytest.mark.parametrize("kind", ["source", "vector"])
@@ -79,6 +143,79 @@ def test_new_pipeline_node_does_not_overlap_saved_job_position(qtbot, tmp_path):
     )
 
     assert not view._items["dataset"].sceneBoundingRect().intersects(view._items["job"].sceneBoundingRect())
+
+
+def test_automatic_layout_places_parallel_jobs_in_one_column(qtbot, tmp_path):
+    view, snapshot = graph(qtbot, tmp_path, [
+        PipelineNode("source", "Images", "source"),
+        PipelineNode("job-a", "First job", "job"),
+        PipelineNode("job-b", "Second job", "job"),
+        PipelineNode("cif-b", "Second CIF", "vector"),
+        PipelineNode("cif-a", "First CIF", "vector"),
+    ], [("source", "job-a"), ("source", "job-b"), ("job-a", "cif-a"), ("job-b", "cif-b")])
+    items = view._items
+    assert items["source"].x() < items["job-a"].x() == items["job-b"].x() < items["cif-a"].x() == items["cif-b"].x()
+    assert items["job-a"].y() < items["job-b"].y()
+    assert items["cif-a"].y() < items["cif-b"].y()
+    assert not items["job-a"].sceneBoundingRect().intersects(items["job-b"].sceneBoundingRect())
+    initial = items["job-b"].pos()
+    view.set_snapshot(snapshot)
+    assert view._items["job-b"].pos() == initial
+    assert view._settings.value(view._key("node/job-b")) is None
+
+
+def test_layout_keeps_pipeline_readable_when_a_result_feeds_a_later_run(qtbot, tmp_path):
+    view, _ = graph(qtbot, tmp_path, [
+        PipelineNode("source", "Images", "source"),
+        PipelineNode("binary", "Binary images", "binary"),
+        PipelineNode("dataset", "Dataset", "dataset"),
+        PipelineNode("inference", "Repeat inference", "job"),
+    ], [("source", "binary"), ("binary", "dataset"), ("dataset", "inference"), ("inference", "binary")])
+    items = view._items
+    assert items["source"].x() < items["binary"].x() < items["dataset"].x() < items["inference"].x()
+
+
+def test_arrange_button_resets_saved_positions_on_current_layer(qtbot, tmp_path, monkeypatch):
+    settings = QSettings(str(tmp_path / "dialog.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(
+        "kraken_manager.presentation.qt.layer_management_parts.layer_manager_dialog.QSettings",
+        lambda *_: settings,
+    )
+    dialog = LayerManagerDialog("layout-test")
+    qtbot.addWidget(dialog)
+    layer_id = "layer"
+    view = dialog.graph
+    snapshot = LayerPipelineSnapshot(dialog.project_id, layer_id, (
+        PipelineLane("lane", "Lane", (
+            PipelineNode("source", "Images", "source"),
+            PipelineNode("cif", "CIF", "vector"),
+        ), (("source", "cif"),)),
+    ))
+    dialog.set_pipeline(snapshot)
+    dialog.show()
+    button = dialog.arrange_button
+    viewport = view.viewport()
+    assert view.mapTo(dialog, QPoint()).y() == dialog.layer_list.mapTo(dialog, QPoint()).y()
+    assert button.geometry().top() == 8
+    assert button.mapTo(dialog, button.rect().bottomRight()).y() > viewport.mapTo(dialog, QPoint()).y()
+    right_margin = view.mapTo(dialog, view.rect().topRight()).x() - button.mapTo(dialog, button.rect().topRight()).x()
+    assert 8 <= right_margin <= 32
+    assert dialog.childAt(button.mapTo(dialog, button.rect().center())) is button
+    view._items["cif"].setPos(2500, 1000)
+    dialog.set_pipeline(snapshot)
+    assert view._items["cif"].pos() == QPointF(2500, 1000)
+    geometry = button.geometry()
+    view.horizontalScrollBar().setValue(200)
+    view.verticalScrollBar().setValue(200)
+    view.scale(1.15, 1.15)
+    assert button.geometry() == geometry
+    dialog.resize(dialog.width() - 100, dialog.height())
+    assert view.mapTo(dialog, view.rect().topRight()).x() - button.mapTo(dialog, button.rect().topRight()).x() == right_margin
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert view._items["cif"].x() > view._items["source"].x()
+    assert view._items["cif"].x() < 500
+    dialog.set_pipeline(snapshot)
+    assert view._items["cif"].x() < 500
 
 
 @pytest.mark.parametrize("state, present", [("waiting_for_user", True), ("succeeded", False)])

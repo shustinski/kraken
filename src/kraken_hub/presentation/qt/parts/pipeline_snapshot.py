@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from uuid import UUID
 
-from kraken_manager.domain.project import RepresentationKind, RepresentationPurpose
+from kraken_manager.domain.project import RepresentationKind, RepresentationPurpose, primary_cif
 from kraken_manager.presentation.qt import (
     LayerPipelineSnapshot,
     PipelineLane,
@@ -69,11 +69,14 @@ class PipelineSnapshotMixin:
         ]
         latest_job_events = {}
         applied_parameters = {}
+        imported_jobs = []
         for event in project_history:
             job = event.payload.get("job", {})
             if not isinstance(job, dict) and not hasattr(job, "get"):
                 continue
             job_id = str(event.payload.get("plugin_job_id", job.get("id", "")))
+            if job_id and event.event_type == "PluginResultImported" and _linked_version_ids(event):
+                imported_jobs.append((event.recorded_at, job_id))
             if job_id and str(job.get("layer_id", "")) == str(layer_id):
                 latest_job_events[job_id] = event
                 result = event.payload.get("result", {})
@@ -97,6 +100,15 @@ class PipelineSnapshotMixin:
             and event.event_id not in removed_action_ids
         ]
         histories = [event for event in histories if event.event_id not in removed_action_ids]
+        binary_targets = {
+            str(event.payload.get("plugin_job_id", "")): str(event.payload["manifest"].get("target_representation_id", ""))
+            for event in histories
+            if event.payload["manifest"].get("capability") in {"frames.binary-segment.v1", "frames.binary-segment.v2"}
+        }
+        binary_producers = {}
+        for _, job_id in sorted(imported_jobs, key=lambda item: item[0]):
+            if target := binary_targets.get(job_id):
+                binary_producers[target] = job_id
         dataset_job_ids = {
             str(event.payload.get("plugin_job_id", ""))
             for event in histories
@@ -148,6 +160,7 @@ class PipelineSnapshotMixin:
             if value.kind is RepresentationKind.IMAGE and value.purpose is RepresentationPurpose.CONFIDENCE
         ]
         vectors = [value for value in representations if value.kind is RepresentationKind.VECTOR]
+        active_cif = primary_cif(vectors)
         from kraken_manager.application.frame_queries import latest_karakal_analysis
 
         def recorded_history(_project_id, *, as_of=None, event_types=None, scope_id=None):
@@ -165,6 +178,13 @@ class PipelineSnapshotMixin:
         stitching_nodes = _stitching_nodes(self.service, project_id, layer_id, project_history)
         if not sources and binaries:
             sources = binaries[:1]
+        lane_by_representation = {str(source.id): str(source.id) for source in sources}
+        if sources:
+            for value in (*binaries, *confidence_images, *vectors):
+                lane_by_representation.setdefault(
+                    str(value.id),
+                    lane_by_representation.get(str(value.source_image_representation_id), str(sources[0].id)),
+                )
         lanes: list[PipelineLane] = []
         for source in sources:
             lane_nodes: list[PipelineNode] = [
@@ -193,11 +213,7 @@ class PipelineSnapshotMixin:
             lane_binaries = [
                 value
                 for value in binaries
-                if str(value.source_image_representation_id or "") == str(source.id)
-                or (
-                    value.source_image_representation_id is None
-                    and source is sources[0]
-                )
+                if value.id != source.id and lane_by_representation[str(value.id)] == str(source.id)
             ]
             lane_confidence = [
                 value for value in confidence_images
@@ -205,9 +221,9 @@ class PipelineSnapshotMixin:
             ]
             lane_vectors = [
                 value for value in vectors
-                if str(value.source_image_representation_id or "") in {str(source.id), *(str(item.id) for item in lane_binaries)}
+                if lane_by_representation[str(value.id)] == str(source.id)
             ]
-            target_ids = {str(item.id) for item in (*lane_binaries, *lane_vectors, *lane_confidence)}
+            targets = {str(item.id): item for item in (*lane_binaries, *lane_vectors, *lane_confidence)}
             for action_event in action_events:
                 action_payload = action_event.payload
                 action_parameters = dict(action_payload.get("parameters", {}))
@@ -215,7 +231,7 @@ class PipelineSnapshotMixin:
                     action_parameters.get("source_representation_id")
                     or action_payload.get("node_id", "")
                 )
-                if action_source != str(source.id):
+                if lane_by_representation.get(action_source, action_source) != str(source.id):
                     # Backward-compatible fallback for old layer-level actions
                     # that were recorded before source association existed.
                     if action_source or source is not sources[0]:
@@ -243,7 +259,9 @@ class PipelineSnapshotMixin:
                         },
                     )
                 )
-                lane_edges.append((str(source.id), action_id))
+                lane_edges.append((action_source or str(source.id), action_id))
+                if action_payload.get("action") == "prepare_dataset" and action_parameters.get("vector_representation_id"):
+                    lane_edges.append((str(action_parameters["vector_representation_id"]), action_id))
             if source is sources[0]:
                 for run in workspace_runs:
                     job_id = f"workspace-job:{run.run_id}"
@@ -297,17 +315,15 @@ class PipelineSnapshotMixin:
             for event in histories:
                 manifest = dict(event.payload.get("manifest", {}))
                 target_id = str(manifest.get("target_representation_id", ""))
-                parameters = dict(manifest.get("parameters", {}))
-                declared_source = str(parameters.get("source_representation_id", ""))
-                if declared_source and declared_source != str(source.id):
-                    continue
-                if not declared_source and target_id not in target_ids and source is not sources[0]:
+                input_parameters = manifest.get("parameters", {})
+                declared_source = str(input_parameters.get("source_representation_id") or "")
+                if lane_by_representation.get(declared_source or target_id, str(sources[0].id)) != str(source.id):
                     continue
                 job_id = str(event.payload.get("plugin_job_id", event.event_id))
                 current_event = latest_job_events.get(job_id, event)
                 job = dict(current_event.payload.get("job", event.payload.get("job", {})))
                 capability = str(manifest.get("capability", "Задание"))
-                parameters = applied_parameters.get(job_id, parameters)
+                parameters = applied_parameters.get(job_id, input_parameters)
                 program = getattr(current_event, "program", None)
                 output_id = target_id
                 output_kind = ""
@@ -343,7 +359,7 @@ class PipelineSnapshotMixin:
                     )
                 )
                 if capability == "dataset.model.train.v1":
-                    dataset_version_id = str(parameters.get("dataset_version_id", ""))
+                    dataset_version_id = str(input_parameters.get("dataset_version_id") or "")
                     if not dataset_version_id:
                         inputs = manifest.get("inputs", ())
                         if inputs:
@@ -352,9 +368,16 @@ class PipelineSnapshotMixin:
                     if dataset_node_id:
                         lane_edges.append((dataset_node_id, job_id))
                 else:
-                    lane_edges.append((str(source.id), job_id))
+                    image_id = declared_source
+                    if not image_id:
+                        if capability == "frames.dataset.prepare.v1":
+                            image_id = target_id
+                        elif target := targets.get(target_id):
+                            image_id = str(target.source_image_representation_id or "")
+                    lane_edges.append((image_id or str(source.id), job_id))
+                    if capability == "frames.dataset.prepare.v1" and input_parameters.get("vector_representation_id"):
+                        lane_edges.append((str(input_parameters["vector_representation_id"]), job_id))
                 if capability == "frames.binary-segment.v2":
-                    input_parameters = manifest.get("parameters", {})
                     model_version_id = str(input_parameters.get("model_version_id", ""))
                     model_node_id = model_nodes_by_version.get(model_version_id)
                     if not model_version_id:
@@ -387,6 +410,8 @@ class PipelineSnapshotMixin:
                             },
                         )
                     )
+                if job_id in binary_targets and binary_producers.get(target_id) != job_id:
+                    continue
                 if output_id and (not output_kind or str(job.get("state", "")) == "succeeded"):
                     lane_edges.append((job_id, output_id))
             for value in lane_binaries:
@@ -397,16 +422,16 @@ class PipelineSnapshotMixin:
                     )
                 )
                 if not any(target == str(value.id) for _, target in lane_edges):
-                    lane_edges.append((str(source.id), str(value.id)))
+                    lane_edges.append((str(value.source_image_representation_id or source.id), str(value.id)))
             for value in lane_vectors:
                 lane_nodes.append(
                     PipelineNode(
                         str(value.id),
                         value.name,
                         "vector",
-                        "CIF · основной" if value.active else "CIF",
+                        "★ Активный CIF" if value == active_cif else "CIF",
                         str(value.id),
-                        value.active,
+                        value == active_cif,
                         details={"создан": value.created_at.isoformat(), "note": value.note},
                     )
                 )

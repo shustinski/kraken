@@ -225,6 +225,22 @@ def test_layer_manager_minimize_keeps_owner_visible(qapp) -> None:
     dialog = LayerManagerDialog(str(uuid4()), owner)
     dialog.show()
     qapp.processEvents()
+    assert dialog.windowHandle().transientParent() is None
+    assert dialog.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
+    if qapp.platformName() == "windows":
+        from ctypes import WinDLL, wintypes
+
+        user32 = WinDLL("user32")
+        user32.GetWindow.argtypes = (wintypes.HWND, wintypes.UINT)
+        user32.GetWindow.restype = wintypes.HWND
+        user32.GetWindowLongW.argtypes = (wintypes.HWND, wintypes.INT)
+        handle = int(dialog.winId())
+        assert not user32.GetWindow(handle, 4)  # GW_OWNER
+        assert not user32.GetWindowLongW(handle, -20) & 0x80  # GWL_EXSTYLE, WS_EX_TOOLWINDOW
+        assert user32.GetWindowLongW(handle, -16) & 0x10000  # GWL_STYLE, WS_MAXIMIZEBOX
+    dialog.showMaximized()
+    qapp.processEvents()
+    assert dialog.isMaximized()
     dialog.showMinimized()
     qapp.processEvents()
 

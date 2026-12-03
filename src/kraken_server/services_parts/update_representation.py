@@ -41,6 +41,10 @@ class UpdateRepresentationMixin:
             expected_representation = int(payload.get("expected_representation_revision", -1))
             if expected_representation != representation["revision"]:
                 raise ConflictError("Representation revision changed")
+            other_cifs = [
+                item for item in values
+                if item is not representation and item["kind"] == "vector" and item["state"] != "archived"
+            ] if representation["kind"] == "vector" else []
             if operation == "name":
                 name = str(payload["name"]).strip()
                 if not name:
@@ -51,16 +55,25 @@ class UpdateRepresentationMixin:
             elif operation == "active":
                 activate = bool(payload["active"])
                 if activate:
-                    if representation["active"]:
+                    if representation["active"] and not any(item["active"] for item in other_cifs):
                         raise ConflictError("Representation is already active")
                     for previous in values:
                         if previous is not representation and previous["kind"] == representation["kind"] and previous["active"]:
                             previous["active"] = False
                             previous["revision"] += 1
+                elif representation["kind"] == "vector" and not other_cifs:
+                    raise ConflictError("Выберите другой CIF, чтобы сменить активный")
                 representation["active"] = activate
             else:
                 representation["state"] = "archived"
                 representation["active"] = False
+            if other_cifs and (operation == "archive" or (operation == "active" and not representation["active"])):
+                replacement = next((item for item in reversed(other_cifs) if item["active"]), other_cifs[-1])
+                for item in other_cifs:
+                    active = item is replacement
+                    if item["active"] != active:
+                        item["active"] = active
+                        item["revision"] += 1
             representation["revision"] += 1
             layer["revision"] += 1
             result = dict(representation)

@@ -42,11 +42,14 @@ class CreateRepresentationMixin:
             representations = self._representations[layer_id]
             if any(item["name"].casefold() == name.casefold() for item in representations):
                 raise ConflictError("Representation name already exists")
-            active = bool(payload.get("active", False))
+            active = bool(payload.get("active", False)) or (
+                kind == "vector" and not any(item["kind"] == "vector" and item["active"] for item in representations)
+            )
             if active:
                 for previous in representations:
-                    if previous["kind"] == kind:
+                    if previous["kind"] == kind and previous["active"]:
                         previous["active"] = False
+                        previous["revision"] += 1
             representation = {
                 "representation_id": str(uuid4()),
                 "project_id": project_id,

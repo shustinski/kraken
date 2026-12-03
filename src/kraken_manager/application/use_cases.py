@@ -326,6 +326,10 @@ class CreateRepresentationHandler(_ProjectHandler):
             elif source_image_id is not None:
                 raise ConflictError("A source image representation cannot have a parent image")
             now = self._clock.now()
+            activate = command.active or (
+                command.kind is RepresentationKind.VECTOR
+                and not any(item.kind is RepresentationKind.VECTOR and item.active for item in existing_representations)
+            )
             representation = Representation.create(
                 project_id=project.id,
                 layer_id=layer.id,
@@ -334,22 +338,14 @@ class CreateRepresentationHandler(_ProjectHandler):
                 note=command.note,
                 source=command.source,
                 source_image_representation_id=source_image_id,
-                active=command.active,
+                active=activate,
                 purpose=command.purpose,
                 created_at=now,
             )
             deactivated_ids: list[str] = []
             if representation.active:
                 for previous in existing_representations:
-                    if (
-                        previous.kind is representation.kind
-                        and previous.active
-                        and (
-                            representation.kind is not RepresentationKind.VECTOR
-                            or previous.source_image_representation_id
-                            == representation.source_image_representation_id
-                        )
-                    ):
+                    if previous.kind is representation.kind and previous.active:
                         uow.projections.save_representation(previous.deactivate())
                         deactivated_ids.append(str(previous.id))
             next_layer = replace(layer, revision=layer.revision + 1)

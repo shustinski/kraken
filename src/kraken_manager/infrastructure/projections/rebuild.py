@@ -284,6 +284,9 @@ class ProjectionRebuilder:
             for previous in payload.get("deactivated", ()):
                 if isinstance(previous, Mapping):
                     self._save("representation", representation_from_snapshot(previous), event)
+            replacement = payload.get("replacement")
+            if isinstance(replacement, Mapping):
+                self._save("representation", representation_from_snapshot(replacement), event)
             value = representation_from_snapshot(raw)
             self._save("representation", value, event)
             layer = self.store.get_layer(value.layer_id)

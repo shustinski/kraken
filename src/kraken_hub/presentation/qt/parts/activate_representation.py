@@ -17,10 +17,11 @@ class ActivateRepresentationMixin:
             (item for item in self.service.list_layers(project.id) if str(item.id) == str(layer_id)),
             None,
         )
+        representations = self.service.list_representations(project.id, layer_id)
         representation = next(
             (
                 item
-                for item in self.service.list_representations(project.id, layer_id)
+                for item in representations
                 if str(item.id) == str(representation_id)
             ),
             None,
@@ -43,7 +44,11 @@ class ActivateRepresentationMixin:
                 workspace.vector_representation_combo.blockSignals(True)
                 workspace.vector_representation_combo.setCurrentIndex(vector_index)
                 workspace.vector_representation_combo.blockSignals(False)
-        if not representation.active:
+        duplicate_active_cif = representation.kind is RepresentationKind.VECTOR and any(
+            item.kind is RepresentationKind.VECTOR and item.id != representation.id and item.active
+            for item in representations
+        )
+        if not representation.active or duplicate_active_cif:
             try:
                 self.service.activate_representation(
                     principal=self.session.principal,

@@ -44,7 +44,6 @@ class PipelineNodeItem(QGraphicsRectItem):
         activate: Callable[[PipelineNode], None],
         request_action: Callable[[PipelineNode, str], None],
         request_properties: Callable[[PipelineNode], None],
-        expand: Callable[[], None],
         collapse: Callable[[], None] | None,
         action_availability: Callable[[str], tuple[bool, str]],
         position_changed: Callable[[], None],
@@ -69,19 +68,20 @@ class PipelineNodeItem(QGraphicsRectItem):
         self._activate = activate
         self._request_action = request_action
         self._request_properties = request_properties
-        self._expand = expand
         self._collapse = collapse
         self._action_availability = action_availability
         self._action_availability_factory = action_availability_factory
         self._position_changed = position_changed
         self._request_selection_action = request_selection_action
         self._selected_nodes = selected_nodes or (lambda: ())
-        self.setFlag(self.GraphicsItemFlag.ItemIsMovable, True)
+        self.setFlag(self.GraphicsItemFlag.ItemIsMovable, node.kind != "blackbox")
         self.setFlag(self.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(self.GraphicsItemFlag.ItemSendsGeometryChanges, True)
         paint_kind = str(node.details.get("collapsed_kind") or node.kind)
         self.setBrush(QColor(self.COLORS.get(paint_kind, self.COLORS.get(node.kind, "#4c5350"))))
-        pen = QPen(QColor("#f59e0b" if node.active else "#101210"), 3 if node.active else 1.5)
+        active_cif = node.kind == "vector" and node.active
+        border = "#67e8f9" if active_cif else "#f59e0b" if node.active else "#101210"
+        pen = QPen(QColor(border), 4 if active_cif else 3 if node.active else 1.5)
         pen.setStyle(Qt.PenStyle.DashLine if node.kind == "missing" else Qt.PenStyle.SolidLine)
         self.setPen(pen)
         title = QGraphicsSimpleTextItem(node.title, self)
@@ -93,7 +93,11 @@ class PipelineNodeItem(QGraphicsRectItem):
             note_item.setPos(12, 30)
         if node.subtitle:
             subtitle = QGraphicsSimpleTextItem(node.subtitle[:52], self)
-            subtitle.setBrush(QColor("#c3c8c3"))
+            subtitle.setBrush(QColor("#cffafe" if active_cif else "#c3c8c3"))
+            if active_cif:
+                font = subtitle.font()
+                font.setBold(True)
+                subtitle.setFont(font)
             subtitle.setPos(12, 38 + note_height)
         for offset, line in enumerate(self._parameter_lines):
             parameter = QGraphicsSimpleTextItem(line[:42], self)
@@ -115,10 +119,6 @@ class PipelineNodeItem(QGraphicsRectItem):
         return result
 
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:  # type: ignore[override]
-        if event.button() is Qt.MouseButton.LeftButton and self.node.kind == "blackbox":
-            self._expand()
-            event.accept()
-            return
         super().mousePressEvent(event)
         if event.button() is Qt.MouseButton.LeftButton:
             self._press_screen_pos = event.screenPos()
@@ -141,9 +141,6 @@ class PipelineNodeItem(QGraphicsRectItem):
         super().mouseReleaseEvent(event)
         if activate:
             self._activate(self.node)
-
-    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:  # type: ignore[override]
-        super().mouseDoubleClickEvent(event)
 
     def contextMenuEvent(self, event) -> None:  # type: ignore[override]
         with profile_menu_open("pipeline") as checkpoint:
@@ -187,22 +184,19 @@ class PipelineNodeItem(QGraphicsRectItem):
             if bool(self.node.details.get("deletable", False)):
                 actions = (*actions, ("Удалить шаг из pipeline", "delete_pipeline_step"))
             if self.node.representation_id:
-                if self.node.kind == "vector":
-                    primary_action = (
-                        ("Снять основной", "deactivate_representation")
-                        if self.node.active
-                        else ("Сделать основным", "activate_representation")
-                    )
-                else:
-                    primary_action = (
-                        ("Деактивировать", "deactivate_representation")
-                        if self.node.active
-                        else ("Активировать", "activate_representation")
-                    )
                 lifecycle = (
                     ("Переименовать…", "rename_representation"),
                     ("Изменить заметку…", "edit_representation_note"),
-                    primary_action,
+                )
+                if self.node.kind != "vector":
+                    lifecycle += (
+                        ("Деактивировать", "deactivate_representation")
+                        if self.node.active
+                        else ("Активировать", "activate_representation"),
+                    )
+                elif not self.node.active:
+                    lifecycle += (("Сделать активным", "activate_representation"),)
+                lifecycle += (
                     (
                         "Удалить блок CIF из проекта" if self.node.kind == "vector" else "Архивировать",
                         "archive_representation",

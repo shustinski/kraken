@@ -487,6 +487,16 @@ def test_binarization_depends_on_source_and_matching_trained_model():
         purpose=RepresentationPurpose.BINARY, active=True, source_image_representation_id="source",
         created_at=now,
     )
+    cif = SimpleNamespace(
+        id="cif", name="CIF", note="", kind=RepresentationKind.VECTOR,
+        purpose=RepresentationPurpose.VECTOR, active=True, source_image_representation_id="binary",
+        created_at=now,
+    )
+    other_cif = SimpleNamespace(
+        id="other-cif", name="Other CIF", note="", kind=RepresentationKind.VECTOR,
+        purpose=RepresentationPurpose.VECTOR, active=True, source_image_representation_id="source",
+        created_at=now,
+    )
 
     def job(job_id, capability, *, state="succeeded", parameters=None, target="source"):
         return SimpleNamespace(
@@ -510,16 +520,35 @@ def test_binarization_depends_on_source_and_matching_trained_model():
             parameters={"model_filename": "weights.pth", "model_sha256": "a" * 64}, target="binary"),
         job("unrelated-file-binarize", "frames.binary-segment.v2", state="queued",
             parameters={"model_filename": "other.pth", "model_sha256": "b" * 64}, target="binary"),
+        job("old-binarize", "frames.binary-segment.v2", target="binary"),
+        job("new-binarize", "frames.binary-segment.v2", target="binary"),
+        job("cancelled-binarize", "frames.binary-segment.v2", state="cancelled", target="binary"),
+        *(SimpleNamespace(event_type="PluginResultImported", recorded_at=now, actor=SimpleNamespace(display_name="Owner"), payload={
+            "plugin_job_id": job_id, "job": {"layer_id": "layer", "state": "succeeded"},
+            "artifact_version_ids": [f"{job_id}-version"],
+        }) for job_id in ("old-binarize", "new-binarize")),
+        job("prepare", "frames.dataset.prepare.v1", parameters={
+            "source_representation_id": "binary", "vector_representation_id": "cif",
+        }, target="binary"),
+        SimpleNamespace(event_type="PluginResultImported", recorded_at=now, actor=SimpleNamespace(display_name="Owner"), payload={
+            "plugin_job_id": "prepare", "job": {"layer_id": "layer", "state": "succeeded"},
+            "artifact_version_ids": ["dataset-version"], "result": {"parameters_applied": {"export": True}},
+        }),
     )
     controller = object.__new__(DesktopController)
     controller.service = SimpleNamespace(
-        list_representations=lambda *_: (source, binary), history=lambda *_args, **_kwargs: events,
+        list_representations=lambda *_: (source, binary, cif, other_cif), history=lambda *_args, **_kwargs: events,
         latest_karakal_analysis=lambda *_: None, list_derived_runs=lambda *_: (),
     )
 
-    edges = controller._pipeline_snapshot("project", "layer").lanes[0].edges
+    lane = controller._pipeline_snapshot("project", "layer").lanes[0]
+    edges = lane.edges
     for job_id in ("managed-binarize", "file-binarize"):
         assert ("source", job_id) in edges
         assert ("train-job:model", job_id) in edges
     assert ("source", "unrelated-file-binarize") in edges
     assert ("train-job:model", "unrelated-file-binarize") not in edges
+    assert [origin for origin, target in edges if target == "binary"] == ["new-binarize"]
+    assert {origin for origin, target in edges if target == "prepare"} == {"binary", "cif"}
+    assert ("prepare", "prepare:dataset") in edges
+    assert [node.node_id for node in lane.nodes if node.kind == "vector" and node.active] == ["other-cif"]

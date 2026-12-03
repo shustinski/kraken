@@ -16,7 +16,7 @@ from kraken_manager.application.errors import ConcurrencyError, ConflictError, N
 from kraken_manager.application.ports import Clock, StorageProfileCatalog, UnitOfWorkFactory
 from kraken_manager.domain.events import ActorSnapshot, EventEnvelope
 from kraken_manager.domain.identity import Permission
-from kraken_manager.domain.project import ProjectState, Representation, StructureState
+from kraken_manager.domain.project import ProjectState, Representation, RepresentationKind, StructureState, primary_cif
 
 
 def _snapshot(value: Representation) -> dict[str, object]:
@@ -97,21 +97,31 @@ class _RepresentationHandler:
                 raise ConcurrencyError(
                     "Representation revision changed"
                 )
-            next_value = self.mutate(value, command)
             deactivated: list[Representation] = []
+            replacement = None
             if self.event_type == "RepresentationActivated":
                 for previous in uow.projections.list_representations(layer.id):
-                    if (
-                        previous.id != value.id
-                        and previous.kind is value.kind
-                        and previous.active
-                        and (
-                            value.kind.value != "vector"
-                            or previous.source_image_representation_id
-                            == value.source_image_representation_id
-                        )
-                    ):
+                    if previous.id != value.id and previous.kind is value.kind and previous.active:
                         deactivated.append(previous.deactivate())
+            if value.kind is RepresentationKind.VECTOR and value.active and deactivated:
+                # Explicit activation also repairs legacy layers with multiple active CIFs.
+                next_value = replace(value, revision=value.revision + 1)
+            else:
+                next_value = self.mutate(value, command)
+            if value.kind is RepresentationKind.VECTOR and self.event_type in {
+                "RepresentationDeactivated", "RepresentationArchived",
+            }:
+                remaining = [
+                    item for item in uow.projections.list_representations(layer.id)
+                    if item.kind is RepresentationKind.VECTOR and item.id != value.id
+                ]
+                primary = primary_cif(remaining)
+                if primary is None and self.event_type == "RepresentationDeactivated":
+                    raise ConflictError("Выберите другой CIF, чтобы сменить активный")
+                if primary is not None:
+                    deactivated.extend(item.deactivate() for item in remaining if item.active and item.id != primary.id)
+                    if not primary.active:
+                        replacement = primary.activate()
             next_layer = replace(layer, revision=layer.revision + 1)
             now = self._clock.now()
             event = EventEnvelope.create(
@@ -122,6 +132,7 @@ class _RepresentationHandler:
                 payload={
                     "representation": _snapshot(next_value),
                     "deactivated": [_snapshot(item) for item in deactivated],
+                    **({"replacement": _snapshot(replacement)} if replacement is not None else {}),
                 },
                 actor=ActorSnapshot.from_principal(command.context.actor),
                 recorded_at=now,
@@ -135,6 +146,8 @@ class _RepresentationHandler:
             )
             for previous in deactivated:
                 uow.projections.save_representation(previous)
+            if replacement is not None:
+                uow.projections.save_representation(replacement)
             uow.projections.save_representation(next_value)
             uow.projections.save_layer(next_layer)
             uow.commit()

@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import shutil
+import threading
 from bisect import bisect_right
 from dataclasses import dataclass, replace
 from functools import partial
@@ -17,7 +18,7 @@ from pathlib import Path
 from time import perf_counter
 
 from PyQt6 import sip
-from PyQt6.QtCore import QObject, QSignalBlocker, QThread, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QSignalBlocker, QThread, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (
     QApplication,
@@ -86,6 +87,7 @@ from ..core.findings import frame_findings, summarize_findings
 from ..core.topology_events import DETECTOR_TOPOLOGY
 from ..core.photo_consistency import DETECTOR_PHOTO
 from ..core.features import (
+    show_conductor_zone,
     show_confidence_defects,
     show_grid_examples,
     show_other_mode_export,
@@ -153,6 +155,7 @@ from ..core.grid_anomaly import (
     GridFrameAnalysisResult,
     RunProfileRequest,
     estimate_run_normal_profile,
+    with_bank_edits,
     uses_normal_bank,
 )
 from ..core.image_formats import SUPPORTED_IMAGE_EXTENSION_SET
@@ -218,6 +221,8 @@ from ..ui.ui_constants import (
     DEFAULT_POLYGON_CONFIDENCE_SUMMARY,
     DEFAULT_POLYGON_COMPARE_PROFILE,
     DEFAULT_TOTAL_FRAMES,
+    FOLDER_BANK_EXCLUDED_ROLE,
+    FOLDER_BANK_FILE_ROLE,
     FOLDER_CHECKED_ROLE,
     FOLDER_CONFIDENCE_ROLE,
     FOLDER_CONFIDENCE_EXPANDED_ROLE,
@@ -254,6 +259,32 @@ class _GridDetailsAnalyzeWorker(QObject):
             self.finished.emit(result, cells, None)
         except Exception as error:  # noqa: BLE001 - surfaced to UI
             self.finished.emit(None, (), error)
+
+
+class _GridErrorTreeWorker(QObject):
+    """Build the «By dirt zones» tree (dirt_error_tree.build_tree) off the UI thread."""
+
+    # generation of the request, layer nodes (None: stopped or failed)
+    finished = pyqtSignal(int, object)
+
+    def __init__(self, snapshot, generation: int, cancel: threading.Event) -> None:
+        super().__init__()
+        self._snapshot = snapshot
+        self._generation = int(generation)
+        self._cancel = cancel
+
+    def run(self) -> None:
+        from ..core.dirt_error_tree import TreeBuildCancelled, build_tree
+
+        layers = None
+        try:
+            layers = build_tree(self._snapshot, self._cancel.is_set)
+        except TreeBuildCancelled:
+            layers = None
+        except Exception:  # noqa: BLE001 - the old tree stays; the reason goes to the log
+            _LOGGER.exception("Dirt error tree build failed")
+        self._snapshot = None
+        self.finished.emit(self._generation, layers)
 
 
 def _release_presenter_orphan(worker: object, thread: QThread) -> None:
@@ -425,11 +456,16 @@ class KarakalPresenter(QObject):
 
             self._memory_map_controller = MemoryMapController(self, view.memory_map_panel)
             view.grid_inspection_content_tabs.currentChanged.connect(self._on_grid_content_tab_changed)
+        from .bank_controller import BankController
+
+        # Edits of the layers' banks of normal cells: not an error, taking examples out, bank files, undo.
+        self._bank_controller = BankController(self)
         self._dirt_controller = None
         if getattr(view, "dirt_controls", None) is not None:
             from .dirt_controller import DirtController
 
             self._dirt_controller = DirtController(self, view.dirt_controls)
+            self._dirt_controller.resultsChanged.connect(self._on_dirt_results_changed)
         from .project_controller import ProjectController
 
         # Computed runs saved as projects and opened again without recomputing.
@@ -466,7 +502,13 @@ class KarakalPresenter(QObject):
 
         timer = QTimer(self)
         timer.setSingleShot(True)
-        timer.timeout.connect(callback)
+
+        def _run(*_args) -> None:
+            # QTimer.timeout may be delivered with 0 args; do not forward them into lambdas that
+            # only declare defaulted captures (pytest-qt teardown otherwise sees missing ``s``).
+            callback()
+
+        timer.timeout.connect(_run)
         timer.timeout.connect(timer.deleteLater)
         timer.start(max(0, int(msec)))
 
@@ -590,15 +632,17 @@ class KarakalPresenter(QObject):
     def _normalize_grid_error_types(value: object) -> tuple[str, ...]:
         allowed = tuple(str(error_type) for _label_key, error_type in GRID_INSPECTION_ERROR_TYPE_OPTIONS)
         allowed_set = set(allowed)
+        # Settings that name no types are of versions with the zone off by default: they keep it off.
+        unnamed = tuple(item for item in GRID_INSPECTION_DEFAULT_ERROR_TYPES if item != "conductor_zone")
         if value is None:
-            return tuple(GRID_INSPECTION_DEFAULT_ERROR_TYPES)
+            return unnamed
         if isinstance(value, str):
             raw_values = (value,)
         else:
             try:
                 raw_values = tuple(value)  # type: ignore[arg-type]
             except Exception:
-                return tuple(GRID_INSPECTION_DEFAULT_ERROR_TYPES)
+                return unnamed
         selected = tuple(
             error_type
             for error_type in allowed
@@ -653,7 +697,7 @@ class KarakalPresenter(QObject):
         payload["conflict_min_cell_share"] = float(getattr(self, "_pair_conflict_min_share", CONFLICT_MIN_CELL_SHARE))
         payload["agreement_max_cover"] = float(getattr(self, "_pair_agreement_max_cover", AGREEMENT_MAX_COVER))
         payload["skipped_pairs"] = sorted(getattr(self, "_pair_skipped", ()) or ())
-        if tester_build():
+        if not show_conductor_zone():
             payload["enabled_error_types"] = [
                 item for item in payload["enabled_error_types"] if str(item) != "conductor_zone"
             ]
@@ -686,7 +730,10 @@ class KarakalPresenter(QObject):
                     continue
                 blocker = QSignalBlocker(checkbox)
                 if str(error_type) == "conductor_zone":
-                    checkbox.setChecked(bool(values.get("conductor_zone_enabled", False)))
+                    # On by default (main window); saved settings without the key are of versions
+                    # with the zone off by default and open as they were. No settings: the default.
+                    if values:
+                        checkbox.setChecked(bool(values.get("conductor_zone_enabled", False)))
                 elif str(error_type) == AGREEMENT_REASON:
                     self._network_only_user_wants = bool(values.get("network_only_enabled", True))
                     checkbox.setChecked(self._network_only_user_wants)
@@ -1147,10 +1194,25 @@ class KarakalPresenter(QObject):
         the pair's filter is off (the pair matrix still counts them)."""
 
         filtered = self._filtered_pair_conflicts(state, key, changed_keys=changed_keys)
-        if self._pair_filter_shown(key):
+        if not self._pair_filter_shown(key):
+            return {
+                frame: _recount_pair(result, []) if isinstance(result, GridFrameAnalysisResult) else result
+                for frame, result in filtered.items()
+            }
+        if not self._hide_dirt_errors_enabled():
             return filtered
+        dirt = getattr(self, "_dirt_controller", None)
+        pair = self._grid_pair(key)
+        if dirt is None or not dirt.has_results() or pair is None:
+            return filtered
+        from ..core.dirt_error_link import filter_frame_result_by_dirt
+
         return {
-            frame: _recount_pair(result, []) if isinstance(result, GridFrameAnalysisResult) else result
+            frame: filter_frame_result_by_dirt(
+                result,
+                dirt.regions_for_pair(pair.first_id, pair.second_id, frame),
+                hide_in_dirt=True,
+            )
             for frame, result in filtered.items()
         }
 
@@ -1313,7 +1375,16 @@ class KarakalPresenter(QObject):
 
         selection = self._grid_inspection_matrix_selection(state)
         if not selection:
-            # Legacy single-model path: nothing to project.
+            # Empty matrix selection: keep the list on already-stored layers (batch open / cleared combo).
+            layers = getattr(state, "grid_inspection_payloads_by_layer", {}) or {}
+            if bool(getattr(state, "grid_inspection_results_ready", False)) and any(
+                isinstance(value, dict) and value for value in layers.values()
+            ):
+                keys = {key for layer in layers.values() if isinstance(layer, dict) for key in layer}
+                if keys and not (getattr(state, "grid_inspection_payload_by_key", None) or {}):
+                    state.grid_inspection_payload_by_key = self._unified_grid_payloads_for_keys(layers, keys)
+                    if not (streaming and self._defer_live_ui()):
+                        self._refresh_grid_inspection_errors_panel(state)
             return
         if self._shown_grid_pair(state) is not None:
             self._apply_grid_pair_view(state, streaming=streaming)
@@ -1335,23 +1406,25 @@ class KarakalPresenter(QObject):
         if active_layer not in available_layers:
             active_layer = available_layers[0]
         state.grid_inspection_layer = active_layer
-        state.grid_inspection_payload_by_key = dict(layers.get(active_layer, {}) or {})
         state.grid_inspection_results_ready = any(bool(value) for value in layers.values())
-        if streaming and self._defer_live_ui():
-            return
-        self._sync_grid_inspection_layer_tabs(state)
-        views = self._grid_inspection_views()
-        unified_view = views.get("unified")
+        # One processed map for the error list and the unified matrix (never a raw layer).
         unified_payloads = {
             str(record_key): merged
             for record_key in {key for layer in layers.values() for key in layer}
             if (
                 merged := self._merge_grid_layer_results(
-                    {layer_key: layers[layer_key].get(record_key) for layer_key in layers}
+                    {layer_key: layers[layer_key].get(record_key) for layer_key in layers},
+                    record_key=str(record_key),
                 )
             )
             is not None
         }
+        state.grid_inspection_payload_by_key = dict(unified_payloads)
+        if streaming and self._defer_live_ui():
+            return
+        self._sync_grid_inspection_layer_tabs(state)
+        views = self._grid_inspection_views()
+        unified_view = views.get("unified")
         if unified_view is not None:
             unified_view.set_grid_inspection_payloads(unified_payloads, enabled=True)
         for layer_key, view in views.items():
@@ -1436,7 +1509,19 @@ class KarakalPresenter(QObject):
         normalized = str(layer_key) if str(layer_key) in self._grid_inspection_layer_keys() else "confidence"
         state.grid_inspection_layer = normalized
         layers = getattr(state, "grid_inspection_payloads_by_layer", {}) or {}
-        state.grid_inspection_payload_by_key = dict(layers.get(normalized, {}) or {})
+        # Snapshot the map object before any rebuild so finish() can use identity (`is`).
+        previous_payload = getattr(state, "grid_inspection_payload_by_key", None)
+        filled_empty_map = False
+        # Keep the error list on the processed unified result (same as the matrix). Do not point
+        # it at a raw layer; rebuild only when the map is still empty.
+        if not (previous_payload or {}):
+            keys = {key for layer in layers.values() if isinstance(layer, dict) for key in layer}
+            if keys:
+                state.grid_inspection_payload_by_key = self._unified_grid_payloads_for_keys(layers, keys)
+                filled_empty_map = True
+        # The list and histogram follow payload_by_key, not the active layer tab: skip a full
+        # rebuild when the map object did not change (typical layer-tab click).
+        self._grid_layer_switch_payload_ref = previous_payload
         worker_busy = self._worker_thread is not None and self._worker_kind == "grid_inspection"
         if worker_busy:
             self._refresh_grid_inspection_errors_panel(state)
@@ -1446,6 +1531,10 @@ class KarakalPresenter(QObject):
         generation = self._grid_layer_switch_generation
         self._show_progress_bar(visible=True, format_text=self._t("grid_layer.switching"))
         QApplication.processEvents()
+        # Deferred mode refresh may replace payload_by_key and already rebuild the panel during
+        # processEvents. Retarget the skip ref so finish() does not rebuild a second time.
+        if not filled_empty_map:
+            self._grid_layer_switch_payload_ref = getattr(state, "grid_inspection_payload_by_key", None)
         self._later(0, lambda s=state, g=generation: self._finish_grid_inspection_layer_switch(s, g))
 
     def _finish_grid_inspection_layer_switch(self, state: ExtendMatrixTabState, generation: int) -> None:
@@ -1455,8 +1544,10 @@ class KarakalPresenter(QObject):
             if self._worker_thread is None:
                 self._show_progress_bar(visible=False)
             return
-        self._refresh_grid_inspection_errors_panel(state)
-        self._schedule_metric_histogram_update(state)
+        payload = getattr(state, "grid_inspection_payload_by_key", None)
+        if payload is not getattr(self, "_grid_layer_switch_payload_ref", None):
+            self._refresh_grid_inspection_errors_panel(state)
+            self._schedule_metric_histogram_update(state)
         if self._worker_thread is None:
             self._show_progress_bar(visible=False)
 
@@ -3190,7 +3281,6 @@ class KarakalPresenter(QObject):
         """Window with the layer's bank of normal cells; built in a thread when the run has none yet."""
 
         from ..core.cell_error_analysis import CellErrorConfig
-        from ..core.grid_anomaly import resolve_reference_profile
         from ..ui.cell_bank_dialog import CellBankDialog
 
         model_id = str(model_id or "")
@@ -3220,33 +3310,50 @@ class KarakalPresenter(QObject):
         dialog.addRequested.connect(
             lambda shown, size_normal, flagged, key=model_id: self._add_manual_cell(key, shown, size_normal, flagged)
         )
-        dialog.removeRequested.connect(lambda cell_id, key=model_id: self._remove_manual_cell(key, cell_id))
+        bank_edits = self._bank_controller
+        dialog.removeExamplesRequested.connect(lambda entries, key=model_id: bank_edits.remove_examples(key, entries))
+        dialog.undoRequested.connect(lambda key=model_id: bank_edits.undo(key))
+        dialog.saveFileRequested.connect(lambda key=model_id: bank_edits.save_file(key))
+        dialog.attachFileRequested.connect(lambda key=model_id: bank_edits.attach_file(key))
+        dialog.detachFileRequested.connect(lambda key=model_id: bank_edits.detach_file(key))
         dialogs[model_id] = dialog
         dialog.set_manual_cells(self._folder_manual_cells(model_id))
         dialog.set_query(query)
+        self._fill_cell_bank_dialog(dialog, model_id)
+        dialog.show()
+
+    def _fill_cell_bank_dialog(self, dialog, model_id: str) -> None:
+        """The layer's stored bank in the bank window; built in a thread when the run has none yet."""
+
+        from ..core.grid_anomaly import resolve_reference_profile
+
         state = self._current_tab_state()
         profiles = getattr(state, "grid_inspection_run_profiles", None) if state is not None else None
         profile = profiles.get(model_id) if isinstance(profiles, dict) else None
+        dialog.set_file_state(
+            *self._bank_controller.file_info(model_id),
+            self._bank_controller.can_undo(model_id),
+            unavailable=self._bank_controller.is_file_unavailable(model_id),
+        )
         if profile is not None:
             dialog.set_profile(profile)
-        else:
-            records = tuple(getattr(getattr(state, "build_result", None), "records", ()) or ()) if state is not None else ()
-            request = (
-                self._estimate_run_cell_reference_profile_for_state(state, None, model_id=model_id, records=records)
-                if state is not None and records
-                else None
-            )
-            if request is None:
-                dialog.set_profile(None)
-            else:
+            return
+        records = tuple(getattr(getattr(state, "build_result", None), "records", ()) or ()) if state is not None else ()
+        request = (
+            self._estimate_run_cell_reference_profile_for_state(state, None, model_id=model_id, records=records)
+            if state is not None and records
+            else None
+        )
+        if request is None:
+            dialog.set_profile(None)
+            return
 
-                def keep(built, key=model_id, store=profiles) -> None:
-                    # The same bank the run would build: the frame window and the next look reuse it.
-                    if isinstance(store, dict):
-                        store.setdefault(key, built)
+        def keep(built, key=model_id, store=profiles) -> None:
+            # The same bank the run would build: the frame window and the next look reuse it.
+            if isinstance(store, dict):
+                store.setdefault(key, built)
 
-                dialog.build(lambda request=request: resolve_reference_profile(request), on_built=keep)
-        dialog.show()
+        dialog.build(lambda request=request: resolve_reference_profile(request), on_built=keep)
 
     def _open_cell_bank_from_details(self, details) -> None:
         """Bank of the layer shown in a frame window; the selected defect's cell is put next to it."""
@@ -3288,8 +3395,9 @@ class KarakalPresenter(QObject):
             descriptor=shape_descriptor(item, components.labels),
         )
 
-    def _grid_markup_signature(self) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
-        """What every layer's bank is made of besides the run: markup folder and hand-added cells."""
+    def _grid_markup_signature(self) -> tuple[tuple, ...]:
+        """What every layer's bank is made of besides the run: markup folder and hand-added cells, and
+        (only for a layer that has them) the examples taken out and the connected bank file."""
 
         items = [self.folder_list.item(row) for row in range(self.folder_list.count())]
         return tuple(
@@ -3297,6 +3405,7 @@ class KarakalPresenter(QObject):
                 self._model_id_for_folder_item(item),
                 str(item.data(FOLDER_MARKUP_ROLE) or ""),
                 tuple(str(cell.get("id") or "") for cell in (item.data(FOLDER_MANUAL_CELLS_ROLE) or [])),
+                *self._bank_controller.layer_signature_part(item, self._model_id_for_folder_item(item)),
             )
             for item in items
         )
@@ -3328,6 +3437,7 @@ class KarakalPresenter(QObject):
             flagged=str(flagged or ""),
             added=date.today().isoformat(),
         )
+        self._bank_controller.remember(model_id, "add")
         item.setData(FOLDER_MANUAL_CELLS_ROLE, [*list(item.data(FOLDER_MANUAL_CELLS_ROLE) or []), cell.to_payload()])
         self._on_manual_cells_changed(model_id)
 
@@ -3336,27 +3446,33 @@ class KarakalPresenter(QObject):
         if item is None:
             return
         cells = [cell for cell in list(item.data(FOLDER_MANUAL_CELLS_ROLE) or []) if str(cell.get("id")) != str(cell_id)]
+        self._bank_controller.remember(model_id, "remove")
         item.setData(FOLDER_MANUAL_CELLS_ROLE, cells)
         self._on_manual_cells_changed(model_id)
 
-    def _on_manual_cells_changed(self, model_id: str) -> None:
-        """New hand-added cells: the stored bank, the bank window and open frame windows follow at
-        once; the matrix waits for «Recompute» (the button turns yellow)."""
-
-        from ..core.grid_anomaly import with_manual_cells
+    def _on_manual_cells_changed(self, model_id: str, *, rebuild_dialog: bool = False) -> None:
+        """New hand-added cells (or other edits of the layer's bank: examples taken out, a bank file):
+        the stored bank, the bank window and open frame windows follow at once; the matrix waits for
+        «Recompute» (the button turns yellow) or for the quick recalculation of an addition."""
 
         cells = self._folder_manual_cells(model_id)
         state = self._current_tab_state()
         profiles = getattr(state, "grid_inspection_run_profiles", None) if state is not None else None
         profile = profiles.get(model_id) if isinstance(profiles, dict) else None
         if profile is not None:
-            profile = with_manual_cells(profile, cells)
-            profiles[model_id] = profile
+            profile = self._bank_controller.refresh_profile(model_id)
         dialog = (getattr(self, "_cell_bank_dialogs", None) or {}).get(model_id)
         if dialog is not None:
             dialog.set_manual_cells(cells)
+            dialog.set_file_state(
+                *self._bank_controller.file_info(model_id),
+                self._bank_controller.can_undo(model_id),
+                unavailable=self._bank_controller.is_file_unavailable(model_id),
+            )
             if profile is not None:
                 dialog.set_profile(profile)
+            elif rebuild_dialog:
+                self._fill_cell_bank_dialog(dialog, model_id)
         if state is not None and self._current_app_mode() == "grid_inspection" and profile is not None:
             shown = self._matrix_layer_model_id(state) or str(self._grid_inspection_model_id_for_state(state) or "")
             if shown == model_id:
@@ -5615,7 +5731,19 @@ class KarakalPresenter(QObject):
         active_layer = str(getattr(state, "grid_inspection_layer", "confidence") or "confidence")
         if not layer_payloads and getattr(state, "grid_inspection_payload_by_key", None):
             layer_payloads = {active_layer: dict(state.grid_inspection_payload_by_key)}
-        state.grid_inspection_payload_by_key = dict(layer_payloads.get(active_layer, {}) or {})
+        # Projected path already wrote the processed unified map; do not replace it with a raw layer.
+        # When projection no-ops (empty matrix selection) or there is no by_model, fill from layers so
+        # a batch project with payload_by_key={} still gets a list that matches the matrix.
+        payload_empty = not (getattr(state, "grid_inspection_payload_by_key", None) or {})
+        if (not projected) or payload_empty:
+            if bool(getattr(state, "grid_inspection_results_ready", False)) and layer_payloads:
+                keys = {key for layer in layer_payloads.values() if isinstance(layer, dict) for key in layer}
+                state.grid_inspection_payload_by_key = (
+                    self._unified_grid_payloads_for_keys(layer_payloads, keys) if keys else {}
+                )
+            elif not projected:
+                # Results are not ready: keep the list empty rather than pointing at a raw layer.
+                state.grid_inspection_payload_by_key = {}
         records = list(self._display_records_for_state(state))
         highlight_keys = self._matrix_highlight_keys_for_state(state)
         for layer_key, view in views.items():
@@ -5663,7 +5791,11 @@ class KarakalPresenter(QObject):
         combo = getattr(self, "grid_inspection_error_filter", None)
         if combo is None:
             return "all"
-        return str(combo.currentData() or "all")
+        value = str(combo.currentData() or "all")
+        # Unknown / removed keys (e.g. conductor_zone after it left the list filter) act as All.
+        if combo.findData(value) < 0:
+            return "all"
+        return value
 
     def _grid_inspection_error_filter_matches(self, payload: dict[str, object], filter_key: str) -> bool:
         if str(filter_key or "all") == "all":
@@ -5672,13 +5804,60 @@ class KarakalPresenter(QObject):
         reasons = {str(reason) for reason in payload.get("reasons", ()) or ()}
         return error_type == filter_key or str(filter_key) in reasons
 
+    def _hide_dirt_errors_enabled(self) -> bool:
+        check = getattr(self, "grid_inspection_hide_dirt_errors_check", None)
+        return bool(check.isChecked()) if check is not None else False
+
+    def _set_hide_dirt_errors(self, enabled: bool) -> None:
+        check = getattr(self, "grid_inspection_hide_dirt_errors_check", None)
+        if check is None:
+            return
+        blocker = QSignalBlocker(check)
+        check.setChecked(bool(enabled))
+        del blocker
+
+    def _dirt_regions_for_error_slot(self, state: ExtendMatrixTabState | None, source: int, record_key: str) -> tuple:
+        dirt = getattr(self, "_dirt_controller", None)
+        if dirt is None or not dirt.has_results():
+            return ()
+        return dirt.regions_for_frame(record_key, state=state, pair_only=(int(source) == 1))
+
+    def _refresh_after_dirt_filter_change(self) -> None:
+        cache = self.__dict__.get("_grid_error_cells_by_result")
+        if isinstance(cache, dict):
+            cache.clear()
+        self._reset_grid_errors_stream()
+        state = self._current_tab_state() if hasattr(self, "matrix_tabs") else None
+        if state is not None and bool(getattr(state, "grid_inspection_results_ready", False)):
+            if self._shown_grid_pair(state) is not None:
+                self._apply_grid_pair_view(state, streaming=False)
+            else:
+                self._rebuild_unified_grid_view(state)
+                self._refresh_grid_inspection_errors_panel(state, force_full=True)
+                self._schedule_metric_histogram_update(state)
+        dirt = getattr(self, "_dirt_controller", None)
+        if dirt is not None:
+            for dialog in list(getattr(self, "_details_dialogs", ()) or ()):
+                dirt.update_dialog(dialog)
+
+    def _on_hide_dirt_errors_toggled(self, _checked: bool) -> None:
+        self._refresh_after_dirt_filter_change()
+        self._persist_state()
+
+    def _on_dirt_results_changed(self) -> None:
+        self._refresh_after_dirt_filter_change()
+
     def _iter_grid_inspection_error_rows(self, state: ExtendMatrixTabState | None):
         """(record key, record name, cell row of _grid_error_cells) of every listed defect cell."""
 
-        if state is None or not bool(getattr(state, "grid_inspection_results_ready", False)):
-            return
-        excluded_keys = self._excluded_record_keys_for_state(state)
-        records_by_key = {str(record.key): record for record in state.build_result.records}
+        for _source, record_key, record_name, _result, rows in self._iter_grid_inspection_error_slots(state):
+            for row in rows:
+                yield record_key, record_name, row
+
+    def _grid_error_frame_filter(self, state: ExtendMatrixTabState) -> tuple[set[str], set[str] | None]:
+        """Frame filters of the error list: keys left out, and the keys shown (None: all)."""
+
+        excluded_keys = {str(key) for key in self._excluded_record_keys_for_state(state)}
         visible_keys: set[str] | None = None
         if (
             state.percentile_filter_metric_key is not None and state.percentile_filter_bin_index is not None
@@ -5687,6 +5866,27 @@ class KarakalPresenter(QObject):
         shown_keys = getattr(state, "frame_set_participating", None)
         if shown_keys is not None:
             visible_keys = set(shown_keys) if visible_keys is None else visible_keys & set(shown_keys)
+        return excluded_keys, visible_keys
+
+    def _grid_error_listed_keys(self, state: ExtendMatrixTabState | None) -> set[str]:
+        """Keys of the run's frames the frame filters of the error list keep."""
+
+        if state is None:
+            return set()
+        excluded_keys, visible_keys = self._grid_error_frame_filter(state)
+        return {
+            str(record.key)
+            for record in state.build_result.records
+            if str(record.key) not in excluded_keys and (visible_keys is None or str(record.key) in visible_keys)
+        }
+
+    def _iter_grid_inspection_error_slots(self, state: ExtendMatrixTabState | None):
+        """(source, record key, record name, result, rows of _grid_error_cells) of every listed frame."""
+
+        if state is None or not bool(getattr(state, "grid_inspection_results_ready", False)):
+            return
+        excluded_keys, visible_keys = self._grid_error_frame_filter(state)
+        records_by_key = {str(record.key): record for record in state.build_result.records}
         sources = [
             (0, key, result)
             for key, result in sorted(
@@ -5694,10 +5894,21 @@ class KarakalPresenter(QObject):
             )
         ]
         marks = (getattr(state, "grid_inspection_payloads_by_layer", {}) or {}).get(PAIR_MARKS_LAYER) or {}
-        if marks and self._class_conflict_selected():
+        list_pair_marks = bool(marks) and self._class_conflict_selected()
+        if list_pair_marks:
             # Conflicts with the other network of the shown layer's pairs.
             sources.extend((1, key, result) for key, result in sorted(marks.items(), key=lambda item: str(item[0])))
         self._prune_grid_error_cells_cache(len(sources))
+        dirt = getattr(self, "_dirt_controller", None)
+        dirt = dirt if dirt is not None and dirt.has_results() else None
+        # The layers whose dirt applies are the same for every frame (looked up once, not per frame).
+        dirt_layers = (
+            {0: tuple(dirt.dirt_layers(state=state)), 1: tuple(dirt.dirt_layers(state=state, pair_only=True))}
+            if dirt is not None
+            else {}
+        )
+        from ..core.dirt_error_link import combine_dirt_regions
+
         for source, record_key, result in sources:
             if str(record_key) in excluded_keys:
                 continue
@@ -5707,12 +5918,25 @@ class KarakalPresenter(QObject):
             if record is None:
                 continue
             record_name = str(getattr(record, "display_name", "") or record_key)
-            for row in self._grid_error_cells(result, (source, str(record_key))):
-                yield str(record_key), record_name, row
+            dirt_regions = (
+                combine_dirt_regions(*(dirt.result_for(layer, str(record_key)) for layer in dirt_layers[int(source)]))
+                if dirt is not None and record_key
+                else ()
+            )
+            rows = self._grid_error_cells(result, (source, str(record_key)), dirt_regions=dirt_regions)
+            # Unified payloads also copy class_conflict for the matrix; keep each finding once in
+            # the pair-marks branch (source 1), not again under the shown layer (source 0).
+            if int(source) == 0 and list_pair_marks:
+                rows = tuple(
+                    row
+                    for row in rows
+                    if "class_conflict" not in (row[6] or ()) and str(row[7] or "") != "class_conflict"
+                )
+            yield int(source), str(record_key), record_name, result, rows
 
     @staticmethod
     def _grid_error_payload(record_key: str, record_name: str, row: tuple) -> dict[str, object]:
-        index, cell_row, col, bbox, score, status, reasons, error_type, cluster_id, cluster_label = row
+        index, cell_row, col, bbox, score, status, reasons, error_type, cluster_id, cluster_label, dirt_level = row
         return {
             "record_key": record_key,
             "record_name": record_name,
@@ -5726,33 +5950,49 @@ class KarakalPresenter(QObject):
             "error_type": error_type,
             "feature_cluster_id": cluster_id,
             "feature_cluster_label": cluster_label,
+            "dirt_level": dirt_level,
         }
 
     def _iter_grid_inspection_error_payloads(self, state: ExtendMatrixTabState | None):
         for record_key, record_name, row in self._iter_grid_inspection_error_rows(state):
             yield self._grid_error_payload(record_key, record_name, row)
 
-    def _grid_error_cells(self, result, slot: tuple | None = None) -> tuple:
+    def _grid_error_cells(self, result, slot: tuple | None = None, *, dirt_regions: tuple = (), keep: bool = True) -> tuple:
         """The cells of one frame result that are not normal, as the error list reads them.
 
         Results are not changed in place (a new result replaces an old one), so this is kept per
         result object: the list is rebuilt every second or two while a run streams in, and walking
         every cell of every frame (thousands of frames, hundreds of cells each) froze the window.
         ``slot`` (list, frame) is where the result is shown: a new result there replaces the old
-        one in the cache, which then holds no result the window no longer has.
+        one in the cache, which then holds no result the window no longer has. ``keep`` False: a
+        result read once (an export of a layer not shown) is not put in the cache.
         """
 
+        hide_in_dirt = self._hide_dirt_errors_enabled()
         cache = self.__dict__.setdefault("_grid_error_cells_by_result", {})
         key = slot if slot is not None else ("id", id(result))
         entry = cache.get(key)
-        if entry is not None and entry[0] is result:
-            return entry[1]
+        if entry is not None and entry[0] is result and entry[1] == hide_in_dirt and entry[2] == dirt_regions:
+            return entry[3]
+        cell_dirt_level = None
+        if dirt_regions:
+            from ..core.dirt_error_link import cell_dirt_level as _cell_dirt_level
+
+            cell_dirt_level = _cell_dirt_level
         items = []
         for index, cell in enumerate(getattr(result, "per_cell_results", getattr(result, "cells", ())) or ()):
             status = str(getattr(cell, "status", "") or "")
-            if status == "normal":
-                continue
             reasons = tuple(str(reason) for reason in (getattr(cell, "reasons", ()) or ()))
+            # Conductor zones are ignore regions, not defects: keep them out of the list/tree/export
+            # even if a raw layer result is still stored in the payload map.
+            if status in {"normal", "zone"} or reasons == ("conductor_zone",):
+                continue
+            # Cells without reasons are never in dirt, as in filter_frame_result_by_dirt
+            # (matrix and frame window): they are never hidden.
+            in_dirt_test = cell_dirt_level is not None and bool(reasons)
+            dirt_level = cell_dirt_level(cell, dirt_regions) if in_dirt_test else ""
+            if hide_in_dirt and dirt_level:
+                continue
             feature_cluster_id = getattr(cell, "feature_cluster_id", None)
             items.append(
                 (
@@ -5766,10 +6006,12 @@ class KarakalPresenter(QObject):
                     self._grid_inspection_error_type(status, reasons),
                     None if feature_cluster_id is None else int(feature_cluster_id),
                     str(getattr(cell, "feature_cluster_label", "") or ""),
+                    dirt_level,
                 )
             )
         found = tuple(items)
-        cache[key] = (result, found)
+        if keep:
+            cache[key] = (result, hide_in_dirt, dirt_regions, found)
         return found
 
     def _prune_grid_error_cells_cache(self, live: int) -> None:
@@ -5792,6 +6034,9 @@ class KarakalPresenter(QObject):
 
     def _reset_grid_errors_stream(self) -> None:
         """Forget the streaming top-N heap (new cell-check run or filter rebuild)."""
+
+        # A tree being built for the old list is not shown.
+        self._grid_error_tree_generation = int(self.__dict__.get("_grid_error_tree_generation", 0)) + 1
 
         self._grid_errors_stream = {
             "folded": {},  # (source, record_key) -> id(result)
@@ -5837,7 +6082,8 @@ class KarakalPresenter(QObject):
             )
         ]
         marks = (getattr(state, "grid_inspection_payloads_by_layer", {}) or {}).get(PAIR_MARKS_LAYER) or {}
-        if marks and self._class_conflict_selected():
+        list_pair_marks = bool(marks) and self._class_conflict_selected()
+        if list_pair_marks:
             sources.extend((1, key, result) for key, result in sorted(marks.items(), key=lambda item: str(item[0])))
         self._prune_grid_error_cells_cache(len(sources))
         seq = int(start_seq)
@@ -5858,7 +6104,15 @@ class KarakalPresenter(QObject):
                 continue
             seen[slot] = id(result)
             record_name = str(getattr(record, "display_name", "") or record_key)
-            for row in self._grid_error_cells(result, slot):
+            dirt_regions = self._dirt_regions_for_error_slot(state, source, str(record_key))
+            for row in self._grid_error_cells(result, slot, dirt_regions=dirt_regions):
+                # Same as _iter_grid_inspection_error_slots: pair marks own class_conflict once.
+                if (
+                    int(source) == 0
+                    and list_pair_marks
+                    and ("class_conflict" in (row[6] or ()) or str(row[7] or "") == "class_conflict")
+                ):
+                    continue
                 total_count += 1
                 if filter_key != "all" and row[7] != filter_key and filter_key not in row[6]:
                     continue
@@ -5902,11 +6156,18 @@ class KarakalPresenter(QObject):
                 label = self._grid_inspection_error_type_label(str(payload.get("error_type") or ""), labels)
                 cluster_label = str(payload.get("feature_cluster_label") or "")
                 cluster_text = f" | {cluster_label}" if cluster_label else ""
+                dirt_level = str(payload.get("dirt_level") or "")
+                dirt_tag = (
+                    self._t("dirt.error_in_dirt", level=self._t(f"dirt.level.{dirt_level}"))
+                    if dirt_level
+                    else ""
+                )
+                dirt_text = f" | {dirt_tag}" if dirt_tag else ""
                 text = (
                     f"{payload.get('record_name', '-')}\n"
                     f"{label} | score {float(payload.get('score', 0.0)):.2f} | "
                     f"r{int(payload.get('row', -1))} c{int(payload.get('col', -1))} | "
-                    f"bbox {bbox}{cluster_text}"
+                    f"bbox {bbox}{cluster_text}{dirt_text}"
                 )
                 item = QListWidgetItem(text)
                 item.setIcon(grid_inspection_error_type_icon(str(payload.get("error_type") or "")))
@@ -5915,7 +6176,7 @@ class KarakalPresenter(QObject):
                 item.setForeground(QBrush(QColor("#edf3fb")))
                 item.setBackground(QBrush(QColor("#11161d" if error_list.count() % 2 == 0 else "#18212b")))
                 reason_text = ", ".join(str(reason) for reason in payload.get("reasons", ()) or ())
-                tooltip_parts = [part for part in (reason_text, cluster_label) if part]
+                tooltip_parts = [part for part in (reason_text, cluster_label, dirt_tag) if part]
                 item.setToolTip(" | ".join(tooltip_parts) or label)
                 error_list.addItem(item)
         finally:
@@ -5927,6 +6188,7 @@ class KarakalPresenter(QObject):
             # The count stays readable when the section is collapsed.
             title = self._t("grid_errors.group")
             group.setTitle(f"{title} · {total_count}" if total_count else title)
+        self._schedule_grid_error_tree_refresh()
 
     def _refresh_grid_inspection_errors_panel(
         self, state: ExtendMatrixTabState | None = None, *, force_full: bool = False
@@ -6011,10 +6273,48 @@ class KarakalPresenter(QObject):
         self._reset_grid_errors_stream()
         self._refresh_grid_inspection_errors_panel(self._current_tab_state(), force_full=True)
 
+    def _selected_grid_error_rows(self) -> list[dict]:
+        """Rows of the error list the operator selected (Ctrl / Shift click select several)."""
+
+        error_list = getattr(self, "grid_inspection_error_list", None)
+        if error_list is None:
+            return []
+        rows = [item.data(Qt.ItemDataRole.UserRole) for item in error_list.selectedItems()]
+        return [dict(row) for row in rows if isinstance(row, dict)]
+
+    def _on_grid_inspection_error_context(self, point) -> None:
+        """Right click in the error list: «Not an error → normal» for the selected objects."""
+
+        error_list = self.grid_inspection_error_list
+        under = error_list.itemAt(point)
+        if under is not None and not under.isSelected():
+            error_list.clearSelection()
+            under.setSelected(True)
+        rows = self._selected_grid_error_rows()
+        if not rows:
+            return
+        menu = QMenu(error_list)
+        norm = menu.addAction(self._t("bank_norm.menu", count=len(rows)))
+        norm.setToolTip(self._t("bank_norm.menu_tooltip"))
+        undo = menu.addAction(self._t("bank_norm.undo"))
+        undo.setEnabled(self._bank_controller.can_undo())
+        chosen = menu.exec(error_list.viewport().mapToGlobal(point))
+        if chosen is norm:
+            self._bank_controller.add_selection_to_norm(rows)
+        elif chosen is undo:
+            self._bank_controller.undo()
+
     def _on_grid_inspection_error_item_clicked(self, item: QListWidgetItem | None) -> None:
         if item is None:
             return
-        payload = item.data(Qt.ItemDataRole.UserRole)
+        if QApplication.keyboardModifiers() & (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+        ):
+            # Ctrl / Shift click builds a selection of several objects; it opens no frame window.
+            return
+        self._open_grid_error_payload(item.data(Qt.ItemDataRole.UserRole))
+
+    def _open_grid_error_payload(self, payload) -> None:
         if not isinstance(payload, dict):
             return
         state = self._current_tab_state()
@@ -6026,6 +6326,272 @@ class KarakalPresenter(QObject):
             return
         self.grid_inspection_matrix_view.select_record_by_key(record.key, ensure_visible=True)
         self._open_record_details(record, state, grid_focus=dict(payload))
+
+    # «By dirt zones» view of the error list -----------------------------------------------------
+
+    def _grid_error_view_mode(self) -> str:
+        combo = getattr(self, "grid_inspection_error_view_combo", None)
+        return str(combo.currentData() or "list") if combo is not None else "list"
+
+    def _set_grid_error_view_mode(self, mode: str) -> None:
+        """The view kept in a project (an unknown or missing one is «By type»); no rerun."""
+
+        combo = getattr(self, "grid_inspection_error_view_combo", None)
+        if combo is None:
+            return
+        index = combo.findData(str(mode or "list"))
+        blocker = QSignalBlocker(combo)
+        combo.setCurrentIndex(index if index >= 0 else combo.findData("list"))
+        del blocker
+        self._on_grid_error_view_changed()
+
+    def _on_grid_error_view_changed(self, *_args) -> None:
+        tree_mode = self._grid_error_view_mode() == "dirt_tree"
+        error_list = getattr(self, "grid_inspection_error_list", None)
+        tree = getattr(self, "grid_inspection_error_tree", None)
+        if error_list is not None:
+            error_list.setVisible(not tree_mode)
+        if tree is not None:
+            tree.setVisible(tree_mode)
+        if tree_mode:
+            self._refresh_grid_error_tree()
+
+    def _schedule_grid_error_tree_refresh(self, delay_ms: int = 400) -> None:
+        """The tree is rebuilt whole, so list refreshes that come in bursts (a filter change, a
+        streaming run) are gathered into one rebuild."""
+
+        if self._grid_error_view_mode() != "dirt_tree":
+            return
+        timer = self.__dict__.get("_grid_error_tree_timer")
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self._refresh_grid_error_tree())
+            self._grid_error_tree_timer = timer
+        timer.start(int(delay_ms))
+
+    def _grid_error_tree_streaming(self, state: ExtendMatrixTabState | None) -> bool:
+        return bool(state is not None and self._worker_thread is not None and self._active_compute_state is state)
+
+    def _grid_error_tree_snapshot(self, state: ExtendMatrixTabState | None):
+        """What the tree is built from (dirt_error_tree.TreeSnapshot, None without a state) and the
+        titles of every layer a node or a zone may name. Taken on the UI thread; results, list rows
+        and dirt are never changed in place, so the snapshot only holds references."""
+
+        from ..core.dirt_error_tree import TreeSlot, TreeSnapshot
+
+        titles: dict[str, str] = {}
+        if state is None:
+            return None, titles
+        for spec in tuple(getattr(state.build_result, "model_specs", ()) or ()):
+            titles[str(spec.model_id)] = str(spec.display_name or spec.model_id)
+        pair = self._shown_grid_pair(state)
+        if pair is not None:
+            shown_layer, shown_title = str(pair.key), self._grid_pair_label(pair)
+        else:
+            shown_layer = str(self._matrix_layer_model_id(state) or "")
+            shown_title = titles.get(shown_layer, shown_layer) or self._t("grid_errors.group")
+        titles[shown_layer] = shown_title
+        titles[PAIR_MARKS_LAYER] = self._t("dirt.tree.pair_layer")
+        dirt = getattr(self, "_dirt_controller", None)
+        dirt = dirt if dirt is not None and dirt.has_results() else None
+        dirt_layers = (
+            {0: tuple(dirt.dirt_layers(state=state)), 1: tuple(dirt.dirt_layers(state=state, pair_only=True))}
+            if dirt is not None
+            else {}
+        )
+        slots = tuple(
+            TreeSlot(
+                int(source),
+                str(record_key),
+                str(record_name),
+                result,
+                tuple(rows),
+                {name: dirt.result_for(name, record_key) for name in dirt_layers.get(int(source), ())},
+            )
+            for source, record_key, record_name, result, rows in self._iter_grid_inspection_error_slots(state)
+        )
+        snapshot = TreeSnapshot(
+            shown_layer=shown_layer,
+            shown_title=shown_title,
+            pair_layer=PAIR_MARKS_LAYER,
+            pair_title=titles[PAIR_MARKS_LAYER],
+            filter_key=str(self._grid_inspection_error_filter() or "all"),
+            dirt_known=dirt is not None,
+            slots=slots,
+        )
+        return snapshot, titles
+
+    def _grid_error_tree_inputs(self, state: ExtendMatrixTabState | None) -> dict[int, list]:
+        """Frames of the error list with their errors (the list's filters applied) and dirt, by
+        source (0: the shown layer or pair, 1: findings of the pairs the shown layer is in)."""
+
+        from ..core.dirt_error_tree import tree_inputs
+
+        snapshot, _titles = self._grid_error_tree_snapshot(state)
+        return tree_inputs(snapshot) if snapshot is not None else {0: [], 1: []}
+
+    @staticmethod
+    def _grid_error_entries(record_key: str, result, rows, *, layer: str, source: int, filter_key: str) -> tuple:
+        """Rows of _grid_error_cells passing the error type filter, as dirt_error_tree.ErrorEntry."""
+
+        from ..core.dirt_error_tree import error_entries
+
+        return error_entries(record_key, result, rows, layer=layer, source=source, filter_key=filter_key)
+
+    def _grid_error_tree_layers(self, state: ExtendMatrixTabState | None) -> tuple[tuple, dict[str, str]]:
+        """Layer nodes of the tree, built here and now, and the titles of the layers."""
+
+        from ..core.dirt_error_tree import build_tree
+
+        snapshot, titles = self._grid_error_tree_snapshot(state)
+        return (build_tree(snapshot) if snapshot is not None else ()), titles
+
+    # Lists with more rows are built off the UI thread (about 0.1 s of building on the UI thread).
+    GRID_ERROR_TREE_SYNC_ROWS = 20000
+
+    def _refresh_grid_error_tree(self, state: ExtendMatrixTabState | None = None, *, background: bool | None = None) -> None:
+        """Rebuild the tree. While a run streams in it waits for the run's end (one rebuild then);
+        a big list is built in a thread while the old tree stays on screen."""
+
+        tree = getattr(self, "grid_inspection_error_tree", None)
+        if tree is None or self._grid_error_view_mode() != "dirt_tree":
+            return
+        state = state if state is not None else self._current_tab_state()
+        if self._grid_error_tree_streaming(state):
+            tree.set_note(self._t("dirt.tree.after_run"))
+            self._schedule_grid_error_tree_refresh(1000)
+            return
+        started = perf_counter()
+        # A build still running is for an older request: its result is dropped when it comes.
+        self._grid_error_tree_generation = int(self.__dict__.get("_grid_error_tree_generation", 0)) + 1
+        snapshot, titles = self._grid_error_tree_snapshot(state)
+        if background is None:
+            background = snapshot is not None and snapshot.row_count > self.GRID_ERROR_TREE_SYNC_ROWS
+        if background and snapshot is not None:
+            tree.set_note(self._t("dirt.tree.updating"))
+            self._start_grid_error_tree_build(snapshot, titles, state)
+            return
+        from ..core.dirt_error_tree import build_tree
+
+        job = self.__dict__.get("_grid_error_tree_job")
+        if job is not None:
+            job["cancel"].set()
+        layers = build_tree(snapshot) if snapshot is not None else ()
+        self._show_grid_error_tree(layers, titles)
+        _LOGGER.debug(
+            "Dirt error tree: %d errors in %.0f ms",
+            sum(layer.error_count for layer in layers),
+            (perf_counter() - started) * 1000.0,
+        )
+
+    def _show_grid_error_tree(self, layers, titles: dict[str, str]) -> None:
+        tree = getattr(self, "grid_inspection_error_tree", None)
+        if tree is None:
+            return
+        labels = self._grid_inspection_error_type_labels()
+        tree.set_layers(
+            layers,
+            layer_titles=titles,
+            type_label=lambda error_type: self._grid_inspection_error_type_label(str(error_type or ""), labels),
+        )
+
+    def _start_grid_error_tree_build(self, snapshot, titles: dict[str, str], state) -> None:
+        job = self.__dict__.get("_grid_error_tree_job")
+        if job is not None:
+            # One build at a time: the running one is stopped, the newest request follows it.
+            job["cancel"].set()
+            job["again"] = True
+            return
+        cancel = threading.Event()
+        generation = int(self._grid_error_tree_generation)
+        worker = _GridErrorTreeWorker(snapshot, generation, cancel)
+        thread = QThread()
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_grid_error_tree_built)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._on_grid_error_tree_thread_done)
+        self._grid_error_tree_job = {
+            "thread": thread, "worker": worker, "cancel": cancel, "titles": titles, "state": state,
+            "generation": generation, "again": False, "started": perf_counter(),
+        }
+        # Tests wait for these threads to end (conftest), like for the other threads of the presenter.
+        _PRESENTER_ORPHAN_THREADS.add((thread, worker))
+        thread.start()
+
+    @pyqtSlot(int, object)
+    def _on_grid_error_tree_built(self, generation: int, layers) -> None:
+        job = self.__dict__.get("_grid_error_tree_job")
+        if job is None:
+            return
+        # Dropped when the filters changed again, a new run began or another tab or project is shown.
+        if int(generation) != int(self.__dict__.get("_grid_error_tree_generation", 0)) or job["again"]:
+            return
+        if self._current_tab_state() is not job["state"] or self._grid_error_view_mode() != "dirt_tree":
+            return
+        if layers is None:
+            # The build failed (logged): the old tree stays.
+            tree = getattr(self, "grid_inspection_error_tree", None)
+            if tree is not None:
+                tree.set_note("")
+            return
+        self._show_grid_error_tree(layers, job["titles"])
+        _LOGGER.debug(
+            "Dirt error tree (thread): %d errors in %.0f ms",
+            sum(layer.error_count for layer in layers),
+            (perf_counter() - job["started"]) * 1000.0,
+        )
+
+    def _on_grid_error_tree_thread_done(self) -> None:
+        job = self.__dict__.pop("_grid_error_tree_job", None)
+        if job is None:
+            return
+        _PRESENTER_ORPHAN_THREADS.discard((job["thread"], job["worker"]))
+        job["worker"].deleteLater()
+        job["thread"].deleteLater()
+        if job["again"]:
+            self._refresh_grid_error_tree()
+
+    def _stop_grid_error_tree_build(self) -> None:
+        """The window closes: no rebuild is pending, a running one is stopped and waited for."""
+
+        timer = self.__dict__.get("_grid_error_tree_timer")
+        if timer is not None:
+            timer.stop()
+        self._grid_error_tree_generation = int(self.__dict__.get("_grid_error_tree_generation", 0)) + 1
+        job = self.__dict__.get("_grid_error_tree_job")
+        if job is None:
+            return
+        job["again"] = False
+        job["cancel"].set()
+        thread = job["thread"]
+        if thread.isRunning():
+            thread.wait(10000)
+        if not thread.isRunning():
+            self._on_grid_error_tree_thread_done()
+
+    def _on_grid_error_tree_error_clicked(self, payload) -> None:
+        if QApplication.keyboardModifiers() & (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+        ):
+            return
+        self._open_grid_error_payload(payload)
+
+    def _on_grid_error_tree_zone_clicked(self, record_key: str, _layer: str, region) -> None:
+        state = self._current_tab_state()
+        if state is None or region is None:
+            return
+        record = next((entry for entry in state.build_result.records if str(entry.key) == str(record_key)), None)
+        if record is None:
+            return
+        self.grid_inspection_matrix_view.select_record_by_key(record.key, ensure_visible=True)
+        dialogs = getattr(self, "_details_dialogs", None)
+        before = len(dialogs) if dialogs is not None else 0
+        self._open_record_details(record, state)
+        dialogs = getattr(self, "_details_dialogs", None) or []
+        if len(dialogs) > before:
+            dialogs[-1].focus_dirt_zone(str(record_key), region)
 
     def _on_grid_inspection_record_selected(self, record: FrameRecord | None) -> None:
         state = self._current_tab_state()
@@ -6221,6 +6787,7 @@ class KarakalPresenter(QObject):
                 min_frames=1,
                 markup_paths=markup_paths,
                 manual_cells=self._folder_manual_cells(model_id),
+                **self._bank_controller.request_fields(model_id),
             )
         return RunProfileRequest(
             tuple(paths),
@@ -6229,6 +6796,7 @@ class KarakalPresenter(QObject):
             min_frames=1,
             markup_paths=markup_paths,
             manual_cells=self._folder_manual_cells(model_id),
+            **self._bank_controller.request_fields(model_id),
         )
 
     def _on_grid_reference_profile_ready(
@@ -6239,6 +6807,7 @@ class KarakalPresenter(QObject):
         if not self._is_active_request_generation(generation) or state is None:
             return
         state.grid_inspection_run_profiles[str(model_id)] = profile
+        self._bank_controller.refresh_run_signature(state, str(model_id))
         self._warn_about_markup(model_id, getattr(profile, "markup_report", None))
         bank = getattr(profile, "normal_bank", None)
         if self._grid_inspection_reference_records(state) and (bank is None or not bank.ready):
@@ -6732,6 +7301,8 @@ class KarakalPresenter(QObject):
             return
         state.grid_inspection_config_payload = next_config
         state.grid_inspection_markup_signature = self._grid_markup_signature()
+        # A full run replaces every result: a quick recalculation of the bank edits stops, their saved results go.
+        self._bank_controller.on_full_run_started()
         state.grid_inspection_results_ready = False
         state.grid_inspection_payload_by_key = {}
         state.grid_inspection_payloads_by_layer = {key: {} for key in self._grid_inspection_layer_keys()}
@@ -6851,21 +7422,46 @@ class KarakalPresenter(QObject):
         self._active_multi_model_run_ids = ()
         self._active_grid_pair_only = True
         self._worker_thread = QThread()
-        # Pairs of one class need the banks of their layers to tell cells from dirt.
-        grid_config = self._grid_damage_config_from_payload(self._grid_inspection_config_payload())
-        model_ids = {model_id for pair in pairs if pair.is_agreement for model_id in (pair.first_id, pair.second_id)}
+        # Every pair needs the banks of its layers to tell cells from dirt, and judges a piece as its
+        # layer did: with the settings and the bank of the run, not the sliders moved since.
+        from ..core.grid_anomaly import GRID_DAMAGE_ALGORITHM_VERSION
+
+        run_payload = dict(getattr(state, "grid_inspection_config_payload", {}) or {})
+        if not run_payload:
+            _LOGGER.info("Pair pass: the run's settings are not stored; the current sliders are used")
+        grid_config = self._grid_damage_config_from_payload(run_payload or self._grid_inspection_config_payload())
+        run_profiles = getattr(state, "grid_inspection_run_profiles", None) or {}
+        # The layers' results tell the pair their debris only when they were made with the settings
+        # and the algorithm the pair judges with; otherwise the pair classifies the layers itself.
+        same_algorithm = str(getattr(state, "grid_inspection_algorithm_version", "") or "") == GRID_DAMAGE_ALGORITHM_VERSION
+        layer_payloads = (getattr(state, "grid_inspection_payloads_by_model", None) or {}) if run_payload and same_algorithm else {}
+        if run_payload and not same_algorithm:
+            _LOGGER.info("Pair pass: the layers' results come from another algorithm version; the layers are classified again")
+        model_ids = {model_id for pair in pairs for model_id in (pair.first_id, pair.second_id)}
+        reference_profiles: dict[str, object] = {}
+        layer_results: dict[str, dict[str, object]] = {}
+        for model_id in sorted(model_ids):
+            profile = run_profiles.get(model_id)
+            if profile is not None:
+                reference_profiles[model_id] = profile
+                layers = layer_payloads.get(model_id) or {}
+                # With a bank both layers of a model hold the same result of its mask.
+                results = dict(layers.get("binary") or layers.get("confidence") or {})
+                if results:
+                    layer_results[model_id] = results
+                continue
+            _LOGGER.info("Pair pass: layer %s has no bank of the run; a new one is built for the pair", model_id)
+            reference_profiles[model_id] = self._estimate_run_cell_reference_profile_for_state(
+                state, grid_config, model_id=model_id, records=records
+            )
         self._worker = MultiModelGridInspectionWorker(
             records,
             (),
             grid_config,
-            reference_profiles={
-                model_id: self._estimate_run_cell_reference_profile_for_state(
-                    state, grid_config, model_id=model_id, records=records
-                )
-                for model_id in sorted(model_ids)
-            },
+            reference_profiles=reference_profiles,
             performance_config=self._view.performance_config,
             conflict_pairs=tuple((pair.key, pair.first_id, pair.second_id) for pair in pairs),
+            layer_results=layer_results,
         )
         self._launch_grid_inspection_worker(state)
 
@@ -7152,7 +7748,8 @@ class KarakalPresenter(QObject):
             for record_key in {key for layer in layers.values() if isinstance(layer, dict) for key in layer}
             if (
                 merged := self._merge_grid_layer_results(
-                    {layer_key: layers[layer_key].get(record_key) for layer_key in layers if isinstance(layers.get(layer_key), dict)}
+                    {layer_key: layers[layer_key].get(record_key) for layer_key in layers if isinstance(layers.get(layer_key), dict)},
+                    record_key=str(record_key),
                 )
             )
             is not None
@@ -7197,6 +7794,8 @@ class KarakalPresenter(QObject):
 
         if state is None or not bool(getattr(state, "grid_inspection_results_ready", False)):
             return False
+        if self._bank_controller.needs_full_rerun:
+            return True
         stored = dict(getattr(state, "grid_inspection_config_payload", {}) or {})
         if not stored:
             return False
@@ -7239,7 +7838,7 @@ class KarakalPresenter(QObject):
             return running
         return self._current_tab_state() if hasattr(self, "matrix_tabs") else None
 
-    def _merge_grid_layer_results(self, layers: dict[str, object]) -> GridFrameAnalysisResult | None:
+    def _merge_grid_layer_results(self, layers: dict[str, object], *, record_key: str = "") -> GridFrameAnalysisResult | None:
         """Unified matrix uses the mask layer. Confidence verdicts stay out of the defect score.
 
         The mask layer is narrowed to the live debris size and defect types, so the matrix
@@ -7258,13 +7857,17 @@ class KarakalPresenter(QObject):
             "edge_clipped_cell",
         }
         binary = layers.get("binary")
-        narrowing = (
-            self._grid_narrowing_for_state(self._grid_narrowing_context_state())
-            if isinstance(self, KarakalPresenter)
-            else None
-        )
+        ctx_state = self._grid_narrowing_context_state() if isinstance(self, KarakalPresenter) else None
+        narrowing = self._grid_narrowing_for_state(ctx_state) if isinstance(self, KarakalPresenter) else None
         if narrowing is not None and isinstance(binary, GridFrameAnalysisResult):
             binary = narrow_grid_frame_result(binary, narrowing)
+        hide_in_dirt = isinstance(self, KarakalPresenter) and self._hide_dirt_errors_enabled()
+        if hide_in_dirt and record_key and isinstance(binary, GridFrameAnalysisResult):
+            regions_single = self._dirt_regions_for_error_slot(ctx_state, 0, str(record_key))
+            if regions_single:
+                from ..core.dirt_error_link import filter_frame_result_by_dirt
+
+                binary = filter_frame_result_by_dirt(binary, regions_single, hide_in_dirt=True)
         base = binary if isinstance(binary, GridFrameAnalysisResult) else None
         if base is None:
             for item in layers.values():
@@ -7293,6 +7896,12 @@ class KarakalPresenter(QObject):
         conflict = layers.get(PAIR_MARKS_LAYER)
         include_conflict = not hasattr(self, "_class_conflict_user_wants") or self._class_conflict_selected()
         if isinstance(conflict, GridFrameAnalysisResult) and include_conflict:
+            if hide_in_dirt and record_key:
+                regions_pair = self._dirt_regions_for_error_slot(ctx_state, 1, str(record_key))
+                if regions_pair:
+                    from ..core.dirt_error_link import filter_frame_result_by_dirt
+
+                    conflict = filter_frame_result_by_dirt(conflict, regions_pair, hide_in_dirt=True)
             _take(conflict, {"class_conflict"})
         damage_score = float(getattr(binary if isinstance(binary, GridFrameAnalysisResult) else base, "damage_score", 0.0) or 0.0)
         return replace(
@@ -7346,7 +7955,7 @@ class KarakalPresenter(QObject):
         needs_rerun = self._grid_matrix_needs_rerun(state)
         label.setStyleSheet("color: #f59e0b; font-weight: 600;" if needs_rerun else "")
         if needs_rerun:
-            label.setText(self._t("grid_tuning.status_needs_rerun"))
+            label.setText(self._t("grid_tuning.status_needs_rerun") + self._bank_controller.status_suffix())
         elif not keys and not examples:
             label.setText(self._t("grid_tuning.status_preset"))
         elif analyzed and fingerprint and analyzed != fingerprint:
@@ -8150,13 +8759,18 @@ class KarakalPresenter(QObject):
         )
         if request is None:
             return None
-        profile = estimate_run_normal_profile(
-            request.mask_paths,
-            sample_limit=min(8, len(request.mask_paths)) or 8,
-            frame_id=f"details:{model_id}",
-            markup_paths=request.markup_paths,
-            manual_cells=request.manual_cells,
-        )
+        if request.attached_bank is not None:
+            profile = request.resolve()
+        else:
+            profile = estimate_run_normal_profile(
+                request.mask_paths,
+                sample_limit=min(8, len(request.mask_paths)) or 8,
+                frame_id=f"details:{model_id}",
+                markup_paths=request.markup_paths,
+                manual_cells=request.manual_cells,
+            )
+            if profile is not None and request.excluded_keys:
+                profile = with_bank_edits(profile, request.manual_cells, request.excluded_keys)
         if profile is not None:
             profiles[str(model_id)] = profile
         return profile
@@ -8191,7 +8805,10 @@ class KarakalPresenter(QObject):
     ) -> dict[str, GridFrameAnalysisResult]:
         unified: dict[str, GridFrameAnalysisResult] = {}
         for record_key in keys:
-            merged = self._merge_grid_layer_results({layer_key: layers[layer_key].get(record_key) for layer_key in layers})
+            merged = self._merge_grid_layer_results(
+                {layer_key: layers[layer_key].get(record_key) for layer_key in layers},
+                record_key=str(record_key),
+            )
             if merged is not None:
                 unified[str(record_key)] = merged
         return unified
@@ -8475,21 +9092,28 @@ class KarakalPresenter(QObject):
                 layers[layer_key][frame_key] = value
                 changed[layer_key][frame_key] = value
         state.grid_inspection_payloads_by_layer = layers
-        active_layer = str(getattr(state, "grid_inspection_layer", "") or "")
         state.grid_inspection_results_ready = True
         if self._defer_live_ui():
             # The finished handler shows the layer once; no per-batch copy of it meanwhile.
             return
-        if active_layer in changed and changed[active_layer]:
-            state.grid_inspection_payload_by_key = layers[active_layer]
+        # Live UI: update only this batch's frames (full remap would be quadratic on long runs).
+        unified_changed = self._unified_grid_payloads_for_keys(layers, changed_keys)
+        payload_by_key = getattr(state, "grid_inspection_payload_by_key", None)
+        if not isinstance(payload_by_key, dict):
+            payload_by_key = {}
+            state.grid_inspection_payload_by_key = payload_by_key
+        for frame_key in changed_keys:
+            if frame_key in unified_changed:
+                payload_by_key[frame_key] = unified_changed[frame_key]
+            else:
+                payload_by_key.pop(frame_key, None)
+        if unified_changed or changed_keys:
             state.percentile_cache.clear()
             state.repeated_percentile_cache.clear()
         views = self._grid_inspection_views()
         unified_view = views.get("unified")
-        if unified_view is not None:
-            unified_changed = self._unified_grid_payloads_for_keys(layers, changed_keys)
-            if unified_changed:
-                unified_view.update_grid_inspection_payloads(unified_changed)
+        if unified_view is not None and unified_changed:
+            unified_view.update_grid_inspection_payloads(unified_changed)
         for layer_key, view in views.items():
             if layer_key != "unified" and changed.get(layer_key):
                 view.update_grid_inspection_payloads(changed[layer_key])
@@ -8577,13 +9201,40 @@ class KarakalPresenter(QObject):
         state = self._active_compute_state
         if state is not None:
             layers = getattr(state, "grid_inspection_payloads_by_layer", None) or {}
-            if not state.grid_inspection_payload_by_key and any(layers.get(key) for key in layers):
-                # A deferred run does not keep the unified map while it works: build it from the layers.
-                state.grid_inspection_payload_by_key = self._unified_grid_payloads_for_keys(
-                    {key: value for key, value in layers.items() if key in self._grid_inspection_layer_keys()},
-                    {frame for key, value in layers.items() if key in self._grid_inspection_layer_keys() for frame in value},
-                )
-            state.grid_inspection_results_ready = bool(state.grid_inspection_payload_by_key)
+            if self._shown_grid_pair(state) is not None:
+                # Keep pair findings (class_conflict) instead of merging raw model layers.
+                self._apply_grid_pair_view(state, streaming=False)
+            elif any(layers.get(key) for key in self._grid_inspection_layer_keys()):
+                # Always rebuild (not only when payload is empty): a deferred multi-model run
+                # writes the first batch into payload_by_key, then skips later batches, so the
+                # list stayed stuck on that first batch after cancel.
+                layer_keys = self._grid_inspection_layer_keys()
+                merge_layers = {key: dict(layers.get(key) or {}) for key in layer_keys}
+                merge_layers[PAIR_MARKS_LAYER] = dict(layers.get(PAIR_MARKS_LAYER) or {})
+                frame_keys = {
+                    frame
+                    for value in merge_layers.values()
+                    if isinstance(value, dict)
+                    for frame in value
+                }
+                unified = self._unified_grid_payloads_for_keys(merge_layers, frame_keys)
+                state.grid_inspection_payload_by_key = unified
+                state.grid_inspection_results_ready = bool(unified)
+                # Incremental view update (full set_grid_inspection_payloads rebuilds the scene).
+                views = self._grid_inspection_views()
+                unified_view = views.get("unified")
+                if unified_view is not None and unified:
+                    unified_view.update_grid_inspection_payloads(unified)
+                for layer_key, view in views.items():
+                    if layer_key == "unified":
+                        continue
+                    layer_map = layers.get(layer_key) or {}
+                    if layer_map:
+                        view.update_grid_inspection_payloads(layer_map)
+                self._refresh_grid_inspection_errors_panel(state, force_full=True)
+            else:
+                state.grid_inspection_payload_by_key = {}
+                state.grid_inspection_results_ready = False
             state.processing_state_by_key.clear()
             state.matrix_view.set_processing_keys(set())
         self._active_processing_keys = set()
@@ -9166,9 +9817,11 @@ class KarakalPresenter(QObject):
         if self._grid_matrix_needs_rerun(state):
             return None
         frame_key = str(getattr(record, "key", "") or "")
+        # Prefer the raw binary layer: unified drops normal cells and conductor zones that the
+        # frame window still needs when those checkboxes are on. Narrowing and pair marks apply below.
         unified = (getattr(state, "grid_inspection_payload_by_key", {}) or {}).get(frame_key)
         binary = ((getattr(state, "grid_inspection_payloads_by_layer", {}) or {}).get("binary") or {}).get(frame_key)
-        result = unified if isinstance(unified, GridFrameAnalysisResult) else binary
+        result = binary if isinstance(binary, GridFrameAnalysisResult) else unified
         if not isinstance(result, GridFrameAnalysisResult):
             return None
         narrowing = self._grid_narrowing_for_state(state)
@@ -9262,6 +9915,7 @@ class KarakalPresenter(QObject):
         dialog._on_grid_tuning_requested = lambda details=dialog: self._open_grid_tuning_dialog(details)
         dialog._on_cell_bank_requested = lambda details=dialog: self._open_cell_bank_from_details(details)
         dialog._on_cell_bank_context = self._on_cell_bank_context
+        dialog._on_norm_requested = lambda details, cells: self._bank_controller.add_cells_from_frame(details, cells)
         # Details filter stays local. Main-window filter is the only export source.
         dialog._on_class_conflict_user_wants_changed = None
         dialog._on_grid_frame_changed = lambda details=dialog: self._on_details_grid_frame_changed(details)
@@ -10307,6 +10961,9 @@ class KarakalPresenter(QObject):
                     "cell_class": str(self.folder_list.item(row).data(FOLDER_CELL_CLASS_ROLE) or ""),
                     "markup_path": str(self.folder_list.item(row).data(FOLDER_MARKUP_ROLE) or ""),
                     "manual_cells": list(self.folder_list.item(row).data(FOLDER_MANUAL_CELLS_ROLE) or []),
+                    "bank_excluded": list(self.folder_list.item(row).data(FOLDER_BANK_EXCLUDED_ROLE) or []),
+                    "bank_file_path": str((self.folder_list.item(row).data(FOLDER_BANK_FILE_ROLE) or {}).get("path") or ""),
+                    "bank_file_id": str((self.folder_list.item(row).data(FOLDER_BANK_FILE_ROLE) or {}).get("bank_id") or ""),
                 }
                 for row in range(self.folder_list.count())
             ],
@@ -10372,6 +11029,18 @@ class KarakalPresenter(QObject):
                 item.setData(
                     FOLDER_MANUAL_CELLS_ROLE,
                     [dict(cell) for cell in manual_cells if isinstance(cell, dict)] if isinstance(manual_cells, list) else [],
+                )
+                excluded = folder_entry.get("bank_excluded")
+                item.setData(
+                    FOLDER_BANK_EXCLUDED_ROLE,
+                    [str(key) for key in excluded if str(key)] if isinstance(excluded, list) else [],
+                )
+                # The file itself is looked at when a run or a project needs the bank (a missing or
+                # changed file says so then and the layer's own bank is used).
+                bank_file = str(folder_entry.get("bank_file_path") or "")
+                item.setData(
+                    FOLDER_BANK_FILE_ROLE,
+                    {"path": bank_file, "bank_id": str(folder_entry.get("bank_file_id") or "")} if bank_file else None,
                 )
             # Older settings kept one source folder for every layer.
             legacy_original = payload.get("original_folder")
@@ -10690,6 +11359,7 @@ class KarakalPresenter(QObject):
         self._settings_service.sync()
 
     def shutdown(self) -> None:
+        self._bank_controller.shutdown()
         if getattr(self, "_memory_map_controller", None) is not None:
             self._memory_map_controller.shutdown()
         if getattr(self, "_dirt_controller", None) is not None:
@@ -10701,6 +11371,7 @@ class KarakalPresenter(QObject):
         # Pending setting refreshes must not reach a closed window.
         self._grid_debris_refresh_timer.stop()
         self._grid_types_refresh_timer.stop()
+        self._stop_grid_error_tree_build()
         worker = self._worker
         thread = self._worker_thread
         if worker is not None:

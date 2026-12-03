@@ -297,7 +297,7 @@ class InstanceMatchConfig:
     deep_pixels_share: float = 0.01
     min_deep_pixels: int = 4
     # An object with this share of its pixels in the ignore mask is ignored as a whole.
-    ignore_share: float = 0.50
+    ignore_share: float = 0.25
     boundary_width: int = 2
 
 

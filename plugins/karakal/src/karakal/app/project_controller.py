@@ -67,7 +67,7 @@ VIEW_FIELDS = (
     "matrix_score_view_mode",
     "cell_size",
 )
-PATH_KEYS = ("path", "confidence_path", "original_path", "markup_path")
+PATH_KEYS = ("path", "confidence_path", "original_path", "markup_path", "bank_file_path")
 
 
 def _copy(value):
@@ -277,9 +277,14 @@ class ProjectController(QObject):
 
     def _view(self, state) -> dict:
         dirt = getattr(self._p, "_dirt_controller", None)
+        hide_fn = getattr(self._p, "_hide_dirt_errors_enabled", None)
+        view_fn = getattr(self._p, "_grid_error_view_mode", None)
         return {
             "tab": {name: _copy(getattr(state, name)) for name in VIEW_FIELDS},
             "dirt_settings": dirt.settings_payload() if dirt is not None else {},
+            "hide_dirt_errors": bool(hide_fn()) if callable(hide_fn) else False,
+            # «By type» (list) or «By dirt zones» (dirt_tree) view of the error list.
+            "error_view": str(view_fn()) if callable(view_fn) else "list",
         }
 
     def save(self, state=None, *, folder: Path | None = None, results: bool = True, wait: bool = False) -> Path | None:
@@ -458,6 +463,12 @@ class ProjectController(QObject):
         dirt = getattr(p, "_dirt_controller", None)
         if dirt is not None and view.get("dirt_settings"):
             dirt.apply_settings(view["dirt_settings"])
+        set_hide = getattr(p, "_set_hide_dirt_errors", None)
+        if callable(set_hide):
+            set_hide(bool(view.get("hide_dirt_errors", False)))
+        set_view = getattr(p, "_set_grid_error_view_mode", None)
+        if callable(set_view):
+            set_view(str(view.get("error_view") or "list"))
         combo = getattr(p, "app_mode_combo", None)
         if combo is not None:
             index = combo.findData("grid_inspection")
@@ -472,6 +483,8 @@ class ProjectController(QObject):
         for name, value in dict(results.get("tab") or {}).items():
             if name in RESULT_FIELDS:
                 setattr(state, name, value)
+        # A bank file that is gone or changed since the project was saved: said once, the layer's own bank is used.
+        p._bank_controller.check_project_files()
         for name, value in dict(view.get("tab") or {}).items():
             if name in VIEW_FIELDS:
                 setattr(state, name, value)

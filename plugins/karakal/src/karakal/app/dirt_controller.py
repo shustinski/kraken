@@ -16,7 +16,9 @@ from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPixmap
 
 from ..core.dirt_batch import DirtCancelled, DirtFrame, analyze_dirt_frames
+from ..core.dirt_error_link import combine_dirt_regions
 from ..core.dirt_regions import (
+    DIRT_VERSION,
     LEVEL_HEAVY,
     LEVEL_LIGHT,
     LEVEL_MEDIUM,
@@ -307,13 +309,26 @@ class DirtController(QObject):
 
         return {"results": {model_id: dict(frames) for model_id, frames in self._results.items()}, "signature": self._result_signature}
 
+    def is_outdated_version(self) -> bool:
+        """True when loaded results were produced by an older DIRT_VERSION."""
+
+        return bool(self._results) and (not self._result_signature or str(self._result_signature[0]) != DIRT_VERSION)
+
     def import_state(self, payload: dict) -> None:
         """Regions of an opened project, shown as if just found."""
 
         self._results = {str(model_id): dict(frames) for model_id, frames in dict(payload.get("results") or {}).items()}
         self._result_signature = tuple(payload.get("signature") or ())
         if self._results:
-            self._show_summary()
+            if self.is_outdated_version():
+                _LOGGER.info(
+                    "Loaded dirt results from older version %s (current %s)",
+                    self._result_signature[0] if self._result_signature else "<none>",
+                    DIRT_VERSION,
+                )
+                self._controls.set_status("dirt.outdated_version")
+            else:
+                self._show_summary()
         else:
             self._controls.set_status("dirt.summary_empty")
         self.refresh_views()
@@ -341,6 +356,48 @@ class DirtController(QObject):
 
     def result_for(self, model_id: str | None, key: str | None) -> FrameDirtResult | None:
         return self._results.get(str(model_id or ""), {}).get(str(key or ""))
+
+    def regions_for_pair(self, model_a: str | None, model_b: str | None, key: str | None) -> tuple:
+        """Union of dirty regions from both layers of a pair for one frame."""
+
+        if not self._results or not key:
+            return ()
+        return combine_dirt_regions(self.result_for(model_a, key), self.result_for(model_b, key))
+
+    def regions_for_frame(self, key: str | None, *, state=None, pair_only: bool = False) -> tuple:
+        """Dirty regions relevant to errors on ``key``: single layer, or union of pair layers."""
+
+        if not self._results or not key:
+            return ()
+        return combine_dirt_regions(*self.results_by_layer_for_frame(key, state=state, pair_only=pair_only).values())
+
+    def dirt_layers(self, *, state=None, pair_only: bool = False) -> tuple[str, ...]:
+        """Layers whose dirt applies to the listed errors: the shown layer, both layers of a shown
+        pair, or (``pair_only``) every layer of the pairs the shown layer is in."""
+
+        state = state if state is not None else self._presenter._current_tab_state()
+        pair = self._presenter._shown_grid_pair(state) if state is not None else None
+        if pair is not None:
+            return (str(pair.first_id), str(pair.second_id))
+        model_id = self.shown_model_id()
+        if pair_only:
+            # Conflict marks shown on a single-layer view belong to pairs containing that layer.
+            seen_models: list[str] = []
+            for candidate in getattr(self._presenter, "_grid_conflict_pairs", lambda: ())():
+                if model_id in (candidate.first_id, candidate.second_id):
+                    for mid in (candidate.first_id, candidate.second_id):
+                        if mid not in seen_models:
+                            seen_models.append(str(mid))
+            if seen_models:
+                return tuple(seen_models)
+        return (model_id,)
+
+    def results_by_layer_for_frame(self, key: str | None, *, state=None, pair_only: bool = False) -> dict:
+        """``layer -> FrameDirtResult | None`` of ``dirt_layers`` for one frame."""
+
+        if not self._results or not key:
+            return {}
+        return {layer: self.result_for(layer, key) for layer in self.dirt_layers(state=state, pair_only=pair_only)}
 
     def shown_model_id(self) -> str:
         state = self._presenter._current_tab_state()
@@ -511,7 +568,10 @@ class DirtController(QObject):
         """Matrix marks of the shown layer and the frame windows that are open."""
 
         if self._results:
-            self._show_summary()
+            if self.is_outdated_version():
+                self._controls.set_status("dirt.outdated_version")
+            else:
+                self._show_summary()
         model_id = self.shown_model_id()
         marks = self.frame_marks(model_id)
         listed = self.listed_frames()
@@ -538,12 +598,21 @@ class DirtController(QObject):
 
     def update_dialog(self, dialog) -> None:
         setter = getattr(dialog, "set_dirt_result", None)
-        if not callable(setter):
-            return
         record = getattr(dialog, "_record", None)
         key = str(getattr(record, "key", "") or "")
-        if not self._results:
-            setter(None, known=False)
-            return
-        model_id = self.shown_model_id()
-        setter(self.result_for(model_id, key), known=key in self._results.get(model_id, {}), config=self.config())
+        if callable(setter):
+            if not self._results:
+                setter(None, known=False)
+            else:
+                model_id = self.shown_model_id()
+                setter(self.result_for(model_id, key), known=key in self._results.get(model_id, {}), config=self.config())
+        error_ctx_setter = getattr(dialog, "set_dirt_error_context", None)
+        if callable(error_ctx_setter):
+            hide = bool(getattr(self._presenter, "_hide_dirt_errors_enabled", lambda: False)())
+            if not self._results or not key:
+                error_ctx_setter((), hide_in_dirt=hide, pair_regions=())
+            else:
+                state = self._presenter._current_tab_state()
+                regions = self.regions_for_frame(key, state=state, pair_only=False)
+                pair_regions = self.regions_for_frame(key, state=state, pair_only=True)
+                error_ctx_setter(regions, hide_in_dirt=hide, pair_regions=pair_regions)

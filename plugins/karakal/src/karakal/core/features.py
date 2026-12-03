@@ -90,7 +90,9 @@ def show_reference_frame() -> bool:
 
 
 def show_conductor_zone() -> bool:
-    return not tester_build()
+    """Conductor zone (grain fields and dashed lines) is available in tester builds too."""
+
+    return True
 
 
 def show_threshold_window() -> bool:

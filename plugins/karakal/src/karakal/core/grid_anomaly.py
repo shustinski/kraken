@@ -1929,26 +1929,40 @@ class RunProfileRequest:
     markup_paths: tuple[str, ...] = ()
     # Cells the operator added by hand (normal_bank.ManualCell), put on top of the bank.
     manual_cells: tuple = ()
+    # Examples the operator took out (bank_edit.exemplar_key) and a bank read from a bank file (it
+    # stands in for the layer's own). Neither is in the key of the disk cache of banks: they are
+    # put on top of what the cache gives (with_bank_edits), so an old bank can never come back.
+    excluded_keys: tuple[str, ...] = ()
+    attached_bank: Any = None
+
+    def edited(self) -> bool:
+        return bool(self.excluded_keys) or self.attached_bank is not None
 
     def resolve(self, config: GridDamageAnalysisConfig | None = None) -> GridCellReferenceProfile | None:
+        if self.attached_bank is not None:
+            # The file's bank is the layer's bank: no mask is read.
+            return with_bank_edits(
+                None, self.manual_cells, self.excluded_keys, self.attached_bank, frame_id=f"file:{self.frame_id}"
+            )
         # The same masks give the same bank: a run computed again (other sliders, other defect
         # types) takes it from the disk instead of reading and splitting the masks once more.
         key = _run_profile_cache_key(self)
         cached = _load_run_profile(key)
-        if cached is not None:
-            return cached
-        profile = estimate_run_normal_profile(
-            self.mask_paths,
-            config=config,
-            sample_limit=int(self.sample_limit),
-            frame_id=self.frame_id,
-            min_frames=int(self.min_frames),
-            markup_paths=self.markup_paths,
-            manual_cells=self.manual_cells,
-        )
-        if profile is not None:
-            _store_run_profile(key, profile)
-        return profile
+        if cached is None:
+            cached = estimate_run_normal_profile(
+                self.mask_paths,
+                config=config,
+                sample_limit=int(self.sample_limit),
+                frame_id=self.frame_id,
+                min_frames=int(self.min_frames),
+                markup_paths=self.markup_paths,
+                manual_cells=self.manual_cells,
+            )
+            if cached is not None:
+                _store_run_profile(key, cached)
+        if cached is not None and self.excluded_keys:
+            cached = with_bank_edits(cached, self.manual_cells, self.excluded_keys)
+        return cached
 
 
 RUN_PROFILE_CACHE_DIR = CACHE_DIR / "normal_banks"
@@ -1960,6 +1974,7 @@ _RUN_PROFILE_CODE = (
     "cell_components.py",
     "cell_error_analysis.py",
     "conductor_ignore.py",
+    "dashed_conductor.py",
     "grid_anomaly.py",
     "grid_template.py",
     "mask_normalization.py",
@@ -2151,7 +2166,54 @@ def with_manual_cells(profile: GridCellReferenceProfile, manual_cells: Sequence[
     base = profile.base_bank if profile.base_bank is not None else profile.normal_bank
     if base is None:
         return profile
-    return _replace(profile, normal_bank=apply_manual_cells(base, tuple(manual_cells or ())), base_bank=base)
+    bank = apply_manual_cells(base, tuple(manual_cells or ()))
+    return _replace(profile, normal_bank=bank, base_bank=base, seed_count=int(bank.exemplar_count))
+
+
+def with_bank_edits(
+    profile: GridCellReferenceProfile | None,
+    manual_cells: Sequence[Any] = (),
+    excluded_keys: Sequence[str] = (),
+    attached_bank: Any = None,
+    *,
+    frame_id: str = "run",
+) -> GridCellReferenceProfile | None:
+    """The profile with the operator's edits of its bank: a bank from a file in place of the layer's,
+    the examples taken out, then the cells added by hand on top (in that order). ``base_bank`` keeps
+    the bank before any edit, so every edit starts from it. Without edits this is ``with_manual_cells``.
+    """
+
+    if attached_bank is None and not excluded_keys:
+        return with_manual_cells(profile, manual_cells) if profile is not None else None
+    from dataclasses import replace as _replace
+
+    from .bank_edit import apply_exclusions, exemplar_key, present_keys
+    from .normal_bank import apply_manual_cells
+
+    base = attached_bank
+    if base is None:
+        base = (profile.base_bank if profile.base_bank is not None else profile.normal_bank) if profile is not None else None
+    if base is None:
+        return profile
+    after_exclusions = apply_exclusions(base, excluded_keys)
+    extra_cells = tuple(manual_cells or ())
+    if attached_bank is not None and extra_cells:
+        known = present_keys(after_exclusions)
+        unique_cells = []
+        for cell in extra_cells:
+            key = exemplar_key(cell.view)
+            if key in known:
+                continue
+            known.add(key)
+            unique_cells.append(cell)
+        extra_cells = tuple(unique_cells)
+    edited = apply_manual_cells(after_exclusions, extra_cells)
+    made = _normal_bank_profile(edited, frame_id=str(profile.frame_id) if profile is not None and attached_bank is None else frame_id)
+    return _replace(
+        made,
+        base_bank=base,
+        markup_report=profile.markup_report if profile is not None and attached_bank is None else None,
+    )
 
 
 def estimate_run_cell_reference_profile(

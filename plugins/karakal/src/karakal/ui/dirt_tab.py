@@ -121,6 +121,12 @@ class DirtTab(QWidget):
         self.merge_gap_spin.setSingleStep(0.5)
         self.merge_gap_spin.setDecimals(1)
         self.merge_gap_spin.setValue(defaults.merge_gap_cells)
+        self.contour_close_label = QLabel(self)
+        self.contour_close_spin = QDoubleSpinBox(self)
+        self.contour_close_spin.setRange(0.0, 1.0)
+        self.contour_close_spin.setSingleStep(0.05)
+        self.contour_close_spin.setDecimals(2)
+        self.contour_close_spin.setValue(defaults.contour_close_cells)
         self.sensitivity_label = QLabel(self)
         self.sensitivity_spin = QDoubleSpinBox(self)
         self.sensitivity_spin.setRange(0.5, 3.0)
@@ -131,6 +137,9 @@ class DirtTab(QWidget):
         settings.addSpacing(16)
         settings.addWidget(self.merge_gap_label)
         settings.addWidget(self.merge_gap_spin)
+        settings.addSpacing(12)
+        settings.addWidget(self.contour_close_label)
+        settings.addWidget(self.contour_close_spin)
         settings.addSpacing(12)
         settings.addWidget(self.sensitivity_label)
         settings.addWidget(self.sensitivity_spin)
@@ -181,6 +190,7 @@ class DirtTab(QWidget):
         self.run_button.clicked.connect(self.runRequested)
         self.cancel_button.clicked.connect(self.cancelRequested)
         self.merge_gap_spin.valueChanged.connect(lambda _value: self.settingsChanged.emit())
+        self.contour_close_spin.valueChanged.connect(lambda _value: self.settingsChanged.emit())
         self.sensitivity_spin.valueChanged.connect(lambda _value: self.settingsChanged.emit())
         self.enabled_check.toggled.connect(lambda _checked: self.settingsChanged.emit())
         self.filter_check.toggled.connect(lambda _checked: self.filterChanged.emit())
@@ -207,6 +217,9 @@ class DirtTab(QWidget):
         self.merge_gap_label.setText(self._t("dirt.merge_gap"))
         for widget in (self.merge_gap_label, self.merge_gap_spin):
             widget.setToolTip(self._t("dirt.merge_gap_hint"))
+        self.contour_close_label.setText(self._t("dirt.contour_close"))
+        for widget in (self.contour_close_label, self.contour_close_spin):
+            widget.setToolTip(self._t("dirt.contour_close_hint"))
         self.sensitivity_label.setText(self._t("dirt.sensitivity"))
         for widget in (self.sensitivity_label, self.sensitivity_spin):
             widget.setToolTip(self._t("dirt.sensitivity_hint"))
@@ -232,19 +245,31 @@ class DirtTab(QWidget):
         return bool(self.enabled_check.isChecked())
 
     def config(self) -> DirtConfig:
-        return DirtConfig(merge_gap_cells=float(self.merge_gap_spin.value()), sensitivity=float(self.sensitivity_spin.value()))
+        return DirtConfig(
+            merge_gap_cells=float(self.merge_gap_spin.value()),
+            contour_close_cells=float(self.contour_close_spin.value()),
+            sensitivity=float(self.sensitivity_spin.value()),
+        )
 
     def settings_payload(self) -> dict:
         return {
             "enabled": self.enabled(),
             "merge_gap_cells": float(self.merge_gap_spin.value()),
+            "contour_close_cells": round(float(self.contour_close_spin.value()), 2),
             "sensitivity": float(self.sensitivity_spin.value()),
             "filter_level": self.filter_level(),
         }
 
     def apply_settings(self, payload: dict | None) -> None:
         values = dict(payload or {})
-        widgets = (self.enabled_check, self.merge_gap_spin, self.sensitivity_spin, self.level_combo)
+        defaults = DirtConfig()
+        widgets = (
+            self.enabled_check,
+            self.merge_gap_spin,
+            self.contour_close_spin,
+            self.sensitivity_spin,
+            self.level_combo,
+        )
         for widget in widgets:
             widget.blockSignals(True)
         try:
@@ -253,7 +278,13 @@ class DirtTab(QWidget):
             index = self.level_combo.findData(str(values.get("filter_level") or ""))
             if index >= 0:
                 self.level_combo.setCurrentIndex(index)
-            for key, spin in (("merge_gap_cells", self.merge_gap_spin), ("sensitivity", self.sensitivity_spin)):
+            if "contour_close_cells" not in values or values.get("contour_close_cells") is None:
+                self.contour_close_spin.setValue(defaults.contour_close_cells)
+            for key, spin in (
+                ("merge_gap_cells", self.merge_gap_spin),
+                ("contour_close_cells", self.contour_close_spin),
+                ("sensitivity", self.sensitivity_spin),
+            ):
                 try:
                     if values.get(key) is not None:
                         spin.setValue(float(values[key]))

@@ -46,7 +46,8 @@ def test_export_writes_json_label_view_and_csv(tmp_path) -> None:
     assert payload["frame"] == "TEST_00001" and payload["layer"] == "Нули"
     assert (payload["width"], payload["height"]) == (dirty.width, dirty.height)
     assert payload["source"]["confidence"]
-    assert payload["settings"]["merge_gap_cells"] == 3.0
+    assert payload["settings"]["merge_gap_cells"] == 1.0
+    assert payload["settings"]["contour_close_cells"] == 0.2
     region = payload["regions"][0]
     assert set(region) >= {"id", "level", "dirtiness", "bbox", "contour", "parts", "edge", "signals"}
     assert set(region["bbox"]) == {"x", "y", "w", "h"}

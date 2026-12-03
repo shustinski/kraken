@@ -10,9 +10,10 @@ Order of decisions on one frame:
 2. conductor fields: IGNORE, with cells next to them protected (conductor_ignore);
 3. per component: merge (distance-transform cores, grid_merge_cores), cell-likeness,
    geometry (size per side against the bank's limits, shape against the bank's
-   examples, holes), pieces touching the frame border (a flag, decision Н5);
+   examples, holes, deep notches), pieces touching the frame border (a flag, decision Н5);
 4. pieces that together make one normal cell are a split, before any of them can be
-   called debris; what is left and does not look like a cell is debris;
+   called debris; what is left and does not look like a cell is debris; with the zone on,
+   debris drawn as a dashed conductor line is IGNORE too (dashed_conductor);
 5. the class map shows one class per object in the order IGNORE, SPLIT, MERGE,
    BAD_GEOMETRY, DEBRIS, UNKNOWN (decision Н6); other findings stay in the reasons.
 
@@ -37,6 +38,7 @@ except Exception:  # pragma: no cover - OpenCV is a hard dependency of the app
 from . import error_classes as ec
 from .cell_components import CellComponent, ComponentSet, extract_components
 from .conductor_ignore import ConductorConfig, ConductorZones, final_ignore
+from .dashed_conductor import DASHED_LATTICE_PIECE_AREA, DASHED_REASON, DashPiece, find_dashed_lines
 from .grid_merge_cores import (
     _convexity_has_opposing_dents,
     filled_contour_roi,
@@ -87,8 +89,14 @@ class CellErrorConfig:
     split_gap: float = 0.35
     split_shape_slack: float = 1.5
     # A hole larger than this share of the cell (and this many pixels) breaks it.
-    hole_share: float = 0.03
-    hole_min_px: int = 24
+    hole_share: float = 0.015
+    hole_min_px: int = 16
+    # A notch (convexity defect of the outline) at least this deep, in pixels and in shares of the
+    # cell's short side, breaks a cell; only outlines less solid than notch_max_solidity are measured
+    # (clean cells keep their defects under 5 px).
+    notch_min_px: float = 8.0
+    notch_share: float = 0.30
+    notch_max_solidity: float = 0.96
     # Clipped by the frame: a strip along the edge from this share to this many cells long.
     # Network masks fade out 1-3 px before the frame edge, so "touching" means within edge_margin_px.
     edge_min_along: float = 0.15
@@ -277,6 +285,25 @@ def corner_points(contour: np.ndarray) -> np.ndarray | None:
     step = np.roll(pts, -1, axis=0) - pts
     keep = (step != np.roll(step, 1, axis=0)).any(axis=1)
     return pts[keep] if keep.any() else pts
+
+
+def notch_depth(contour: np.ndarray) -> float:
+    """Depth in pixels of the deepest notch of an outline: its largest distance from the convex hull."""
+
+    pts = np.asarray(contour, dtype=np.int32).reshape(-1, 1, 2)
+    if len(pts) < 6:
+        return 0.0
+    try:
+        hull = cv2.convexHull(pts, returnPoints=False)
+        if hull is None or len(hull) < 3:
+            return 0.0
+        defects = cv2.convexityDefects(pts, hull)
+    except cv2.error:
+        # Hull indices out of order (an outline touching itself): no depth is measured.
+        return 0.0
+    if defects is None or len(defects) == 0:
+        return 0.0
+    return float(np.asarray(defects).reshape(-1, 4)[:, 3].max()) / 256.0
 
 
 @dataclass(slots=True)
@@ -611,54 +638,12 @@ def cells_among(
     }
 
 
-def analyze_cell_errors(
-    mask_image: np.ndarray,
+def _classify_components(
+    components: ComponentSet,
     bank: NormalBank,
-    *,
-    confidence: np.ndarray | None = None,
-    config: CellErrorConfig | None = None,
-    frame_id: str = "",
-    frame_path: str = "",
-) -> ErrorAnalysisResult:
-    """Classes, scores and regions of one frame. The bank is fixed for the whole run."""
-
-    cfg = config or CellErrorConfig()
-    started = perf_counter()
-    components = extract_components(mask_image, normalization=cfg.normalization)
-    shape = components.shape
-    mode = detect_mode(has_confidence=confidence is not None, bank=bank)
-    sources = ["mask", "normal_bank"] + (["confidence"] if confidence is not None else [])
-    diagnostics: dict[str, Any] = {
-        "components": len(components.components),
-        "normal_model_reason": bank.reason,
-        "cell_width": round(float(bank.cell_width), 2),
-        "cell_height": round(float(bank.cell_height), 2),
-    }
-
-    uncertainty = None
-    if confidence is not None:
-        uncertainty, kind = confidence_uncertainty(confidence, shape, components.normalized.binary)
-        diagnostics["confidence_kind"] = kind
-
-    if not bank.ready or components.normalized.status in ("empty", "full"):
-        # Without a reliable normal cell nothing can be called broken; conductors cannot be told
-        # from cells either. The frame is reported, not guessed (cold start safeguard).
-        diagnostics["conservative"] = True
-        diagnostics["elapsed_ms"] = round((perf_counter() - started) * 1000.0, 1)
-        return ErrorAnalysisResult(
-            frame_id=str(frame_id),
-            frame_path=str(frame_path),
-            mode=mode,
-            algorithm_version=CELL_ERROR_ALGORITHM_VERSION,
-            normal_model_id=bank.bank_id if bank.exemplar_count else "",
-            normal_model_status=bank.status,
-            input_shape=shape,
-            binarization=components.normalized.metadata(),
-            inputs={"mask": True, "confidence": confidence is not None, "reference": bank.source == SOURCE_REFERENCE},
-            regions=(),
-            ignore_regions=(),
-            diagnostics=diagnostics,
-        )
+    cfg: CellErrorConfig,
+) -> tuple[_FrameJudge, ConductorZones, dict[int, _Verdict], int]:
+    """Classify every component of one frame using the exact rules of :func:`analyze_cell_errors`."""
 
     judge = _FrameJudge(components, bank, cfg)
     sized = [item for item in components.components if item.area >= max(8, int(0.15 * bank.cell_area))]
@@ -667,7 +652,6 @@ def analyze_cell_errors(
     zones = _conductor_zones(components, bank, judge, cfg)
     ignored = set(zones.ignored_labels)
     near = set(zones.near_labels) | set(zones.protected_labels)
-    diagnostics["conductor_window"] = zones.window
 
     verdicts: dict[int, _Verdict] = {}
     split_candidates: list[CellComponent] = []
@@ -736,6 +720,11 @@ def analyze_cell_errors(
                 reasons.append("shape")
             if item.hole_area >= max(cfg.hole_min_px, cfg.hole_share * item.filled_area):
                 reasons.append("hole")
+            if item.solidity < cfg.notch_max_solidity:
+                depth = notch_depth(item.contour)
+                verdict.features["notch_depth"] = depth
+                if depth >= max(cfg.notch_min_px, cfg.notch_share * min(bank.cell_width, bank.cell_height)):
+                    reasons.append("deep_notch")
             closeness = max(shape_ratio, 1.0 + 5.0 * size_dev if size_off else 0.0)
             score = _logistic((closeness - 1.0) / 0.15)
             if reasons:
@@ -760,6 +749,159 @@ def analyze_cell_errors(
             verdict.reasons.append("not_cell_like")
 
     split_groups = _find_splits(judge, verdicts, split_candidates, cfg)
+    if cfg.conductor_zone:
+        _ignore_dashed_conductors(judge, verdicts, cfg)
+    return judge, zones, verdicts, split_groups
+
+
+def _ignore_dashed_conductors(judge: _FrameJudge, verdicts: dict[int, _Verdict], cfg: CellErrorConfig) -> None:
+    """Debris drawn as a dashed conductor line is IGNORE with the reason ``dashed_conductor``."""
+
+    bank = judge.bank
+    pieces: list[DashPiece] = []
+    cells: list[tuple[float, float]] = []
+    cell_labels: list[int] = []
+    cell_boxes: list[tuple[int, int, int, int]] = []
+    normal_cells: list[tuple[float, float]] = []
+    normal_boxes: list[tuple[int, int, int, int]] = []
+    part_of_cell = DASHED_LATTICE_PIECE_AREA * float(bank.cell_area)
+    for verdict in verdicts.values():
+        item = verdict.component
+        is_normal_cell = verdict.error_class == ec.OK and bool(verdict.features.get("cell_like"))
+        # The lattice of the frame: normal cells and broken or merged pieces of at least a part of a
+        # cell's size (a row of broken cells next to another).
+        if is_normal_cell or (
+            verdict.error_class in (ec.DEBRIS, ec.BAD_GEOMETRY, ec.UNKNOWN, ec.MERGE) and item.area >= part_of_cell
+        ):
+            x, y, w, h = item.bbox
+            box = (x, y, x + w - 1, y + h - 1)
+            cells.append(item.centroid)
+            cell_labels.append(item.label)
+            cell_boxes.append(box)
+            if is_normal_cell:
+                normal_cells.append(item.centroid)
+                normal_boxes.append(box)
+        if verdict.error_class == ec.OK:
+            continue
+        # Parts of a split cell are one cell; pieces at the frame edge are judged by their own rule.
+        if verdict.error_class not in (ec.DEBRIS, ec.BAD_GEOMETRY) or verdict.split_group >= 0:
+            continue
+        if item.area < cfg.debris_min_area_px or "touches_frame_border" in verdict.reasons:
+            continue
+        pieces.append(DashPiece(item.label, float(item.centroid[0]), float(item.centroid[1]), int(item.area), verdict.error_class == ec.DEBRIS))
+    lines = find_dashed_lines(
+        pieces,
+        np.asarray(cells, dtype=np.float64).reshape(-1, 2),
+        cell_width=float(bank.cell_width),
+        cell_height=float(bank.cell_height),
+        cell_area=float(bank.cell_area),
+        cell_labels=cell_labels,
+        cell_boxes=np.asarray(cell_boxes, dtype=np.float64).reshape(-1, 4),
+        normal_cells=np.asarray(normal_cells, dtype=np.float64).reshape(-1, 2),
+        normal_boxes=np.asarray(normal_boxes, dtype=np.float64).reshape(-1, 4),
+    )
+    for line in lines:
+        for label in line.labels:
+            verdict = verdicts[label]
+            verdict.error_class = ec.IGNORE
+            verdict.score = 0.0
+            if DASHED_REASON not in verdict.reasons:
+                verdict.reasons.append(DASHED_REASON)
+
+
+def layer_piece_classes(
+    source: np.ndarray | ComponentSet,
+    bank: NormalBank,
+    labels: Sequence[int] | None = None,
+    *,
+    config: CellErrorConfig | None = None,
+) -> dict[int, int]:
+    """Error class (``ec.IGNORE``, ``ec.SPLIT``, ``ec.MERGE``, ``ec.BAD_GEOMETRY``, ``ec.DEBRIS``,
+    ``ec.UNKNOWN``, ``ec.OK``) of each component on its own layer — the same verdict as
+    :func:`analyze_cell_errors`.
+
+    One difference from the regions of :func:`analyze_cell_errors`: a crumb below
+    ``config.debris_min_area_px`` (outside conductor zones) gets no region there at all, it is
+    skipped before any verdict; here it is ``ec.DEBRIS``, so that a pair never takes it for a
+    normal cell (``ec.OK``). A piece left ``ec.OK`` that is neither cell-like nor cut by the frame
+    is ``ec.OK`` here and has no region there either. Returns an empty dict when the bank is not
+    ready or the mask is empty/full.
+    """
+
+    cfg = config or CellErrorConfig()
+    components = source if isinstance(source, ComponentSet) else extract_components(source, normalization=cfg.normalization)
+    if not bank.ready or components.normalized.status in ("empty", "full"):
+        return {}
+    _judge, _zones, verdicts, _split_groups = _classify_components(components, bank, cfg)
+    wanted = None if labels is None else {int(label) for label in labels}
+    classes: dict[int, int] = {}
+    for label, verdict in verdicts.items():
+        if wanted is not None and label not in wanted:
+            continue
+        if verdict.error_class == ec.IGNORE:
+            cls = ec.IGNORE
+        elif verdict.split_group >= 0:
+            cls = ec.SPLIT
+        elif verdict.component.area < cfg.debris_min_area_px:
+            cls = ec.DEBRIS
+        else:
+            cls = int(verdict.error_class)
+        classes[int(label)] = cls
+    return classes
+
+
+def analyze_cell_errors(
+    mask_image: np.ndarray,
+    bank: NormalBank,
+    *,
+    confidence: np.ndarray | None = None,
+    config: CellErrorConfig | None = None,
+    frame_id: str = "",
+    frame_path: str = "",
+) -> ErrorAnalysisResult:
+    """Classes, scores and regions of one frame. The bank is fixed for the whole run."""
+
+    cfg = config or CellErrorConfig()
+    started = perf_counter()
+    components = extract_components(mask_image, normalization=cfg.normalization)
+    shape = components.shape
+    mode = detect_mode(has_confidence=confidence is not None, bank=bank)
+    sources = ["mask", "normal_bank"] + (["confidence"] if confidence is not None else [])
+    diagnostics: dict[str, Any] = {
+        "components": len(components.components),
+        "normal_model_reason": bank.reason,
+        "cell_width": round(float(bank.cell_width), 2),
+        "cell_height": round(float(bank.cell_height), 2),
+    }
+
+    uncertainty = None
+    if confidence is not None:
+        uncertainty, kind = confidence_uncertainty(confidence, shape, components.normalized.binary)
+        diagnostics["confidence_kind"] = kind
+
+    if not bank.ready or components.normalized.status in ("empty", "full"):
+        # Without a reliable normal cell nothing can be called broken; conductors cannot be told
+        # from cells either. The frame is reported, not guessed (cold start safeguard).
+        diagnostics["conservative"] = True
+        diagnostics["elapsed_ms"] = round((perf_counter() - started) * 1000.0, 1)
+        return ErrorAnalysisResult(
+            frame_id=str(frame_id),
+            frame_path=str(frame_path),
+            mode=mode,
+            algorithm_version=CELL_ERROR_ALGORITHM_VERSION,
+            normal_model_id=bank.bank_id if bank.exemplar_count else "",
+            normal_model_status=bank.status,
+            input_shape=shape,
+            binarization=components.normalized.metadata(),
+            inputs={"mask": True, "confidence": confidence is not None, "reference": bank.source == SOURCE_REFERENCE},
+            regions=(),
+            ignore_regions=(),
+            diagnostics=diagnostics,
+        )
+
+    judge, zones, verdicts, split_groups = _classify_components(components, bank, cfg)
+    ignored = set(zones.ignored_labels)
+    diagnostics["conductor_window"] = zones.window
     diagnostics["split_groups"] = split_groups
 
     if uncertainty is not None:
@@ -874,12 +1016,37 @@ def analyze_cell_errors(
                     mask_bits=_pack(piece),
                 )
             )
+    # Dashes of a conductor line: one IGNORE region per dash, outside the density zone.
+    dashes = [
+        verdict.component
+        for verdict in verdicts.values()
+        if verdict.error_class == ec.IGNORE and DASHED_REASON in verdict.reasons
+    ]
+    for item in sorted(dashes, key=lambda value: (value.bbox[1], value.bbox[0])):
+        piece, x, y = item.crop(labels)
+        ignore_regions.append(
+            ErrorRegion(
+                instance_id=len(ignore_regions) + 1,
+                error_class=ec.IGNORE,
+                score=0.0,
+                bbox=(int(x), int(y), int(piece.shape[1]), int(piece.shape[0])),
+                centroid=(float(item.centroid[0]), float(item.centroid[1])),
+                pixel_area=int(item.area),
+                component_ids=(int(item.label),),
+                reasons=(DASHED_REASON,),
+                evidence_sources=("mask",),
+                feature_snapshot=(),
+                mask_bits=_pack(piece),
+                outline=corner_points(item.contour),
+            )
+        )
 
     ok_scores = [verdict.score for verdict in verdicts.values() if verdict.error_class == ec.OK and verdict.score > 0]
     diagnostics.update(
         {
             "objects_ok": len(normal_regions),
-            "objects_ignored": len(ignored),
+            "objects_ignored": len(ignored) + len(dashes),
+            "dashed_conductor_pieces": len(dashes),
             "near_threshold_ok": sum(1 for value in ok_scores if value >= 0.25),
             "elapsed_ms": round((perf_counter() - started) * 1000.0, 1),
         }

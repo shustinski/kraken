@@ -179,11 +179,13 @@ def test_unchecked_class_conflict_is_left_out_of_the_matrix() -> None:
     assert merged.cells == ()
 
 
-def test_the_conductor_zone_is_off_unless_asked_for() -> None:
+def test_the_conductor_zone_is_on_by_default_and_old_settings_keep_it_off() -> None:
     from karakal.core.grid_anomaly import GridDamageAnalysisConfig, conductor_zone_on
     from karakal.ui.ui_constants import GRID_INSPECTION_DEFAULT_ERROR_TYPES
 
-    assert "conductor_zone" not in GRID_INSPECTION_DEFAULT_ERROR_TYPES
+    assert "conductor_zone" in GRID_INSPECTION_DEFAULT_ERROR_TYPES
+    # Settings that name no types are of versions with the zone off by default.
+    assert not conductor_zone_on(KarakalPresenter._grid_damage_config_from_payload({}))
     off = KarakalPresenter._grid_damage_config_from_payload({"enabled_error_types": ["small_artifact"]})
     on = KarakalPresenter._grid_damage_config_from_payload({"enabled_error_types": ["small_artifact", "conductor_zone"]})
     assert not conductor_zone_on(off)

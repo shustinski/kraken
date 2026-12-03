@@ -460,11 +460,13 @@ def write_batch_project(
             layer[f"{key}_relative"] = relative_path(value, folder)
         layers.append(layer)
     shown = dict(by_model.get(first) or {})
+    # Do not persist a raw binary/confidence map as the error-list payload: on open,
+    # _refresh_grid_inspection_mode_view projects by_model into a processed unified map.
     results = {
         "build_result": build,
         "tab": {
             "grid_inspection_results_ready": True,
-            "grid_inspection_payload_by_key": dict(shown.get("binary") or shown.get("confidence") or {}),
+            "grid_inspection_payload_by_key": {},
             "grid_inspection_payloads_by_layer": shown,
             "grid_inspection_payloads_by_model": by_model,
             "grid_inspection_payloads_by_pair": by_pair,

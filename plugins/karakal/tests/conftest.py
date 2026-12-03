@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 
 # Force pytest-qt to bind to the same Qt used by Karakal (PyQt6).
@@ -87,6 +88,11 @@ def _settle_background_qthreads(request):
         ]
         if not running:
             if app is not None:
+                app.processEvents()
+                # Windows of the test are collected here, not in a later test: the garbage collector
+                # clears the default arguments of their timers' lambdas, and a timer firing then
+                # failed an unrelated test with «missing required positional arguments».
+                gc.collect()
                 app.processEvents()
             return
         if app is not None:

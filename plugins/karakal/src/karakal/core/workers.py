@@ -15,6 +15,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from .domain import BuildOptions, BuildResult, FolderSpec, FrameRecord, ModelSpec
 from .repository_shared import BuildCancelledError
 from .grid_anomaly import (
+    DEBRIS_ANALYSIS_FLOOR_PX,
     GridDamageAnalysisConfig,
     GridCellReferenceProfile,
     GridFrameAnalysisResult,
@@ -22,8 +23,9 @@ from .grid_anomaly import (
     analyze_grid_frame_sources_chunk,
     configure_grid_worker_process,
     load_cached_grid_frame_result,
-    conductor_zone_on,
+    _cell_error_config,
     resolve_reference_profile,
+    uses_normal_bank,
 )
 from .performance import (
     CELLS_MEMORY_SHARE,
@@ -42,7 +44,7 @@ from .sparse_cells import (
     normalize_reach,
 )
 from .pair_agreement import analyze_network_disagreement_chunk
-from .pair_conflict import analyze_class_conflict_chunk, is_agreement_key
+from .pair_conflict import analyze_class_conflict_chunk, is_agreement_key, layer_verdicts
 from .profiling import ProfileSnapshot, ProfilerRun, WorkerProfilePacket, activate_profiler, export_profile
 from .analytics import collect_frame_records, compute_build_result_analytics
 from .frame_details import load_frame_detail_base, load_frame_detail_findings, load_frame_detail_model_confidence
@@ -1102,10 +1104,14 @@ class MultiModelGridInspectionWorker(WorkerBase):
         frames_per_row: dict[str, int] | int = 0,
         sparse_reach_sites: float | tuple[float, float] = DEFAULT_SPARSE_REACH_SITES,
         sparse_free_sides: int = DEFAULT_SPARSE_FREE_SIDES,
+        layer_results: dict[str, dict[str, GridFrameAnalysisResult]] | None = None,
     ) -> None:
         super().__init__(performance_config=performance_config, analysis_type="validation_grid")
         self._records = tuple(records)
         self._model_ids = tuple(str(model_id) for model_id in model_ids if str(model_id))
+        # Finished frame results of layers not analysed in this job ({model: {frame: result}}), made
+        # with the banks and settings given here: a ones/zeros pair reads their debris from them.
+        self._layer_results = {str(key): value for key, value in (layer_results or {}).items() if value}
         self._config = (config or GridDamageAnalysisConfig()).normalized()
         self._use_cache = bool(use_cache)
         base_layers = tuple(
@@ -1185,10 +1191,29 @@ class MultiModelGridInspectionWorker(WorkerBase):
         """The chunk function of a pair; None for networks of one class without a bank of normal
         cells: without it nothing tells a cell from dirt, and such a pair is not computed."""
 
-        if not is_agreement_key(key):
-            return partial(analyze_class_conflict_chunk, use_cache=self._use_cache)
         _key, first_id, second_id = next(item for item in self._conflict_pairs if item[0] == key)
         first_bank, second_bank = self._layer_bank(first_id), self._layer_bank(second_id)
+        if not is_agreement_key(key):
+            if first_bank is None or second_bank is None:
+                missing = [
+                    name
+                    for name, bank in ((first_id, first_bank), (second_id, second_bank))
+                    if bank is None
+                ]
+                _LOGGER.warning(
+                    "Class-conflict pair %s (%s vs %s) has no ready normal bank for %s; running without debris filtering",
+                    key,
+                    first_id,
+                    second_id,
+                    ", ".join(missing),
+                )
+            return partial(
+                analyze_class_conflict_chunk,
+                ones_bank=first_bank,
+                zeros_bank=second_bank,
+                use_cache=self._use_cache,
+                config=self._pair_cell_config(),
+            )
         if first_bank is None or second_bank is None:
             self._analysis_errors[key] = "no_normal_bank"
             self.analysisErrors.emit({key: "no_normal_bank"})
@@ -1198,8 +1223,50 @@ class MultiModelGridInspectionWorker(WorkerBase):
             first_bank=first_bank,
             second_bank=second_bank,
             use_cache=self._use_cache,
-            conductor_zone=conductor_zone_on(self._config),
+            config=self._pair_cell_config(),
         )
+
+    def _pair_cell_config(self):
+        """The cell-check settings the layers of this run are analysed with, so a pair judges every
+        piece exactly as the check of its layer does."""
+
+        return _cell_error_config(self._config)
+
+    def _pair_layer_verdicts(self, key: str, combined: dict):
+        """For a pair: a function that adds to a chunk of frames what the check of each layer said
+        about its pieces (from this job's results of the layer, else the ones given), so the pair
+        does not classify the layers again. Built per chunk: only its frames are sent to the
+        process. None when no layer has results."""
+
+        _key, first_id, second_id = next(item for item in self._conflict_pairs if item[0] == key)
+
+        def frames_of(model_id: str) -> dict:
+            if not uses_normal_bank(self._reference_profiles.get(model_id), self._config):
+                # The layer went the old way (no bank): its records say nothing of the bank's debris.
+                return {}
+            if model_id in combined:
+                return {frame: next(iter(layers.values()), None) for frame, layers in combined[model_id].items() if layers}
+            return dict(self._layer_results.get(model_id) or {})
+
+        first_frames, second_frames = frames_of(first_id), frames_of(second_id)
+        if not first_frames and not second_frames:
+            return None
+        min_area = max(int(DEBRIS_ANALYSIS_FLOOR_PX), int(self._config.debris_min_area_px))
+        reason_types = self._config.enabled_reason_types
+
+        def prepare(chunk):
+            return tuple(
+                (
+                    frame,
+                    first_path,
+                    second_path,
+                    layer_verdicts(first_frames.get(frame), mask_path=first_path, min_area_px=min_area, reason_types=reason_types),
+                    layer_verdicts(second_frames.get(frame), mask_path=second_path, min_area_px=min_area, reason_types=reason_types),
+                )
+                for frame, first_path, second_path in chunk
+            )
+
+        return prepare
 
     def _pair_plans(self) -> list[tuple[str, list[tuple[str, str, str]]]]:
         return [
@@ -1308,6 +1375,7 @@ class MultiModelGridInspectionWorker(WorkerBase):
                                 max_workers=max_workers,
                                 opencv_threads=opencv_threads,
                                 executor=shared_executor,
+                                prepare=self._pair_layer_verdicts(key, combined),
                             )
                 finally:
                     if shared_executor is not None:
@@ -1398,11 +1466,14 @@ class MultiModelGridInspectionWorker(WorkerBase):
         max_workers: int,
         opencv_threads: int,
         executor=None,
+        prepare=None,
     ) -> int:
+        """``prepare`` turns a chunk into the entries ``analyze`` gets, just before it runs."""
+
         chunks = tuple(tuple(paired[offset : offset + chunk_size]) for offset in range(0, len(paired), chunk_size))
         if mode == "sequential" or len(paired) <= chunk_size:
             return self._run_sequential(
-                chunks, analyze, payloads, key=key, completed_total=completed_total, item_total=item_total
+                chunks, analyze, payloads, key=key, completed_total=completed_total, item_total=item_total, prepare=prepare
             )
         try:
             return self._run_process(
@@ -1415,6 +1486,7 @@ class MultiModelGridInspectionWorker(WorkerBase):
                 max_workers=max_workers,
                 opencv_threads=opencv_threads,
                 executor=executor,
+                prepare=prepare,
             )
         except (OSError, RuntimeError) as error:
             _LOGGER.warning("Multi-model grid process pool failed; continuing sequentially: %s", error)
@@ -1426,6 +1498,7 @@ class MultiModelGridInspectionWorker(WorkerBase):
                 key=key,
                 completed_total=completed_total,
                 item_total=item_total,
+                prepare=prepare,
             )
 
     def _apply_chunk(
@@ -1460,11 +1533,12 @@ class MultiModelGridInspectionWorker(WorkerBase):
         key: str,
         completed_total: int,
         item_total: int,
+        prepare=None,
     ) -> int:
         for chunk in chunks:
             if self._is_cancelled():
                 break
-            chunk_payloads, errors = analyze(chunk)
+            chunk_payloads, errors = analyze(prepare(chunk) if prepare is not None else chunk)
             completed_total = self._apply_chunk(
                 chunk,
                 chunk_payloads,
@@ -1488,6 +1562,7 @@ class MultiModelGridInspectionWorker(WorkerBase):
         max_workers: int,
         opencv_threads: int,
         executor=None,
+        prepare=None,
     ) -> int:
         owns_executor = executor is None
         if owns_executor:
@@ -1506,7 +1581,7 @@ class MultiModelGridInspectionWorker(WorkerBase):
                     chunk = chunks[submitted]
                     submitted += 1
                     try:
-                        future = executor.submit(analyze, chunk)
+                        future = executor.submit(analyze, prepare(chunk) if prepare is not None else chunk)
                     except (OSError, RuntimeError) as error:
                         _LOGGER.warning("Could not submit multi-model grid batch; sequential fallback: %s", error)
                         fallback_chunks.append(chunk)
@@ -1564,6 +1639,7 @@ class MultiModelGridInspectionWorker(WorkerBase):
                     key=key,
                     completed_total=completed_total,
                     item_total=item_total,
+                    prepare=prepare,
                 )
         finally:
             for future in pending:

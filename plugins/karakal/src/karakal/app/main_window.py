@@ -1190,19 +1190,41 @@ class KarakalWidget(QWidget):
         group_layout.addWidget(self.grid_inspection_errors_body)
         self.grid_inspection_error_filter = QComboBox(self.grid_inspection_errors_body)
         self._populate_grid_inspection_error_filter("all")
+        self.grid_inspection_hide_dirt_errors_check = QCheckBox(
+            self._t("dirt.hide_errors_in_dirt"), self.grid_inspection_errors_body
+        )
+        self.grid_inspection_hide_dirt_errors_check.setToolTip(self._t("dirt.hide_errors_in_dirt_hint"))
+        self.grid_inspection_hide_dirt_errors_check.setChecked(False)
         self.grid_inspection_error_counter = QLabel("0 / 0", self.grid_inspection_errors_body)
         self.grid_inspection_error_counter.setWordWrap(True)
         self.grid_inspection_error_list = QListWidget(self.grid_inspection_errors_body)
-        self.grid_inspection_error_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # Several objects can be selected (Ctrl / Shift): «Not an error → normal» takes them all.
+        self.grid_inspection_error_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.grid_inspection_error_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.grid_inspection_error_list.setAlternatingRowColors(True)
         self.grid_inspection_error_list.setUniformItemSizes(False)
         self.grid_inspection_error_list.setWordWrap(True)
         self.grid_inspection_error_list.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.grid_inspection_error_list.setSpacing(1)
         self.grid_inspection_error_list.setMinimumHeight(180)
-        errors_layout.addWidget(self.grid_inspection_error_filter)
+        # Second view of the same errors: grouped by the dirty zones they lie in.
+        self.grid_inspection_error_view_combo = QComboBox(self.grid_inspection_errors_body)
+        self._populate_grid_inspection_error_view("list")
+        from ..ui.dirt_error_tree_view import DirtErrorTreeWidget
+
+        self.grid_inspection_error_tree = DirtErrorTreeWidget(self._t, self.grid_inspection_errors_body)
+        self.grid_inspection_error_tree.setMinimumHeight(180)
+        self.grid_inspection_error_tree.setVisible(False)
+        filter_row = QHBoxLayout()
+        filter_row.setContentsMargins(0, 0, 0, 0)
+        filter_row.setSpacing(6)
+        filter_row.addWidget(self.grid_inspection_error_view_combo)
+        filter_row.addWidget(self.grid_inspection_error_filter, stretch=1)
+        errors_layout.addLayout(filter_row)
+        errors_layout.addWidget(self.grid_inspection_hide_dirt_errors_check)
         errors_layout.addWidget(self.grid_inspection_error_counter)
         errors_layout.addWidget(self.grid_inspection_error_list, stretch=1)
+        errors_layout.addWidget(self.grid_inspection_error_tree, stretch=1)
         overview_layout.addWidget(self.grid_inspection_errors_group, stretch=1)
         self._grid_overview_layout = overview_layout
         overview_layout.addStretch(0)
@@ -1840,12 +1862,37 @@ class KarakalWidget(QWidget):
         combo = getattr(self, "grid_inspection_error_filter", None)
         if combo is None:
             return
+        # Conductor zones are not list defects: keep the type out of this filter only.
+        # Settings checkboxes and the frame window still offer «conductor_zone».
+        list_filter_types = tuple(
+            (label_key, error_type)
+            for label_key, error_type in GRID_INSPECTION_ERROR_TYPE_OPTIONS
+            if str(error_type) != "conductor_zone"
+        )
         current = str(selected_error_type or combo.currentData() or "all")
+        allowed = {"all"} | {str(error_type) for _label_key, error_type in list_filter_types}
+        if current not in allowed:
+            # Installed builds may still hold a removed key (e.g. conductor_zone): fall back to All.
+            current = "all"
         blocker = QSignalBlocker(combo)
         combo.clear()
         combo.addItem(self._t("grid_error.all"), "all")
-        for label_key, error_type in GRID_INSPECTION_ERROR_TYPE_OPTIONS:
+        for label_key, error_type in list_filter_types:
             combo.addItem(grid_inspection_error_type_icon(error_type), self._t(label_key), error_type)
+        index = combo.findData(current)
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        del blocker
+
+    def _populate_grid_inspection_error_view(self, selected: str | None = None) -> None:
+        combo = getattr(self, "grid_inspection_error_view_combo", None)
+        if combo is None:
+            return
+        current = str(selected or combo.currentData() or "list")
+        blocker = QSignalBlocker(combo)
+        combo.clear()
+        combo.addItem(self._t("grid_errors.view.by_type"), "list")
+        combo.addItem(self._t("grid_errors.view.by_dirt"), "dirt_tree")
+        combo.setToolTip(self._t("grid_errors.view.hint"))
         index = combo.findData(current)
         combo.setCurrentIndex(index if index >= 0 else 0)
         del blocker
@@ -2266,6 +2313,11 @@ class KarakalWidget(QWidget):
         if hasattr(self, "grid_inspection_errors_group"):
             self.grid_inspection_errors_group.setTitle(self._t("grid_errors.group"))
             self._populate_grid_inspection_error_filter(self.grid_inspection_error_filter.currentData())
+            self._populate_grid_inspection_error_view()
+            self.grid_inspection_error_tree.retranslate(self._t)
+        if hasattr(self, "grid_inspection_hide_dirt_errors_check"):
+            self.grid_inspection_hide_dirt_errors_check.setText(self._t("dirt.hide_errors_in_dirt"))
+            self.grid_inspection_hide_dirt_errors_check.setToolTip(self._t("dirt.hide_errors_in_dirt_hint"))
         current_layout = str(self.layout_mode_combo.currentData() or DEFAULT_MATRIX_LAYOUT_MODE)
         current_analysis_mode = str(self.analysis_mode_combo.currentData() or DEFAULT_ANALYSIS_MODE)
         current_comparison_target = str(self.comparison_target_combo.currentData() or DEFAULT_COMPARISON_TARGET)
@@ -2630,8 +2682,21 @@ class KarakalWidget(QWidget):
             grid_view.recordActivated.connect(self._presenter._on_grid_inspection_record_activated)
             grid_view.contextMenuRequested.connect(self._presenter._on_grid_inspection_context_menu)
         self.grid_inspection_error_filter.currentIndexChanged.connect(self._presenter._on_grid_inspection_error_filter_changed)
+        if hasattr(self, "grid_inspection_hide_dirt_errors_check"):
+            self.grid_inspection_hide_dirt_errors_check.toggled.connect(self._presenter._on_hide_dirt_errors_toggled)
+        self.grid_inspection_error_view_combo.currentIndexChanged.connect(self._presenter._on_grid_error_view_changed)
+        self.grid_inspection_error_tree.errorClicked.connect(self._presenter._on_grid_error_tree_error_clicked)
+        self.grid_inspection_error_tree.zoneClicked.connect(self._presenter._on_grid_error_tree_zone_clicked)
         self.grid_inspection_error_list.itemClicked.connect(self._presenter._on_grid_inspection_error_item_clicked)
         self.grid_inspection_error_list.itemActivated.connect(self._presenter._on_grid_inspection_error_item_clicked)
+        self.grid_inspection_error_list.customContextMenuRequested.connect(
+            self._presenter._on_grid_inspection_error_context
+        )
+        # Ctrl+Z takes back the last «not an error → normal» or removal of examples (not while a field is edited).
+        bank_undo = QShortcut(QKeySequence.StandardKey.Undo, self)
+        bank_undo.setContext(Qt.ShortcutContext.WindowShortcut)
+        bank_undo.activated.connect(lambda: self._presenter._bank_controller.undo())
+        self.bank_undo_shortcut = bank_undo
         self.grid_reference_frame_select_button.clicked.connect(self._presenter._on_grid_reference_select_requested)
         self.grid_reference_frame_folder_button.clicked.connect(self._presenter._on_grid_reference_folder_requested)
         self.grid_reference_frame_clear_button.clicked.connect(self._presenter._on_grid_reference_clear_requested)

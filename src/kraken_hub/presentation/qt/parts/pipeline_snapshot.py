@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from kraken_manager.domain.project import RepresentationKind, RepresentationPurpose, primary_cif
@@ -12,6 +14,47 @@ from kraken_manager.presentation.qt import (
 )
 from kraken_manager.workspace import DerivedRunKind
 from kraken_manager.domain.stitching import StitchingKind, stitching_series_id
+
+
+@dataclass(frozen=True, slots=True)
+class _PropertyEvent:
+    event_id: str
+    event_type: str
+    recorded_at: datetime
+    actor: object
+    program: object
+    payload: Mapping
+
+
+def _property_event(event):
+    # A job manifest can contain thousands of frame inputs. Keep only fields shown in its card.
+    payload = event.payload
+    values = {
+        key: payload[key]
+        for key in (
+            "plugin_job_id",
+            "plugin_id",
+            "mode",
+            "parameters",
+            "plugin_version",
+            "publication_sequence",
+            "run_id",
+            "report",
+        )
+        if key in payload
+    }
+    for key, fields in (
+        ("manifest", ("plugin_name", "parameters")),
+        ("job", ("id", "progress", "error")),
+        ("result", ("parameters_applied", "plugin_name")),
+    ):
+        source = payload.get(key)
+        if isinstance(source, Mapping):
+            values[key] = {name: source[name] for name in fields if name in source}
+    return _PropertyEvent(
+        str(event.event_id), event.event_type, event.recorded_at, event.actor, getattr(event, "program", None), values
+    )
+
 
 _PIPELINE_HISTORY_TYPES = (
     "PluginJobCreated",
@@ -69,6 +112,7 @@ class PipelineSnapshotMixin:
         ]
         latest_job_events = {}
         applied_parameters = {}
+        applied_results = {}
         imported_jobs = []
         for event in project_history:
             job = event.payload.get("job", {})
@@ -77,6 +121,9 @@ class PipelineSnapshotMixin:
             job_id = str(event.payload.get("plugin_job_id", job.get("id", "")))
             if job_id and event.event_type == "PluginResultImported" and _linked_version_ids(event):
                 imported_jobs.append((event.recorded_at, job_id))
+            result = event.payload.get("result", {})
+            if job_id and isinstance(result, Mapping) and isinstance(result.get("parameters_applied"), Mapping):
+                applied_results[job_id] = event
             if job_id and str(job.get("layer_id", "")) == str(layer_id):
                 latest_job_events[job_id] = event
                 result = event.payload.get("result", {})
@@ -161,19 +208,12 @@ class PipelineSnapshotMixin:
         ]
         vectors = [value for value in representations if value.kind is RepresentationKind.VECTOR]
         active_cif = primary_cif(vectors)
-        from kraken_manager.application.frame_queries import latest_karakal_analysis
+        from kraken_manager.application.frame_queries import karakal_analysis_from_event
 
-        def recorded_history(_project_id, *, as_of=None, event_types=None, scope_id=None):
-            allowed = None if event_types is None else frozenset(event_types)
-            return tuple(
-                event
-                for event in project_history
-                if (as_of is None or event.recorded_at <= as_of)
-                and (allowed is None or event.event_type in allowed)
-                and (scope_id is None or scope_id in str(getattr(event, "stream_id", "")) or scope_id in str(getattr(event, "payload", "")))
-            )
-
-        karakal_run = latest_karakal_analysis(recorded_history, project_id, layer_id)
+        publication = next((event for event in reversed(project_history)
+                            if event.event_type == "KarakalAnalysisPublished"
+                            and str(event.payload.get("layer_id")) == str(layer_id)), None)
+        karakal_run = karakal_analysis_from_event(publication) if publication else None
         workspace_runs = self.service.list_derived_runs(project_id, layer_id)
         stitching_nodes = _stitching_nodes(self.service, project_id, layer_id, project_history)
         if not sources and binaries:
@@ -246,6 +286,7 @@ class PipelineSnapshotMixin:
                         "job",
                         _STATE_TITLES.get(str(action_payload.get("state", "launched")), "Запущено"),
                         state=str(action_payload.get("state", "")),
+                        property_events=(_property_event(action_event),),
                         details={
                             "время": action_event.recorded_at.isoformat(),
                             "автор": action_event.actor.display_name,
@@ -325,6 +366,13 @@ class PipelineSnapshotMixin:
                 capability = str(manifest.get("capability", "Задание"))
                 parameters = applied_parameters.get(job_id, input_parameters)
                 program = getattr(current_event, "program", None)
+                property_events = [event]
+                applied_event = applied_results.get(job_id)
+                if applied_event is not None and applied_event is not event and applied_event is not current_event:
+                    property_events.append(applied_event)
+                if current_event is not event:
+                    property_events.append(current_event)
+                card_events = tuple(_property_event(item) for item in property_events)
                 output_id = target_id
                 output_kind = ""
                 output_title = ""
@@ -342,6 +390,7 @@ class PipelineSnapshotMixin:
                         _OPERATION_TITLES.get(capability, "Обработка слоя"),
                         "job",
                         _STATE_TITLES.get(str(job.get("state", "queued")), str(job.get("state", "queued"))),
+                        property_events=card_events,
                         state=str(job.get("state", "")),
                         details={
                             "время": current_event.recorded_at.isoformat(),
@@ -400,6 +449,7 @@ class PipelineSnapshotMixin:
                             output_title,
                             output_kind,
                             str(job.get("state", "")),
+                            property_events=card_events,
                             state=str(job.get("state", "")),
                             details={
                                 "job_id": job_id,
@@ -452,6 +502,7 @@ class PipelineSnapshotMixin:
                         "Карта уверенности",
                         "karakal",
                         f"{len(karakal_run.frame_confidence)} кадров",
+                        property_events=(_property_event(publication),),
                         details={
                             "время": karakal_run.created_at,
                             "версия": karakal_run.plugin_version,

@@ -446,6 +446,86 @@ class PostgresProjectionStore:
                 for name, layer, raw in connection.execute(query)
             ))
 
+    def representation_frame_count(self, project_id, layer_id, representation_id):
+        project = self.get_project(project_id)
+        if project is None:
+            return 0
+        sa, _ = _sqlalchemy()
+        if self.engine.dialect.name == "postgresql":
+            # Resolve coordinates inherited by older CIF versions in the same query.
+            sql = sa.text("""
+                WITH RECURSIVE positioned AS MATERIALIZED (
+                    SELECT entity_id FROM projections_current
+                    WHERE project_id=CAST(:project AS uuid) AND layer_id=CAST(:layer AS uuid)
+                      AND active IS TRUE AND kind='artifact_version'
+                      AND CAST(substring(CAST(payload #> '{parameters,y}' AS text) from '^-?[0-9]{1,18}$') AS bigint)
+                            BETWEEN 1 AND :height
+                      AND CAST(substring(CAST(payload #> '{parameters,x}' AS text) from '^-?[0-9]{1,18}$') AS bigint)
+                            BETWEEN 1 AND :width
+                ), files AS MATERIALIZED (
+                    SELECT s.frame_id, v.entity_id, pos.entity_id IS NOT NULL AS positioned
+                    FROM projections_current AS s
+                    JOIN projections_current AS v ON v.kind='artifact_version'
+                        AND v.parent_id=s.entity_id AND v.active
+                    LEFT JOIN positioned AS pos ON pos.entity_id=v.entity_id
+                    WHERE s.kind='artifact_series' AND s.project_id=CAST(:project AS uuid)
+                        AND s.layer_id=CAST(:layer AS uuid) AND NOT s.archived AND s.frame_id IS NOT NULL
+                        AND s.payload->>'representation_id'=:representation
+                ), ancestors(frame, parent_id, placed, visited) AS (
+                    SELECT f.frame_id, v.payload->>'parent_version_id',
+                           CAST(substring(CAST(v.payload #> '{parameters,x}' AS text) from '^-?[0-9]{1,18}$') AS bigint)
+                               BETWEEN 1 AND :width AND
+                           CAST(substring(CAST(v.payload #> '{parameters,y}' AS text) from '^-?[0-9]{1,18}$') AS bigint)
+                               BETWEEN 1 AND :height, ARRAY[v.entity_id]
+                    FROM files f JOIN projections_current v ON v.kind='artifact_version' AND v.entity_id=f.entity_id
+                    WHERE NOT f.positioned
+                    UNION ALL
+                    SELECT a.frame, p.payload->>'parent_version_id',
+                           CAST(substring(CAST(p.payload #> '{parameters,x}' AS text) from '^-?[0-9]{1,18}$') AS bigint)
+                               BETWEEN 1 AND :width AND
+                           CAST(substring(CAST(p.payload #> '{parameters,y}' AS text) from '^-?[0-9]{1,18}$') AS bigint)
+                               BETWEEN 1 AND :height,
+                           a.visited || p.entity_id
+                    FROM ancestors a JOIN projections_current p ON p.kind='artifact_version'
+                        AND p.entity_id=CAST(a.parent_id AS uuid)
+                    WHERE NOT p.entity_id=ANY(a.visited) AND a.placed IS NOT TRUE
+                )
+                SELECT count(*) FROM (
+                    SELECT frame_id FROM files WHERE positioned
+                    UNION SELECT frame FROM ancestors WHERE placed
+                ) AS counted
+            """)
+            with self._scope() as connection:
+                return connection.execute(sql, dict(project=str(project_id), layer=str(layer_id),
+                    representation=str(representation_id), width=project.width, height=project.height)).scalar_one()
+        series, version = self.current.alias("s"), self.current.alias("v")
+        query = sa.select(
+            series.c.frame_id, version.c.payload[("parameters", "x")], version.c.payload[("parameters", "y")],
+            version.c.payload["parent_version_id"].as_string(),
+        ).select_from(series.join(version, version.c.parent_id == series.c.entity_id)).where(
+            series.c.kind == "artifact_series", series.c.project_id == str(project_id),
+            series.c.layer_id == str(layer_id), series.c.frame_id.is_not(None), series.c.archived.is_(False),
+            series.c.payload["representation_id"].as_string() == str(representation_id),
+            version.c.kind == "artifact_version", version.c.active.is_(True),
+        )
+        frames = set()
+        with self._scope() as connection:
+            rows = connection.execute(query).all()
+        for frame, x, y, parent_id in rows:
+            visited = set()
+            while not (type(x) is int and type(y) is int and 1 <= x <= project.width and 1 <= y <= project.height):
+                if not parent_id or parent_id in visited:
+                    break
+                visited.add(parent_id)
+                parent = self.get_artifact_version(parent_id)
+                if parent is None:
+                    break
+                x, y = parent.parameters.get("x"), parent.parameters.get("y")
+                parent_id = parent.parent_version_id
+            else:
+                frames.add(frame)
+        return len(frames)
+
     def frame_series_ids(self, project_id, frame_ids) -> dict[str, str]:
         sa, _ = _sqlalchemy()
         table = self.current

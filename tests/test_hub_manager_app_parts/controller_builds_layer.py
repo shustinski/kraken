@@ -94,8 +94,8 @@ def test_controller_builds_layer_and_representation_properties(tmp_path: Path) -
             return events
 
         @staticmethod
-        def frame_cells(_project_id, _layer_id, _representation_id):
-            return (SimpleNamespace(frame_id="frame-1"),)
+        def representation_frame_count(_project_id, _layer_id, _representation_id):
+            return 1
 
         @staticmethod
         def get_derived_run(_project_id, _layer_id, _run_id):
@@ -149,6 +149,6 @@ def test_controller_builds_layer_and_representation_properties(tmp_path: Path) -
     assert representation_properties["Примечание"] == "Проверено"
     assert representation_properties["Количество файлов"] == 1
     assert representation_properties["Ревизия"] == 1
-    assert [item.event_type for item in snapshots[-1].history] == [
+    assert [item.event_type for item in snapshots[-1].history_loader()] == [
         "RepresentationCreated"
     ]

@@ -26,6 +26,7 @@ from kraken_manager.application.errors import (
 )
 from kraken_manager.domain.common import (
     RepresentationId,
+    validate_uuid,
 )
 from kraken_manager.domain.project import (
     RepresentationKind,
@@ -147,6 +148,10 @@ class CreateRepresentationMixin:
         except Exception as exc:
             self._translate_lifecycle_error(exc)
             raise AssertionError("unreachable")
+
+    def representation_frame_count(self, project_id, layer_id, representation_id):
+        return self.projections.representation_frame_count(_project_id(project_id), _layer_id(layer_id),
+                                                          validate_uuid(str(representation_id)))
 
     def get_representation(
         self, project_id: str, representation_id: str,

@@ -12,7 +12,6 @@ from kraken_hub.presentation.qt.parts.event_matches_node import (
     _count_regular_files,
     _creator,
     _event_matches_node,
-    _event_payload,
     _history_entries,
     _nested_mapping,
     _plain_value,
@@ -53,25 +52,17 @@ class ShowNodePropertiesMixin:
             raise
 
     def _node_properties_snapshot(self, layer_id: str, node: PipelineNode) -> ObjectPropertiesSnapshot:
-        project_history = tuple(self.service.history(self._project_id, scope_id=str(layer_id)))
-        snapshot = self._pipeline_snapshot(self._project_id, layer_id)
-        if node.kind == "blackbox":
-            lane_id = str(node.node_id).removesuffix(":blackbox")
-            lane = next((item for item in snapshot.lanes if item.lane_id == lane_id), None)
-            hidden = (
-                ()
-                if lane is None
-                else tuple(
-                    item
-                    for item in lane.nodes
-                    if item.kind not in {"source", "vector", "missing"}
-                )
-            )
-            hidden_events = tuple(
+        project_id = self._project_id
+
+        def node_history(nodes):
+            return _history_entries(
                 event
-                for event in project_history
-                if any(_event_matches_node(event, item) for item in hidden)
+                for event in self.service.history(project_id, scope_id=str(layer_id))
+                if any(_event_matches_node(event, item) for item in nodes)
             )
+
+        if node.kind == "blackbox":
+            hidden = node.grouped_nodes
             return ObjectPropertiesSnapshot(
                 title=node.title,
                 object_kind=node.kind,
@@ -80,34 +71,50 @@ class ShowNodePropertiesMixin:
                     ("Тип объекта", "Сгруппированные этапы"),
                     ("Примечание", node.subtitle),
                     ("Количество скрытых этапов", len(hidden)),
-                    ("Скрытые этапы", [
-                        {"Название": item.title, "Состояние": _STATE_TITLES.get(item.state, item.subtitle)}
-                        for item in hidden
-                    ]),
+                    (
+                        "Скрытые этапы",
+                        [
+                            {"Название": item.title, "Состояние": _STATE_TITLES.get(item.state, item.subtitle)}
+                            for item in hidden
+                        ],
+                    ),
                 ),
-                history=_history_entries(hidden_events),
+                history_loader=lambda: node_history(hidden),
             )
 
-        events = tuple(
-            event for event in project_history if _event_matches_node(event, node)
-        )
+        events = node.property_events
+        if events is None:
+            scope = str(
+                node.details.get("job_id")
+                or node.details.get("run_id")
+                or node.representation_id
+                or node.node_id.removeprefix("karakal:")
+            )
+            event_types = ("RepresentationCreated",) if node.representation_id else None
+            if node.kind in {"missing", "stitching", "operation"} and not node.details.get("job_id"):
+                events = ()
+            else:
+                events = tuple(
+                    event
+                    for event in self.service.history(project_id, scope_id=scope, event_types=event_types)
+                    if _event_matches_node(event, node)
+                )
         actor, created_at = _creator(events)
         capability = str(node.details.get("capability", ""))
         if node.kind == "job" and capability == "frames.vectorize.v1":
-            creation = next(
-                (event for event in events if event.event_type == "PluginJobCreated"), None
-            )
+            creation = next((event for event in events if event.event_type == "PluginJobCreated"), None)
             result = next(
                 (
-                    event for event in reversed(events)
+                    event
+                    for event in reversed(events)
                     if isinstance(
-                        _nested_mapping(_event_payload(event), "result").get("parameters_applied"),
+                        _nested_mapping(event.payload, "result").get("parameters_applied"),
                         Mapping,
                     )
                 ),
                 None,
             )
-            result_payload = {} if result is None else _nested_mapping(_event_payload(result), "result")
+            result_payload = {} if result is None else _nested_mapping(result.payload, "result")
             applied = result_payload.get("parameters_applied")
             plugin = (
                 result_payload.get("plugin_name")
@@ -130,14 +137,13 @@ class ShowNodePropertiesMixin:
                     ("Состояние", _STATE_TITLES.get(node.state, node.subtitle or node.state)),
                     ("Параметры", parameters),
                 ),
-                history=_history_entries(events),
+                history_loader=(lambda: node_history((node,))) if node.kind != "missing" else None,
                 actions=actions,
             )
-        representation = self.service.get_representation(
-            self._project_id, node.representation_id or node.node_id, layer_id=layer_id
+        representation = (
+            self.service.get_representation(project_id, node.representation_id, layer_id=layer_id)
+            if node.representation_id else None
         )
-        if representation is None and node.representation_id and node.node_id != node.representation_id:
-            representation = self.service.get_representation(self._project_id, node.node_id, layer_id=layer_id)
         run_id = str(node.details.get("run_id", ""))
         if not run_id:
             for prefix in ("workspace-job:", "workspace-output:"):
@@ -178,6 +184,7 @@ class ShowNodePropertiesMixin:
                     ("Идентификатор представления", str(representation.id)),
                     ("Идентификатор проекта", str(representation.project_id)),
                     ("Вид представления", representation.kind.value),
+                    ("Ревизия", representation.revision),
                     ("Назначение", representation.purpose.value),
                     (
                         "Исходное представление",
@@ -218,8 +225,8 @@ class ShowNodePropertiesMixin:
                 None,
             )
             latest = events[-1] if events else creation
-            creation_payload = {} if creation is None else _event_payload(creation)
-            latest_payload = {} if latest is None else _event_payload(latest)
+            creation_payload = {} if creation is None else creation.payload
+            latest_payload = {} if latest is None else latest.payload
             manifest = _nested_mapping(creation_payload, "manifest")
             job = _nested_mapping(latest_payload, "job")
             if node.kind == "karakal":
@@ -290,7 +297,7 @@ class ShowNodePropertiesMixin:
             title=node.title,
             object_kind=node.kind,
             properties=tuple((name, _visible_parameters(value) if name == "Параметры" else value) for name, value in properties),
-            history=_history_entries(events),
+            history_loader=(lambda: node_history((node,))) if node.kind != "missing" else None,
             actions=actions,
         )
 

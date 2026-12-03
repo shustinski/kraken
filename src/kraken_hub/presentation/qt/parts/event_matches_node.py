@@ -108,7 +108,7 @@ def _event_matches_node(event, node: PipelineNode) -> bool:
     identifiers = _node_identifiers(node)
     if not identifiers or node.kind in {"missing", "blackbox"}:
         return False
-    payload = _event_payload(event)
+    payload = event.payload
     manifest = _nested_mapping(payload, "manifest")
     parameters = _nested_mapping(manifest, "parameters")
     action_parameters = _nested_mapping(payload, "parameters")

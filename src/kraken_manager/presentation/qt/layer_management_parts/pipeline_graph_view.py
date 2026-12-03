@@ -441,6 +441,7 @@ def _collapsed_node(lane_id: str, internal_nodes: list[PipelineNode]) -> Pipelin
         "blackbox",
         "Нажмите, чтобы раскрыть",
         details=details,
+        grouped_nodes=tuple(internal_nodes),
     )
 
 

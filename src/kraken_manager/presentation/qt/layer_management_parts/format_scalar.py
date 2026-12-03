@@ -24,6 +24,8 @@ class PipelineNode:
     active: bool = False
     state: str = ""
     details: dict[str, object] = field(default_factory=dict)
+    property_events: tuple[object, ...] | None = field(default=None, compare=False, repr=False)
+    grouped_nodes: tuple[PipelineNode, ...] = field(default=(), compare=False, repr=False)
 
 @dataclass(frozen=True, slots=True)
 class PipelineLane:

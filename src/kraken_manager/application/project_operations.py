@@ -332,6 +332,8 @@ class ArtifactsOperations(Protocol):
 
     def external_artifact_changed(self, version: ArtifactVersion) -> bool: ...
 
+    def representation_frame_count(self, project_id, layer_id, representation_id) -> int: ...
+
     def frame_cells(
         self,
         project_id: ProjectId | str,

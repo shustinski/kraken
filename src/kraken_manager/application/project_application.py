@@ -566,6 +566,9 @@ class ProjectApplication:
             project_id=project_id, job_id=job_id, destination=destination, cancelled=cancelled
         )
 
+    def representation_frame_count(self, project_id, layer_id, representation_id):
+        return self._project_operations(project_id).representation_frame_count(project_id, layer_id, representation_id)
+
     def frame_cells(
         self,
         project_id: ProjectId | str,

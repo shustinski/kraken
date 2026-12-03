@@ -111,18 +111,24 @@ def register(ctx: HttpContext) -> None:
         representation_id: str,
         as_of: datetime | None = None,
         frame_id: str | None = None,
+        count_only: bool = False,
         x1: int = 1,
         y1: int = 1,
         x2: int | None = None,
         y2: int | None = None,
         _: SessionPrincipal = Depends(project_reader),
     ) -> dict[str, Any]:
+        count = getattr(backend, "representation_frame_count", None)
+        if count_only and callable(count) and as_of is None and not frame_id and (x1, y1, x2, y2) == (1, 1, None, None):
+            return {"count": count(project_id, layer_id, representation_id)}
         project = backend.get_project(project_id)
         bounds = (x1, y1, int(project["width"]) if x2 is None else x2,
                   int(project["height"]) if y2 is None else y2)
         query = getattr(backend, "frame_cells", None)
         if callable(query):
             items = query(project_id, layer_id, representation_id, as_of=as_of, bounds=bounds, frame_id=frame_id)
+            if count_only:
+                return {"count": len({item["frame_id"] for item in items})}
             return {"items": items, "revision": max((item["modified_at"] for item in items), default=str(project["revision"]))}
         if as_of is not None:
             raise ValidationError("This backend does not support temporal frame queries")
@@ -140,6 +146,8 @@ def register(ctx: HttpContext) -> None:
         items = viewport["cells"]
         if frame_id is not None:
             items = [item for item in items if str(item.get("frame_id")) == frame_id]
+        if count_only:
+            return {"count": len({item["frame_id"] for item in items if not item.get("missing")})}
         return {"items": items, "revision": viewport["revision"]}
 
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/history")

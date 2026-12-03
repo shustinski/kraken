@@ -123,3 +123,23 @@ def test_remote_catalog_and_digest_use_single_scoped_http_reads(database, monkey
         assert len(calls) == 2
         assert client.get(f"/api/v1/projects/{foreign_id}/artifact-digests/{version.sha256}",
                           headers={"Authorization": "Bearer reader"}).status_code == 404
+
+
+def test_representation_count_resolves_parent_coordinates_and_skips_unplaced_files(store):
+    from kraken_manager.domain.project import GridOrientation, Project, ProjectState
+
+    project, layer, rep, actor = (str(uuid4()) for _ in range(4))
+    store.save_project(Project(project, "Count", 3, 2, GridOrientation.Y_DOWN, "test",
+                               ProjectState.ACTIVE, 1, datetime.now(UTC)))
+    for i, coordinates in enumerate(({"x": 1, "y": 1}, {"x": 4, "y": 1}, {"x": "2", "y": 2})):
+        series = ArtifactSeries.for_frame(project_id=project, layer_id=layer, representation_id=rep,
+                                          frame_id=str(uuid4()), name=str(i))
+        store.save_artifact_series(series)
+        root = ArtifactVersion.managed(series_id=series.id, blob=BlobRef("a" * 64, 1),
+                                       filename="a.cif", media_type="application/octet-stream",
+                                       parameters=coordinates, author_principal_id=actor)
+        store.save_artifact_version(root, activate=True)
+        store.save_artifact_version(replace(root, id=str(uuid4()), parameters={}, parent_version_id=root.id),
+                                    activate=True)
+    assert store.representation_frame_count(project, layer, rep) == 1
+    assert store.representation_frame_count(project, layer, str(uuid4())) == 0

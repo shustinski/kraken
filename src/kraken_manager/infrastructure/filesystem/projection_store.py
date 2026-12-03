@@ -727,6 +727,14 @@ class SQLiteProjectionStore:
                 """, (str(project_id), str(layer_id), str(representation_id))).fetchall()
         return (rows[0][0] if rows else 0), tuple((name, identifier, digest) for _, name, identifier, digest in rows)
 
+    def representation_frame_count(self, project_id, layer_id, representation_id):
+        with self._connect() as connection:
+            matrix_coordinates.ensure_snapshot(connection)
+            return connection.execute(
+                "SELECT count(*) FROM matrix_coordinates WHERE project_id=? AND layer_id=? AND representation_id=?",
+                (str(project_id), str(layer_id), str(representation_id)),
+            ).fetchone()[0]
+
     def selected_frame_versions(self, project_id, layer_id, representation_id, coordinates):
         with self._connect() as connection:
             matrix_coordinates.ensure_snapshot(connection)

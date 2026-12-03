@@ -8,6 +8,15 @@ from kraken_manager.application.results import FrameCellSnapshot, FrameManagemen
 
 
 class FrameCellsMixin:
+    def representation_frame_count(self, project_id, layer_id, representation_id):
+        query = urllib.parse.urlencode({"layer_id": str(layer_id), "representation_id": str(representation_id),
+                                        "count_only": "true"})
+        result = self._call("GET", f"/api/v1/projects/{project_id}/frames?{query}")
+        if "count" in result:
+            return int(result["count"])
+        # Earlier servers return frame records on this route.
+        return len({item["frame_id"] for item in result["items"] if not item.get("missing")})
+
     def frame_cells(
         self,
         project_id: object,

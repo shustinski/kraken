@@ -22,6 +22,9 @@ class FrameCellsMixin:
             return None, {}
         return representation, projection.selected_frame_versions(project_id, layer_id, representation_id, coordinates)
 
+    def representation_frame_count(self, project_id, layer_id, representation_id):
+        return self._projection(project_id).representation_frame_count(project_id, layer_id, representation_id)
+
     def frame_cells(self, project_id, layer_id, representation_id, *, as_of=None, bounds=None, frame_id=None):
         return self._frame_queries(project_id).frame_cells(project_id, layer_id, representation_id,
                                                           as_of=as_of, bounds=bounds, frame_id=frame_id)

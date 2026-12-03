@@ -137,13 +137,13 @@ def test_controller_builds_derived_job_karakal_and_virtual_properties(tmp_path: 
     assert dict(snapshots[-1].properties)["Параметры"] == {"epochs": 5}
 
     controller._show_node_properties("layer-1", karakal)
-    assert snapshots[-1].history[0].event_type == "KarakalAnalysisPublished"
+    assert snapshots[-1].history_loader()[0].event_type == "KarakalAnalysisPublished"
 
     controller._show_node_properties("layer-1", missing)
     assert snapshots[-1].history == ()
 
-    blackbox = PipelineNode("source-1:blackbox", "Чёрный ящик", "blackbox")
+    blackbox = PipelineNode("source-1:blackbox", "Чёрный ящик", "blackbox", grouped_nodes=internal)
     controller._show_node_properties("layer-1", blackbox)
     blackbox_properties = dict(snapshots[-1].properties)
     assert blackbox_properties["Количество скрытых этапов"] == 3
-    assert len(snapshots[-1].history) == 3
+    assert len(snapshots[-1].history_loader()) == 3

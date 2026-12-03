@@ -705,7 +705,7 @@ def verify_reports(ui, qtbot, monkeypatch, project):
     statistics.show()
     project_filter = statistics.findChild(QComboBox, "statisticsProjectFilter")
     project_filter.setCurrentIndex(project_filter.findData(str(project.id)))
-    click(statistics, "Рассчитать")
+    click(statistics, "Обновить")
     summary = statistics.findChild(QTableWidget, "statisticsSummary")
     assert summary.rowCount() > 0
     values = {summary.item(row, 0).text(): summary.item(row, 1).text() for row in range(summary.rowCount())}

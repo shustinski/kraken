@@ -40,7 +40,7 @@ def test_project_manager_shell_has_stable_navigation_and_replaceable_pages(qapp)
     shell = ProjectManagerShell()
 
     assert shell.current_page_key() == "projects"
-    assert len(shell.rail_actions) == 6
+    assert len(shell.rail_actions) == 7
     assert shell.page("statistics") is not None
 
     replacement = QWidget()
@@ -98,7 +98,7 @@ def test_thumbnail_command_passes_selected_layer_and_refreshes_open_matrix(qapp)
 def test_shell_rail_exposes_section_buttons_in_order(qapp):
     shell = ProjectManagerShell()
     assert list(shell.rail_actions) == [
-        "projects", "my_work", "statistics", "performers", "plugins", "administration",
+        "projects", "my_work", "works", "statistics", "performers", "plugins", "administration",
     ]
     for button in shell.rail_actions.values():
         assert not button.icon().isNull()

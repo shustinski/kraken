@@ -778,6 +778,9 @@ def launch_hub(
         shell.page("plugins").set_content(_plugin_panel([]))
         shell.page("performers").set_content(_performer_panel(service))
         shell.page("my_work").set_content(_my_work_panel(service, session, controller))
+        from kraken_hub.presentation.qt.work_plan_board import install_works_page
+
+        install_works_page(shell, service, session.principal, controller._background_workers)
         shell.page("statistics").set_content(
             _statistics_panel(service, session.principal, background_workers=controller._background_workers, async_reads=True)
         )

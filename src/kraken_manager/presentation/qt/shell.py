@@ -40,6 +40,7 @@ from .pages import (
     PluginsPage,
     ProjectCatalogPage,
     StatisticsPage,
+    WorksPage,
 )
 
 
@@ -83,6 +84,7 @@ class ProjectManagerShell(QMainWindow):
     DEFAULT_NAVIGATION = (
         ("projects", "Проекты"),
         ("my_work", "Моя работа"),
+        ("works", "Работы"),
         ("statistics", "Статистика"),
         ("performers", "Исполнители"),
         ("plugins", "Плагины"),
@@ -290,6 +292,7 @@ class ProjectManagerShell(QMainWindow):
                 '<rect x="9" y="2.5" width="6" height="4" rx="1"/>'
                 '<path d="M9 13.5l2.2 2.2L15.5 11"/>'
             ),
+            "works": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m6-16v16"/>',
             # Bar chart on axes.
             "statistics": (
                 '<path d="M4 4v16h16"/>'
@@ -399,6 +402,7 @@ class ProjectManagerShell(QMainWindow):
         pages: Mapping[str, QWidget] = {
             "projects": ProjectCatalogPage(),
             "my_work": MyWorkPage(),
+            "works": WorksPage(),
             "statistics": StatisticsPage(),
             "performers": PerformersPage(),
             "plugins": PluginsPage(),

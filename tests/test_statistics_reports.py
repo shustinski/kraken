@@ -22,6 +22,33 @@ kraken_defect = "D6"
 
 
 class StatisticsReportTests(unittest.TestCase):
+    def test_reported_hours_use_only_in_period_increments_and_exact_source_events(self):
+        now = datetime(2026, 12, 3, 12, tzinfo=UTC)
+
+        def progress(event_id, at, revision, hours, project="p"):
+            return ActivityRecord(event_id, at, "work_plan.record_progress", project, payload={
+                "command": {"arguments": {"item_id": "work"}},
+                "plan": {"id": "plan", "revision": revision, "items": [
+                    {"id": "work", "title": "Проверить контуры", "progress": {"actual_effort_hours": hours}},
+                ]},
+            })
+
+        records = (
+            progress("b", now, 3, 4),
+            progress("a", now, 4, 5.25),
+            progress("before", now - timedelta(days=1), 2, 2),
+            progress("after", now + timedelta(days=1), 5, 11),
+            progress("different-project", now, 2, 100, "q"),
+        )
+        filters = ReportFilters(now, now, project_ids=frozenset({"p"}))
+        service = ReportService()
+        result = service.aggregate(records, filters)
+        self.assertEqual(3.25, result.values["reported_effort_hours"])
+        self.assertEqual("3,25 ч", format_metric_value(metric_definition("reported_effort_hours"), 3.25))
+        self.assertEqual(("a", "b"), result.event_ids_by_metric["reported_effort_hours"])
+        series = service.aggregate_series(records, filters, ReportGranularity.DAY, timezone=UTC)
+        self.assertEqual(3.25, series.buckets[0].metrics.values["reported_effort_hours"])
+
     def test_real_review_events_and_binary_purpose_are_counted(self) -> None:
         now = datetime.now(UTC)
         comparisons = [{'status': 'changed'}] * 5 + [{'status': 'unchanged'}] * 45

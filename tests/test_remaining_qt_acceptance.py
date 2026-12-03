@@ -323,10 +323,13 @@ def test_statistics_calculate_and_export_buttons_use_real_history(qtbot, tmp_pat
         qtbot.waitUntil(lambda: panel._report_worker is None, timeout=10000)
         combo = panel.findChild(QComboBox, "statisticsProjectFilter")
         combo.setCurrentIndex(combo.findData(str(project.id)))
-        click("Рассчитать")
+        click("Обновить")
         assert panel.findChild(QTableWidget, "statisticsSummary").item(0, 1).text() == "2"
-        click("Экспорт CSV")
-        click("Экспорт XLSX")
+        export = next(button for button in panel.findChildren(QPushButton) if button.text() == "Экспорт")
+        for action in export.menu().actions():
+            assert action.isEnabled()
+            action.trigger()
+            qtbot.waitUntil(lambda: panel._report_worker is None, timeout=10000)
         assert (tmp_path / "kraken-report.csv").stat().st_size > 100
         workbook = load_workbook(tmp_path / "kraken-report.xlsx", read_only=True)
         assert workbook.sheetnames

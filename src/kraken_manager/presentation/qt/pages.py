@@ -438,6 +438,11 @@ class MyWorkPage(_PlaceholderPage):
         super().__init__("Моя работа", "Назначенные задания, проверки и сроки.", parent)
 
 
+class WorksPage(_PlaceholderPage):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("Работы", "Состояние работ по проекту.", parent)
+
+
 class StatisticsPage(_PlaceholderPage):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("Статистика", "Метрики проектов и экспорт отчётов за период.", parent)

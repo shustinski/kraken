@@ -50,34 +50,35 @@ def test_statistics_panel_has_human_readable_project_filtered_charts(qapp) -> No
     assert tabs is not None
     assert table is not None
     assert project is not None
-    assert tuple(tabs.tabText(index) for index in range(tabs.count())) == (
-        "Сводка",
-        "По дням",
-        "По неделям",
-        "По месяцам",
-        "По годам",
+    assert tuple(tabs.tabText(index) for index in range(tabs.count())) == ("Сводка", "Динамика")
+    grouping = panel.findChild(QComboBox, "statisticsGrouping")
+    assert tuple(grouping.itemText(index) for index in range(grouping.count())) == (
+        "По дням", "По неделям", "По месяцам", "По годам",
     )
-    assert table.rowCount() == 18
+    assert table.rowCount() == 19
     assert table.item(0, 0).text() == "Импортировано файлов"
     assert table.item(0, 1).text() == "2"
     assert project.itemText(0) == "Все проекты"
     assert "архивный" in project.itemText(2)
 
     charts = panel.findChildren(MetricChartWidget)
-    assert len(charts) == 72
+    assert len(charts) == 77
     daily_imports = panel.findChild(MetricChartWidget, "statisticsChart_day_imported_files")
     assert daily_imports is not None
     assert daily_imports.total_text == "2"
     assert daily_imports.point_count >= 30
 
     project.setCurrentIndex(1)
-    calculate = next(button for button in panel.findChildren(QPushButton) if button.text() == "Рассчитать")
+    calculate = next(button for button in panel.findChildren(QPushButton) if button.text() == "Обновить")
     calculate.click()
     assert table.item(0, 1).text() == "1"
     assert daily_imports.total_text == "1"
 
     panel.show()
     tabs.setCurrentIndex(1)
+    grouping.setCurrentIndex(1)
+    assert not daily_imports.isVisible()
+    grouping.setCurrentIndex(0)
     qapp.processEvents()
     assert not daily_imports.grab().isNull()
     panel.close()

@@ -37,7 +37,15 @@ from kraken_manager.domain.planning import (
 
 class WorkPlanningDialog(QDialog):
     def __init__(
-        self, service, principal, project_id: str, parent=None, *, language="Русский", background_workers=None
+        self,
+        service,
+        principal,
+        project_id: str,
+        parent=None,
+        *,
+        language="Русский",
+        background_workers=None,
+        initial_work: tuple[str, str] | None = None,
     ):
         super().__init__(parent)
         self.service, self.principal, self.project_id = service, principal, str(project_id)
@@ -186,7 +194,7 @@ class WorkPlanningDialog(QDialog):
         self.items.itemSelectionChanged.connect(self._selection_changed)
         self.criteria.currentIndexChanged.connect(self._criterion_selected)
         self.performer.currentIndexChanged.connect(self._assignment_changed)
-        self.refresh()
+        self.refresh(initial_work)
 
     def _t(self, ru, en):
         return en if self.language == "English" else ru
@@ -238,8 +246,8 @@ class WorkPlanningDialog(QDialog):
         else:
             super().closeEvent(event)
 
-    def refresh(self):
-        selected = self.plan.id if self.plan else None
+    def refresh(self, initial_work: tuple[str, str] | None = None):
+        selected = initial_work[0] if initial_work else self.plan.id if self.plan else None
 
         def loaded(result):
             plans, templates, performers, layers, project = result
@@ -253,6 +261,8 @@ class WorkPlanningDialog(QDialog):
             self.plans.setCurrentIndex(index if self.plans.count() else -1)
             self.plans.blockSignals(False)
             self._show_plan(self.plans.currentData())
+            if initial_work and self.plan and self.plan.id == selected:
+                self._select_work_item(initial_work[1])
 
         self._run(
             lambda: (
@@ -312,18 +322,24 @@ class WorkPlanningDialog(QDialog):
             background_workers=self._background_workers,
         )
         self._board_dialog.board.workItemActivated.connect(self.open_work_item)
+        self._board_dialog.board.workPlansRequested.connect(lambda _: self._board_dialog.close())
         self._board_dialog.show()
 
     def open_work_item(self, plan_id, item_id):
         def loaded(plan):
             self._show_plan(plan)
-            for row in range(self.items.rowCount()):
-                if self.items.item(row, 0).data(Qt.ItemDataRole.UserRole) == item_id:
-                    self.items.selectRow(row)
-                    break
+            self._select_work_item(item_id)
             self.show()
             self.raise_()
+
         self._run(lambda: self.service.get_work_plan(self.project_id, plan_id), loaded)
+
+    def _select_work_item(self, item_id):
+        for row in range(self.items.rowCount()):
+            if self.items.item(row, 0).data(Qt.ItemDataRole.UserRole) == item_id:
+                self.items.selectRow(row)
+                self.items.scrollToItem(self.items.item(row, 0))
+                break
 
     def _show_plan(self, plan):
         selected = self.selected_item()

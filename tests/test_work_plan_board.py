@@ -1,7 +1,8 @@
 from threading import Event
 
+import pytest
 from PyQt6.QtCore import QSettings, Qt
-from PyQt6.QtWidgets import QFileDialog
+from PyQt6.QtWidgets import QFileDialog, QPushButton
 
 from kraken_hub.presentation.qt.work_plan_board import WorkPlanBoardDialog, WorkPlanBoardWidget
 from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
@@ -33,11 +34,17 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
     assert widget.layers.findText(layer.name) >= 0
     assert widget.performers.findText(performer.name) >= 0
     assert widget.hierarchy.topLevelItemCount() == 2
+    assert not widget.details.isVisible()
     column = widget.columns["blocked"]
     qtbot.mouseClick(column.viewport(), Qt.MouseButton.LeftButton, pos=column.visualItemRect(column.item(0)).center())
     assert "Awaiting microscope" in widget.details.toPlainText()
     assert performer.name in widget.details.toPlainText()
     assert widget.changes.rowCount() >= 2
+    assert widget.details.isVisible()
+    assert (
+        widget.details.mapToGlobal(widget.details.rect().topLeft()).x()
+        > column.mapToGlobal(column.rect().topLeft()).x()
+    )
     with qtbot.waitSignal(widget.workItemActivated, timeout=2000) as signal:
         qtbot.mouseClick(widget.open_button, Qt.MouseButton.LeftButton)
     assert signal.args == [plan.id, second]
@@ -46,7 +53,7 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
         for r in range(widget.metrics.rowCount())
         if widget.metrics.item(r, 0).data(Qt.ItemDataRole.UserRole) == "readiness_fraction"
     )
-    widget.tabs.setCurrentWidget(widget.metrics)
+    widget.tabs.setCurrentIndex(3)
     rect = widget.metrics.visualItemRect(widget.metrics.item(metric_row, 0))
     qtbot.mouseClick(widget.metrics.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
     qtbot.mouseClick(widget.metric_drilldown_button, Qt.MouseButton.LeftButton)
@@ -54,6 +61,7 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
     assert widget.columns["accepted"].count() == 1 and widget.columns["blocked"].count() == 0
     qtbot.mouseClick(widget.clear_drilldown, Qt.MouseButton.LeftButton)
     assert widget.columns["blocked"].count() == 1
+    widget.filters_button.setChecked(True)
     widget.states.setCurrentIndex(widget.states.findData("blocked"))
     wait_board(qtbot, widget)
     assert widget.report["state_counts"] == {"blocked": 1}
@@ -71,6 +79,59 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
     reopened.close()
 
 
+def test_empty_project_has_next_step_instead_of_empty_board(qtbot, tmp_path, qapp, monkeypatch):
+    from kraken_core.theme import THEME_DARK, shared_theme_stylesheet
+    from kraken_hub.presentation.qt.work_plan_board import install_works_page
+    from kraken_manager.presentation.qt.shell import ProjectManagerShell
+
+    local, principal, project, layer, performer = setup_project(tmp_path)
+    settings = QSettings(str(tmp_path / "board.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr("kraken_hub.presentation.qt.work_plan_board.QSettings", lambda *_: settings)
+    shell = ProjectManagerShell()
+    shell.setStyleSheet(shared_theme_stylesheet(THEME_DARK))
+    qtbot.addWidget(shell)
+    workers = set()
+    install_works_page(shell, local, principal, workers)
+    shell.show()
+    widget = shell.page("works").findChild(WorkPlanBoardWidget)
+    assert widget.report is None
+    qtbot.mouseClick(shell.rail_actions["works"], Qt.MouseButton.LeftButton)
+    wait_board(qtbot, widget)
+    assert widget.empty_message.isVisible()
+    assert widget.empty_message.text() == "В проекте пока нет планов работ"
+    assert not widget.columns["planned"].isVisible()
+    assert not widget.details.isVisible()
+    assert shell.grab().save(str(tmp_path / "works-empty.png"))
+    with qtbot.waitSignal(widget.workPlansRequested, timeout=2000) as signal:
+        qtbot.mouseClick(widget.empty_action, Qt.MouseButton.LeftButton)
+    assert signal.args == [str(project.id)]
+    dialog = shell.findChild(WorkPlanningDialog)
+    qtbot.waitUntil(lambda: dialog._worker is None, timeout=10000)
+    assert dialog.isVisible() and not dialog.plans.count()
+    plan, _, blocked, _, _ = seed_plan(local, principal, project, layer, performer)
+    dialog.close()
+    qtbot.waitUntil(lambda: not workers and widget.columns["blocked"].count() == 1, timeout=15000)
+    column = widget.columns["blocked"]
+    qtbot.mouseClick(column.viewport(), Qt.MouseButton.LeftButton, pos=column.visualItemRect(column.item(0)).center())
+    assert widget.detail_panel.isVisible() and "Awaiting microscope" in widget.details.toPlainText()
+    qtbot.waitUntil(lambda: widget.detail_panel.width() >= widget.detail_panel.minimumWidth())
+    qapp.processEvents()
+    assert shell.grab().save(str(tmp_path / "works-card.png"))
+    qtbot.mouseClick(widget.open_button, Qt.MouseButton.LeftButton)
+    dialog = shell.findChild(WorkPlanningDialog)
+    qtbot.waitUntil(lambda: not workers and dialog.selected_item() is not None, timeout=10000)
+    assert dialog.plan.id == plan.id and dialog.selected_item().id == blocked
+    dialog.close()
+    qtbot.waitUntil(lambda: not workers, timeout=15000)
+    widget.filters_button.setChecked(True)
+    widget.search.setText("no matching work")
+    assert widget.empty_message.text() == "По выбранным фильтрам работ нет"
+    qtbot.mouseClick(widget.empty_action, Qt.MouseButton.LeftButton)
+    wait_board(qtbot, widget)
+    assert widget.columns["blocked"].count() == 1
+    assert not widget.detail_panel.isVisible()
+
+
 def test_board_capacity_and_xlsx_export_use_real_services_in_background(qtbot, tmp_path, monkeypatch):
     from openpyxl import load_workbook
 
@@ -83,7 +144,7 @@ def test_board_capacity_and_xlsx_export_use_real_services_in_background(qtbot, t
     assert "Unknown" in widget.forecast.text()
     output = tmp_path / "board.xlsx"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(output), "XLSX"))
-    qtbot.mouseClick(widget.xlsx_button, Qt.MouseButton.LeftButton)
+    widget.findChild(QPushButton, "workBoardExport").menu().actions()[1].trigger()
     wait_board(qtbot, widget)
     assert output.is_file()
     workbook = load_workbook(output, read_only=True, data_only=False)
@@ -178,6 +239,122 @@ def test_statistics_page_keeps_qt_responsive_during_real_background_report_read(
     release.set()
     qtbot.waitUntil(lambda: panel._report_worker is None and not workers, timeout=15000)
     tabs = panel.findChild(QTabWidget, "statisticsTabs")
-    assert tabs.count() == 6
-    assert panel.findChild(WorkPlanBoardWidget) is not None
+    assert [tabs.tabText(i) for i in range(tabs.count())] == ["Сводка", "Динамика"]
+    assert panel.findChild(WorkPlanBoardWidget) is None
     panel.close()
+
+
+@pytest.mark.parametrize("backend", ("local", "server", "older-server"))
+def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, backend):
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from PyQt6.QtCore import QDateTime
+    from PyQt6.QtWidgets import QComboBox, QDateTimeEdit, QDialog, QLabel, QTableWidget
+
+    from kraken_hub.presentation.qt.parts.statistics_panel import _statistics_panel
+    from kraken_manager.application.reporting import ActivityRecord, ReportFilters, ReportGranularity, ReportService
+
+    local, principal, project, layer, performer = setup_project(tmp_path)
+    seed_plan(local, principal, project, layer, performer)
+    at = datetime.now(UTC)
+    other = SimpleNamespace(id="other", name="Other project", state=SimpleNamespace(value="active"))
+    review_records = (
+        ActivityRecord(
+            "accepted",
+            at,
+            "ReviewBatchAccepted",
+            str(project.id),
+            payload={"title": "Accepted work", "review_batch_id": "batch"},
+        ),
+        ActivityRecord(
+            "accepted-again",
+            at,
+            "ReviewAccepted",
+            str(project.id),
+            payload={"title": "Accepted work", "review_batch_id": "batch"},
+        ),
+        ActivityRecord("changes", at, "ReviewChangesRequested", str(project.id), payload={"title": "Rework"}),
+        ActivityRecord("other", at, "ReviewBatchAccepted", other.id, payload={"title": "Other work"}),
+        ActivityRecord(
+            "old", at - timedelta(days=1), "ReviewBatchAccepted", str(project.id), payload={"title": "Old work"}
+        ),
+    )
+    records = (*local.activity_records(), *review_records)
+    requests = []
+
+    class Service:
+        def list_projects(self, *, include_archived):
+            return (project, other)
+
+        def activity_records(self):
+            return records
+
+        def is_remote_project(self, project_id):
+            return backend != "local" and project_id == str(project.id)
+
+        def statistics(self, project_id, *, start, end, timezone):
+            filters = ReportFilters(start, end, project_ids=frozenset({project_id}))
+            report = ReportService()
+            metrics = report.aggregate(records, filters)
+            if backend == "older-server":
+                metrics = replace(
+                    metrics,
+                    values={key: value for key, value in metrics.values.items() if key != "reported_effort_hours"},
+                )
+            return metrics, {
+                unit.value: report.aggregate_series(records, filters, unit, timezone=timezone)
+                for unit in ReportGranularity
+            }
+
+        def history(self, project_id, *, as_of):
+            requests.append((project_id, as_of))
+            assert project_id == str(project.id)
+            return tuple(
+                record for record in records if record.project_id == project_id and record.recorded_at <= as_of
+            )
+
+    panel = _statistics_panel(Service(), async_reads=True)
+    qtbot.addWidget(panel)
+    panel.show()
+    qtbot.waitUntil(lambda: panel._report_worker is None)
+    projects = panel.findChild(QComboBox, "statisticsProjectFilter")
+    start = panel.findChild(QDateTimeEdit, "statisticsStart")
+    end = panel.findChild(QDateTimeEdit, "statisticsEnd")
+    projects.setCurrentIndex(projects.findData(str(project.id)))
+    start.setDateTime(QDateTime.fromSecsSinceEpoch(int((at - timedelta(minutes=15)).timestamp())))
+    end.setDateTime(QDateTime.fromSecsSinceEpoch(int((at + timedelta(minutes=15)).timestamp())))
+    selected = (projects.currentData(), start.dateTime(), end.dateTime())
+    refresh = next(button for button in panel.findChildren(QPushButton) if button.text() == "Обновить")
+    qtbot.mouseClick(refresh, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: panel._report_worker is None)
+    for key, expected_name, expected_value in (
+        ("accepted", "Accepted work", "2"),
+        ("changes_requested", "Rework", "1"),
+        ("reported_effort_hours", "Mask review", "3 ч"),
+    ):
+        button = panel.findChild(QPushButton, f"statisticsMetric_{key}")
+        assert button.text().endswith(expected_value)
+        qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: panel._report_worker is None)
+        dialog = panel.findChild(QDialog, "statisticsMetricDetails")
+        scope = dialog.findChild(QLabel, "statisticsMetricScope").text()
+        assert project.name in scope
+        assert all(value.toString("dd.MM.yyyy HH:mm") in scope for value in selected[1:])
+        works = dialog.findChild(QTableWidget, "statisticsMetricWorks")
+        assert works.rowCount() == 1
+        assert works.item(0, 0).text() == expected_name
+        assert works.item(0, 1).text() == project.name
+        assert works.item(0, 3).text() == expected_value
+        dialog.close()
+        qtbot.waitUntil(lambda: panel.findChild(QDialog, "statisticsMetricDetails") is None)
+        assert (projects.currentData(), start.dateTime(), end.dateTime()) == selected
+    end.setDateTime(end.dateTime().addDays(1))
+    assert not button.isEnabled()
+    if backend != "local":
+        expected_end = datetime.fromtimestamp(selected[2].toSecsSinceEpoch(), UTC)
+        expected_end = expected_end.replace(second=59, microsecond=999999)
+        assert requests == [(str(project.id), expected_end)]
+    else:
+        assert not requests

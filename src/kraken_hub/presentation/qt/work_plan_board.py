@@ -16,10 +16,12 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QSplitter,
     QTabWidget,
@@ -28,6 +30,7 @@ from PyQt6.QtWidgets import (
     QTextBrowser,
     QTreeWidget,
     QTreeWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -44,6 +47,7 @@ STATES = ("planned", "running", "blocked", "in_review", "accepted", "cancelled")
 
 class WorkPlanBoardWidget(QWidget):
     workItemActivated = pyqtSignal(str, str)
+    workPlansRequested = pyqtSignal(str)
 
     def __init__(
         self,
@@ -70,6 +74,7 @@ class WorkPlanBoardWidget(QWidget):
             self._initial_filters = {}
         self.report = None
         self._end_follows_now = True
+        self._has_plans = False
         self._capacities = {}
         self._drilldown = None
         self._performer_names, self._layer_names = {}, {}
@@ -80,16 +85,17 @@ class WorkPlanBoardWidget(QWidget):
         row = QHBoxLayout()
         self.project = QComboBox()
         self.project.setObjectName("workBoardProject")
+        self.project.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.plans = QComboBox()
+        self.plans.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        for combo in (self.project, self.plans):
+            combo.setMaximumWidth(250)
         self.layers = QComboBox()
         self.performers = QComboBox()
         self.states = QComboBox()
         for combo, ru, en in (
             (self.project, "Проект", "Project"),
             (self.plans, "План", "Plan"),
-            (self.layers, "Слой", "Layer"),
-            (self.performers, "Исполнитель", "Performer"),
-            (self.states, "Состояние", "State"),
         ):
             row.addWidget(QLabel(self._t(ru, en)))
             row.addWidget(combo)
@@ -99,67 +105,119 @@ class WorkPlanBoardWidget(QWidget):
         self.states.addItem(self._t("Все состояния", "All states"), None)
         for state in STATES:
             self.states.addItem(self._state(state), state)
+        self.filters_button = QToolButton()
+        self.filters_button.setText(self._t("Фильтры", "Filters"))
+        self.filters_button.setCheckable(True)
+        row.addWidget(self.filters_button)
+        self.live_snapshot = QCheckBox(self._t("Сейчас", "Now"))
+        self.live_snapshot.setChecked(True)
+        row.addWidget(self.live_snapshot)
+        self.refresh_button = QPushButton(self._t("Обновить", "Refresh"))
+        self.refresh_button.clicked.connect(self.refresh)
+        row.addWidget(self.refresh_button)
+        export_button = QPushButton(self._t("Экспорт", "Export"))
+        export_button.setObjectName("workBoardExport")
+        export_menu = QMenu(export_button)
+        export_button.setMenu(export_menu)
+        csv_action = export_menu.addAction("CSV")
+        xlsx_action = export_menu.addAction("XLSX")
+        csv_action.triggered.connect(lambda: self.export("csv"))
+        xlsx_action.triggered.connect(lambda: self.export("xlsx"))
+        row.addWidget(export_button)
+        row.addStretch()
         layout.addLayout(row)
+        self.filters = QWidget()
+        filters_layout = QVBoxLayout(self.filters)
+        filters_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.filters)
+        row = QHBoxLayout()
+        for combo, ru, en in (
+            (self.layers, "Слой", "Layer"),
+            (self.performers, "Исполнитель", "Performer"),
+            (self.states, "Состояние", "State"),
+        ):
+            row.addWidget(QLabel(self._t(ru, en)))
+            row.addWidget(combo)
+        filters_layout.addLayout(row)
+        self.filters.hide()
+        self.filters_button.toggled.connect(self.filters.setVisible)
+        self.live_snapshot.toggled.connect(lambda live: self.filters_button.setChecked(not live))
         row = QHBoxLayout()
         self.start = QDateTimeEdit(QDateTime.currentDateTime().addDays(-30))
         self.end = QDateTimeEdit(QDateTime.currentDateTime())
         self.as_of = QDateTimeEdit(QDateTime.currentDateTime())
-        self.live_snapshot = QCheckBox(self._t("Текущий срез", "Current snapshot"))
-        self.live_snapshot.setChecked(True)
         for widget, ru, en in (
             (self.start, "Период с", "Period from"),
             (self.end, "До", "To"),
-            (self.as_of, "Срез на", "As of"),
+            (self.as_of, "Состояние на дату", "As of"),
         ):
-            widget.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
+            widget.setDisplayFormat("dd.MM.yyyy HH:mm")
             widget.setCalendarPopup(True)
             row.addWidget(QLabel(self._t(ru, en)))
             row.addWidget(widget)
-        row.addWidget(self.live_snapshot)
+        self.as_of.setEnabled(False)
+        self.live_snapshot.toggled.connect(lambda live: self.as_of.setEnabled(not live))
         self.end.dateTimeChanged.connect(lambda: setattr(self, "_end_follows_now", False))
         self.as_of.dateTimeChanged.connect(lambda: self.live_snapshot.setChecked(False))
-        self.refresh_button = QPushButton(self._t("Рассчитать", "Calculate"))
-        self.refresh_button.clicked.connect(self.refresh)
-        row.addWidget(self.refresh_button)
-        layout.addLayout(row)
+        filters_layout.addLayout(row)
         row = QHBoxLayout()
+        workload_page = QWidget()
+        workload_layout = QVBoxLayout(workload_page)
         self.capacity_performer = QComboBox()
         self.capacity = QDoubleSpinBox()
         self.capacity.setRange(0, 24)
         self.capacity.setDecimals(2)
         self.capacity.setSpecialValueText(self._t("Не задана", "Unknown"))
-        self.set_capacity = QPushButton(self._t("Задать мощность", "Set capacity"))
+        self.set_capacity = QPushButton(self._t("Сохранить часы", "Save hours"))
         self.set_capacity.clicked.connect(self._set_capacity)
-        row.addWidget(QLabel(self._t("Явные часы на календарный день", "Declared hours per calendar day")))
+        row.addWidget(QLabel(self._t("Доступно часов в день", "Available hours per day")))
         row.addWidget(self.capacity_performer)
         row.addWidget(self.capacity)
         row.addWidget(self.set_capacity)
-        self.csv_button = QPushButton("CSV")
-        self.xlsx_button = QPushButton("XLSX")
-        self.csv_button.clicked.connect(lambda: self.export("csv"))
-        self.xlsx_button.clicked.connect(lambda: self.export("xlsx"))
-        row.addWidget(self.csv_button)
-        row.addWidget(self.xlsx_button)
-        layout.addLayout(row)
+        workload_layout.addLayout(row)
         self.search = QLineEdit()
         self.search.setPlaceholderText(
             self._t("Поиск карточек: название, причина блокировки", "Find cards: title, blocking reason")
         )
         self.search.textChanged.connect(self._render_board)
-        layout.addWidget(self.search)
+        filters_layout.addWidget(self.search)
         self.metric_drilldown_button = QPushButton(
             self._t("Показать работы выбранного показателя", "Show work behind selected metric")
         )
         self.metric_drilldown_button.setEnabled(False)
         self.metric_drilldown_button.clicked.connect(lambda: self._metric_selected(self.metrics.currentRow(), 0))
-        layout.addWidget(self.metric_drilldown_button)
-        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
         self.tabs = QTabWidget()
         splitter.addWidget(self.tabs)
         board = QWidget()
-        board_layout = QHBoxLayout(board)
+        board_layout = QVBoxLayout(board)
+        board_columns = QWidget()
+        self.board_columns = board_columns
+        columns_layout = QHBoxLayout(board_columns)
+        columns_layout.setContentsMargins(0, 0, 0, 0)
+        board_layout.addWidget(board_columns, 1)
+        empty = QWidget()
+        empty_layout = QVBoxLayout(empty)
+        empty_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_message = QLabel()
+        self.empty_message.setObjectName("emptyState")
+        self.empty_message.setWordWrap(True)
+        self.empty_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(self.empty_message)
+        self.empty_hint = QLabel()
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(self.empty_hint)
+        self.empty_action = QPushButton()
+        self.empty_action.clicked.connect(self._empty_action)
+        empty_layout.addWidget(self.empty_action, 0, Qt.AlignmentFlag.AlignHCenter)
+        board_layout.addWidget(empty, 1)
+        self.empty = empty
+        self.empty.hide()
+        self.board_columns.hide()
         self._column_labels = {}
         self.columns = {}
+        self._column_widgets = {}
         for state in STATES:
             column = QWidget()
             column_layout = QVBoxLayout(column)
@@ -169,10 +227,14 @@ class WorkPlanBoardWidget(QWidget):
             cards = QListWidget()
             cards.setObjectName(f"workBoard_{state}")
             cards.itemClicked.connect(self.show_task)
+            cards.itemActivated.connect(self.show_task)
             cards.itemDoubleClicked.connect(self._open_task)
+            cards.setWordWrap(True)
+            cards.setMinimumWidth(0)
             column_layout.addWidget(cards)
-            board_layout.addWidget(column)
+            columns_layout.addWidget(column, 1)
             self.columns[state] = cards
+            self._column_widgets[state] = column
         self.tabs.addTab(board, self._t("Доска работ", "Work board"))
         self.hierarchy = QTreeWidget()
         self.hierarchy.setHeaderLabels(
@@ -186,7 +248,9 @@ class WorkPlanBoardWidget(QWidget):
         self.hierarchy.itemDoubleClicked.connect(
             lambda item, column: self._activate(item.data(0, Qt.ItemDataRole.UserRole))
         )
-        self.tabs.addTab(self.hierarchy, self._t("Иерархия", "Hierarchy"))
+        plan_views = QTabWidget()
+        plan_views.addTab(self.hierarchy, self._t("Иерархия", "Hierarchy"))
+        self.tabs.addTab(plan_views, self._t("План работ", "Work plan"))
         self.metrics = self._table(
             [self._t("Показатель", "Metric"), self._t("Значение", "Value"), self._t("Единицы", "Unit")]
         )
@@ -194,7 +258,12 @@ class WorkPlanBoardWidget(QWidget):
         self.metrics.itemSelectionChanged.connect(
             lambda: self.metric_drilldown_button.setEnabled(self.metrics.currentRow() >= 0)
         )
-        self.tabs.addTab(self.metrics, self._t("Аналитика", "Analytics"))
+        metrics_page = QWidget()
+        metrics_layout = QVBoxLayout(metrics_page)
+        metrics_layout.addWidget(self.metrics)
+        metrics_layout.addWidget(self.metric_drilldown_button, 0, Qt.AlignmentFlag.AlignLeft)
+        reports = QTabWidget()
+        reports.addTab(metrics_page, self._t("Показатели плана", "Plan metrics"))
         self.workload = self._table(
             [
                 self._t("Исполнитель", "Performer"),
@@ -205,7 +274,8 @@ class WorkPlanBoardWidget(QWidget):
             ]
         )
         self.workload.cellDoubleClicked.connect(self._workload_selected)
-        self.tabs.addTab(self.workload, self._t("Загрузка исполнителей", "Performer workload"))
+        workload_layout.addWidget(self.workload)
+        self.tabs.addTab(workload_page, self._t("Загрузка исполнителей", "Performer workload"))
         self.baselines = self._table(
             [
                 self._t("Работа", "Work"),
@@ -216,7 +286,7 @@ class WorkPlanBoardWidget(QWidget):
             ]
         )
         self.baselines.cellDoubleClicked.connect(self._baseline_selected)
-        self.tabs.addTab(self.baselines, self._t("Базовые планы", "Baselines"))
+        plan_views.addTab(self.baselines, self._t("Сравнение с сохранённым планом", "Baseline comparison"))
         self.compute = self._table(
             [
                 self._t("Слой", "Layer"),
@@ -227,11 +297,21 @@ class WorkPlanBoardWidget(QWidget):
                 self._t("Измеренная загрузка", "Measured utilization"),
             ]
         )
-        self.tabs.addTab(self.compute, self._t("Резервы вычислений", "Compute reservations"))
+        reports.addTab(self.compute, self._t("Резервы вычислений", "Compute reservations"))
         self.host_resources = QTextBrowser()
-        self.tabs.addTab(self.host_resources, self._t("Ресурсы сейчас", "Current host resources"))
+        reports.addTab(self.host_resources, self._t("Ресурсы сейчас", "Current host resources"))
+        self.tabs.addTab(reports, self._t("Аналитика", "Analytics"))
         details = QWidget()
+        self.detail_panel = details
+        details.setMinimumWidth(320)
         details_layout = QVBoxLayout(details)
+        detail_header = QHBoxLayout()
+        detail_header.addWidget(QLabel(self._t("Карточка работы", "Work details")), 1)
+        self.close_details = QPushButton("×")
+        self.close_details.setAccessibleName(self._t("Закрыть карточку", "Close details"))
+        self.close_details.clicked.connect(self._close_details)
+        detail_header.addWidget(self.close_details)
+        details_layout.addLayout(detail_header)
         self.details = QTextBrowser()
         self.details.setOpenExternalLinks(False)
         details_layout.addWidget(self.details)
@@ -239,32 +319,38 @@ class WorkPlanBoardWidget(QWidget):
             [
                 self._t("Время", "Time"),
                 self._t("Состояние", "State"),
-                self._t("Ревизия плана", "Plan revision"),
-                self._t("Событие", "Event"),
                 self._t("Кто", "Who"),
-                self._t("Действие", "Action"),
             ]
         )
-        details_layout.addWidget(self.changes)
-        self.open_button = QPushButton(self._t("Открыть выбранную работу", "Open selected work"))
+        self.changes.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.changes.verticalHeader().hide()
+        details_layout.addWidget(QLabel(self._t("История", "History")))
+        details_layout.addWidget(self.changes, 1)
+        self.open_button = QPushButton(self._t("Открыть работу", "Open work"))
         self.open_button.clicked.connect(lambda: self._activate(self._selected_task))
         details_layout.addWidget(self.open_button)
         self._selected_task = None
         splitter.addWidget(details)
-        splitter.setSizes([450, 230])
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        self.detail_panel.hide()
         layout.addWidget(splitter, 1)
         self.forecast = QLabel()
         self.forecast.setWordWrap(True)
-        layout.addWidget(self.forecast)
+        workload_layout.addWidget(self.forecast)
         self.status = QLabel()
         self.status.setWordWrap(True)
         root.addWidget(self.status)
         self.clear_drilldown = QPushButton(self._t("Показать все карточки", "Show all cards"))
         self.clear_drilldown.clicked.connect(self._clear_drilldown)
-        layout.addWidget(self.clear_drilldown)
+        board_layout.insertWidget(0, self.clear_drilldown, 0, Qt.AlignmentFlag.AlignLeft)
+        self.clear_drilldown.hide()
         self.states.setCurrentIndex(max(0, self.states.findData(self._initial_filters.get("states"))))
         self.search.setText(str(self._initial_filters.get("search", "")))
-        saved_tab = self._initial_filters.get("tab", 0)
+        saved_tab = self._initial_filters.get("view")
+        tab_keys = ("board", "plan", "workload", "analytics")
+        self._tab_keys = tab_keys
+        saved_tab = tab_keys.index(saved_tab) if saved_tab in tab_keys else 0
         self.tabs.setCurrentIndex(saved_tab if isinstance(saved_tab, int) and 0 <= saved_tab < self.tabs.count() else 0)
         self.tabs.currentChanged.connect(self._save_preferences)
         for combo in (self.plans, self.layers, self.performers, self.states):
@@ -306,6 +392,32 @@ class WorkPlanBoardWidget(QWidget):
         if value is None:
             return self._t("Нет данных", "Unknown")
         return f"{value:.3g}" if isinstance(value, float) else str(value)
+
+    @staticmethod
+    def _local_time(value):
+        return datetime.fromisoformat(value).astimezone().strftime("%d.%m.%Y %H:%M")
+
+    def _close_details(self):
+        self._selected_task = None
+        self.detail_panel.hide()
+        for column in self.columns.values():
+            column.clearSelection()
+
+    def _empty_action(self):
+        if not self._has_plans:
+            project_id = self.project.currentData()
+            if project_id:
+                self.workPlansRequested.emit(project_id)
+            return
+        self._drilldown = None
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
+        for combo in (self.plans, self.layers, self.performers, self.states):
+            combo.blockSignals(True)
+            combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+        self.refresh()
 
     def _request(self):
         as_of = (
@@ -361,6 +473,9 @@ class WorkPlanBoardWidget(QWidget):
         worker.start()
 
     def refresh(self, *args):
+        if self._worker is not None:
+            return
+        self.status.setText(self._t("Загрузка работ…", "Loading work…"))
         request = self._request()
         project_id = self._fixed_project or self.project.currentData() or self._initial_filters.get("project_id")
 
@@ -405,9 +520,16 @@ class WorkPlanBoardWidget(QWidget):
         self.project.setEnabled(self._fixed_project is None)
         self.report = report
         if report is None:
-            self.status.setText(self._t("Нет проектов", "No projects"))
+            self._close_details()
+            self.empty_message.setText(self._t("Нет доступных проектов", "No projects available"))
+            self.empty_hint.hide()
+            self.empty_action.hide()
+            self.empty.show()
+            self.board_columns.hide()
+            self.status.clear()
             return
-        self._selected_task = None
+        self._has_plans = bool(plans)
+        self._close_details()
         self.details.clear()
         self.changes.setRowCount(0)
         for widget, value in ((self.as_of, report["as_of"]), (self.end, report["end"])):
@@ -450,7 +572,7 @@ class WorkPlanBoardWidget(QWidget):
         )
         self.tabs.setTabText(
             1,
-            self._t("Иерархия", "Hierarchy")
+            self._t("План работ", "Work plan")
             + (f" ({len(tree_rows)}/{len(report['items'])})" if len(tree_rows) < len(report["items"]) else ""),
         )
         self.metrics.setRowCount(len(WORK_PLAN_METRICS))
@@ -515,22 +637,26 @@ class WorkPlanBoardWidget(QWidget):
                     )
                 )
                 self.compute.setItem(row, column, cell)
+        reasons = {
+            "no_remaining_execution": ("нет оставшихся работ", "no remaining work"),
+            "blocked_work": ("есть заблокированные работы", "some work is blocked"),
+            "missing_estimate": ("не для всех работ задана оценка", "some work has no estimate"),
+            "unassigned_work": ("не у всех работ есть исполнитель", "some work is unassigned"),
+            "missing_capacity": ("не указаны доступные часы исполнителя", "performer hours are missing"),
+            "dependency_outside_forecast": ("зависимость вне расчёта", "a dependency is outside the forecast"),
+            "unresolved_dependencies": ("не удалось учесть зависимости", "dependencies could not be resolved"),
+            "forecast_outside_calendar_range": ("срок за пределами календаря", "finish is outside the calendar range"),
+        }
+        finish = forecast["execution_finish_at"]
+        reason = reasons.get(forecast["reason"])
+        self.forecast.setVisible(bool(report["items"]))
         self.forecast.setText(
-            self._t(
-                "Сценарий окончания конечных работ по явным оценкам: ",
-                "Leaf execution scenario from declared estimates: ",
-            )
-            + self._format(forecast["execution_finish_at"])
-            + self._t(". Прогноз формальной приёмки: нет данных.", ". Formal acceptance forecast: unknown.")
-            + f" ({forecast['reason']})"
+            self._t("Оценка завершения работ: ", "Estimated finish: ")
+            + (self._local_time(finish) if finish else self._t("Нет данных", "Unknown"))
+            + (f" — {self._t(*reason)}" if not finish and reason else "")
         )
         self.forecast.setToolTip("\n".join(forecast.get("assumptions", ())))
-        self.status.setText(
-            self._t("Срез: ", "Snapshot: ")
-            + report["as_of"]
-            + self._t(" · Ревизии планов: ", " · Plan revisions: ")
-            + ", ".join(str(r) for r in report["source_plan_revisions"].values())
-        )
+        self.status.setText(self._t("Состояние на ", "As of ") + self._local_time(report["as_of"]))
         self._save_preferences()
 
     def _render_board(self, *args):
@@ -555,15 +681,19 @@ class WorkPlanBoardWidget(QWidget):
             counts[row["state"]] += 1
             if self.columns[row["state"]].count() >= 250:
                 continue
-            text = row["title"] + "\n" + row["plan_title"]
-            if row["hierarchy"]:
-                text += "\n" + " › ".join(row["hierarchy"])
+            text = row["title"]
+            performer = self._performer_names.get(row["performer_id"])
+            if performer:
+                text += "\n" + performer
+            if row["planned_finish"]:
+                text += "\n" + self._local_time(row["planned_finish"])
             if row["blocking_reason"]:
                 text += "\n" + row["blocking_reason"]
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, row)
             self.columns[row["state"]].addItem(item)
         for state, count in counts.items():
+            self._column_widgets[state].setVisible(state != "cancelled" or self.states.currentData() == "cancelled")
             shown = min(count, 250)
             self._column_labels[state].setText(
                 self._state(state) + f" ({shown}/{count})" if shown < count else self._state(state) + f" ({count})"
@@ -573,6 +703,35 @@ class WorkPlanBoardWidget(QWidget):
                 + f"{min(count, 250)}/{count}"
                 + self._t(". Уточните фильтры для большого объёма.", ". Refine filters for large scopes.")
             )
+        has_cards = any(count for state, count in counts.items() if not self._column_widgets[state].isHidden())
+        self.board_columns.setVisible(has_cards)
+        self.empty.setVisible(not has_cards)
+        self.clear_drilldown.setVisible(self._drilldown is not None and has_cards)
+        if not has_cards:
+            self._close_details()
+            self.empty_hint.setVisible(not self._has_plans)
+            if not self._has_plans:
+                message = self._t("В проекте пока нет планов работ", "This project has no work plans yet")
+                self.empty_hint.setText(
+                    self._t(
+                        "Создайте план и добавьте работы, чтобы они появились на доске.",
+                        "Create a plan and add work to populate the board.",
+                    )
+                )
+                action = self._t("Перейти к планам", "Open work plans")
+            elif (
+                search
+                or self._drilldown is not None
+                or any(combo.currentData() for combo in (self.plans, self.layers, self.performers, self.states))
+            ):
+                message = self._t("По выбранным фильтрам работ нет", "No work matches the selected filters")
+                action = self._t("Сбросить фильтры", "Reset filters")
+            else:
+                message = self._t("На выбранную дату нет работ для доски", "No work to show on this date")
+                action = ""
+            self.empty_message.setText(message)
+            self.empty_action.setText(action)
+            self.empty_action.setVisible(bool(action))
         self._save_preferences()
 
     def _save_preferences(self, *args):
@@ -585,7 +744,7 @@ class WorkPlanBoardWidget(QWidget):
             "performer_ids": self.performers.currentData(),
             "states": self.states.currentData(),
             "search": self.search.text(),
-            "tab": self.tabs.currentIndex(),
+            "view": self._tab_keys[self.tabs.currentIndex()],
         }
         self._settings.setValue(self._state_key, json.dumps(value))
 
@@ -594,43 +753,46 @@ class WorkPlanBoardWidget(QWidget):
         self._show_row(row)
 
     def _show_row(self, row):
+        if not row:
+            return
         self._selected_task = row
         performer = self._performer_names.get(row["performer_id"], self._t("Не назначен", "Unassigned"))
-        values = [
-            (self._t("План", "Plan"), row["plan_title"]),
-            (self._t("Иерархия", "Hierarchy"), " › ".join(row["hierarchy"])),
+        values = (
             (self._t("Состояние", "State"), self._state(row["state"])),
+            (self._t("Причина блокировки", "Blocking reason"), row["blocking_reason"]),
             (self._t("Исполнитель", "Performer"), performer),
+            (self._t("План", "Plan"), row["plan_title"]),
+            (self._t("Этап", "Stage"), " › ".join(row["hierarchy"])),
             (self._t("Слои", "Layers"), ", ".join(self._layer_names.get(i, i) for i in row["layer_ids"])),
-            (self._t("Кадров в области", "Frames in scope"), len(row["frame_ids"])),
+            (self._t("Кадров в работе", "Frames in scope"), len(row["frame_ids"]) or None),
+            (self._t("Срок", "Due"), self._local_time(row["planned_finish"]) if row["planned_finish"] else None),
             (self._t("Плановые часы", "Planned hours"), row["planned_effort_hours"]),
             (self._t("Зарегистрированные часы", "Reported hours"), row["reported_effort_hours"]),
-            (self._t("Причина блокировки", "Blocking reason"), row["blocking_reason"]),
             (self._t("Время до приёмки, ч", "Lead time, hours"), row["lead_hours"]),
             (self._t("Цикл, ч", "Cycle time, hours"), row["cycle_hours"]),
-        ]
+        )
         html = f"<h3>{escape(row['title'])}</h3>" + "".join(
-            f"<p><b>{escape(label)}:</b> {escape(self._format(value))}</p>" for label, value in values
+            f"<b>{escape(label)}:</b> {escape(self._format(value))}<br>"
+            for label, value in values
+            if value is not None and value != ""
         )
         for criterion in row["criteria"]:
-            html += f"<p>{'✓' if criterion['satisfied'] else '○'} {escape(criterion['description'])}<br>{escape(', '.join(criterion['evidence_version_ids']))}</p>"
+            html += f"<p>{'✓' if criterion['satisfied'] else '○'} {escape(criterion['description'])}</p>"
         self.details.setHtml(html)
         self.changes.setRowCount(len(row["changes"]))
         for r, change in enumerate(row["changes"]):
             for col, value in enumerate(
                 (
-                    change["at"],
+                    self._local_time(change["at"]),
                     self._state(change["state"]),
-                    str(change["plan_revision"]),
-                    change["event_id"],
                     change.get("actor_name") or self._format(None),
-                    change.get("operation") or self._format(None),
                 )
             ):
                 self.changes.setItem(r, col, QTableWidgetItem(value))
+        self.detail_panel.show()
 
     def _activate(self, row):
-        if row:
+        if row and self.report and self.report["project_id"] == self.project.currentData():
             self.workItemActivated.emit(row["plan_id"], row["item_id"])
 
     def _open_task(self, item):
@@ -741,7 +903,7 @@ class WorkPlanBoardWidget(QWidget):
         self.refresh()
 
     def export(self, extension):
-        if self.report is None:
+        if self.report is None or self.report["project_id"] != self.project.currentData():
             return
         path, _ = QFileDialog.getSaveFileName(
             self,
@@ -756,6 +918,37 @@ class WorkPlanBoardWidget(QWidget):
                 lambda: method(path, report),
                 lambda result: self.status.setText(self._t("Сохранено: ", "Saved: ") + str(result)),
             )
+
+
+def install_works_page(shell, service, principal, background_workers):
+    from kraken_hub.presentation.qt.parts.my_work_panel import _load_on_first_show
+    from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
+
+    page = shell.page("works")
+    if page is None or not hasattr(service, "work_plan_analytics"):
+        return
+    board = WorkPlanBoardWidget(service, principal, background_workers=background_workers, refresh_on_init=False)
+    page.set_content(board)
+    _load_on_first_show(board, board.refresh)
+
+    def open_plans(project_id, initial_work=None):
+        dialog = WorkPlanningDialog(
+            service,
+            principal,
+            project_id,
+            shell,
+            background_workers=background_workers,
+            initial_work=initial_work,
+        )
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.finished.connect(lambda _: board.refresh())
+        dialog.show()
+
+    board.workPlansRequested.connect(open_plans)
+    board.workItemActivated.connect(
+        lambda plan_id, item_id: open_plans(board.project.currentData(), (plan_id, item_id))
+    )
 
 
 class WorkPlanBoardDialog(QDialog):

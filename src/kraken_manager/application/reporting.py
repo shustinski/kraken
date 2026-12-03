@@ -133,6 +133,7 @@ class MetricValueKind(StrEnum):
     BYTES = "bytes"
     RATE = "rate"
     DURATION = "duration"
+    HOURS = "hours"
 
 
 class MetricChartKind(StrEnum):
@@ -253,6 +254,12 @@ METRIC_DEFINITIONS: tuple[MetricDefinition, ...] = (
         "Количество частично выполненных заданий и заданий, требующих восстановления.",
     ),
     MetricDefinition("plugin_failures", "Ошибок плагинов", "Количество завершившихся ошибкой заданий плагинов."),
+    MetricDefinition(
+        "reported_effort_hours",
+        "Учтено часов",
+        "Прирост фактических часов, внесённый в работы за выбранный период.",
+        MetricValueKind.HOURS,
+    ),
 )
 
 _METRIC_DEFINITIONS_BY_KEY = {definition.key: definition for definition in METRIC_DEFINITIONS}
@@ -378,6 +385,57 @@ def _metric_categories(item: ActivityRecord) -> frozenset[str]:
     return frozenset(categories)
 
 
+@dataclass(frozen=True, slots=True)
+class _EffortUpdate:
+    work_key: tuple[str, str, str]
+    revision: int
+    event_id: str
+    recorded_at: datetime
+    title: str
+    total_hours: float
+    selected: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _EffortContribution:
+    item_id: str
+    title: str
+    hours: float
+    recorded_at: datetime
+
+
+def _effort_update(record: ActivityRecord, *, selected: bool) -> _EffortUpdate | None:
+    if record.event_type != "work_plan.record_progress":
+        return None
+    plan = record.payload["plan"]
+    item_id = record.payload["command"]["arguments"]["item_id"]
+    work = next(item for item in plan["items"] if item["id"] == item_id)
+    return _EffortUpdate(
+        (record.project_id, plan["id"], item_id),
+        plan["revision"],
+        record.event_id,
+        record.recorded_at,
+        work["title"],
+        float(work["progress"]["actual_effort_hours"]),
+        selected,
+    )
+
+
+def _effort_contributions(updates: Iterable[_EffortUpdate]) -> dict[str, _EffortContribution]:
+    totals: dict[tuple[str, str, str], float] = {}
+    contributions = {}
+    # Revision order resolves events with identical timestamps and includes the
+    # cumulative hours already recorded before the selected period.
+    for update in sorted(updates, key=lambda item: (item.work_key, item.revision)):
+        increment = update.total_hours - totals.get(update.work_key, 0.0)
+        totals[update.work_key] = update.total_hours
+        if update.selected and increment > 0:
+            contributions[update.event_id] = _EffortContribution(
+                update.work_key[2], update.title, increment, update.recorded_at
+            )
+    return contributions
+
+
 class _MetricsAccumulator:
     """One-pass aggregate builder; only required drill-down IDs are retained."""
 
@@ -386,6 +444,7 @@ class _MetricsAccumulator:
         filters: ReportFilters,
         *,
         first_vectorization: Mapping[tuple[str, str, str], ActivityRecord] | None = None,
+        effort_contributions: Mapping[str, _EffortContribution] | None = None,
     ) -> None:
         self.filters = filters
         self.counts: Counter[str] = Counter()
@@ -402,6 +461,9 @@ class _MetricsAccumulator:
         self.turnaround_total = 0.0
         self.turnaround_count = 0
         self.review_issued_at: dict[str, datetime] = {}
+        self.effort_updates: list[_EffortUpdate] = []
+        self.effort_contributions = effort_contributions
+        self.reported_effort_hours = 0.0
 
     def add(self, item: ActivityRecord) -> bool:
         categories = _metric_categories(item)
@@ -418,7 +480,15 @@ class _MetricsAccumulator:
             if existing is None or (item.recorded_at, item.event_id) < (existing.recorded_at, existing.event_id):
                 self.first_vectorization[key] = item
 
-        if not self.filters.matches(item):
+        selected = self.filters.matches(item)
+        if self.effort_contributions is None:
+            update = _effort_update(item, selected=selected)
+            if update is not None:
+                self.effort_updates.append(update)
+        elif selected and item.event_id in self.effort_contributions:
+            self.reported_effort_hours += self.effort_contributions[item.event_id].hours
+            self.drill_down["reported_effort_hours"].append((item.recorded_at, item.event_id))
+        if not selected:
             return False
 
         for metric in categories:
@@ -469,6 +539,14 @@ class _MetricsAccumulator:
         values["unique_first_vectorized_frames"] = len(first_in_scope)
         drill_down["unique_first_vectorized_frames"] = tuple(item.event_id for item in first_in_scope)
         values["imported_bytes"] = self.imported_bytes
+        hours = self.reported_effort_hours
+        effort_events = self.drill_down["reported_effort_hours"]
+        if self.effort_contributions is None:
+            contributions = _effort_contributions(self.effort_updates)
+            hours = sum(contribution.hours for contribution in contributions.values())
+            effort_events = [(contribution.recorded_at, event_id) for event_id, contribution in contributions.items()]
+        values["reported_effort_hours"] = hours
+        drill_down["reported_effort_hours"] = tuple(event_id for _, event_id in sorted(effort_events))
         values["backlog"] = max(0, self.issued - self.accepted)
         values["rework_rate"] = (
             0.0 if not self.accepted and not self.rework else self.rework / (self.accepted + self.rework)
@@ -501,6 +579,9 @@ def _format_decimal(value: float) -> str:
 def format_metric_value(definition: MetricDefinition, value: int | float) -> str:
     if definition.value_kind is MetricValueKind.COUNT:
         return f"{int(value):,}".replace(",", " ")
+    if definition.value_kind is MetricValueKind.HOURS:
+        hours = f"{value:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+        return f"{hours} ч"
     if definition.value_kind is MetricValueKind.RATE:
         return f"{_format_decimal(float(value) * 100.0)} %"
     if definition.value_kind is MetricValueKind.BYTES:
@@ -584,6 +665,16 @@ def _first_vectorizations(records: Iterable[ActivityRecord]) -> dict[tuple[str, 
 
 
 class ReportService:
+    def recorded_work_effort(
+        self, records: Iterable[ActivityRecord], filters: ReportFilters
+    ) -> dict[str, _EffortContribution]:
+        updates = (
+            update
+            for record in records
+            if (update := _effort_update(record, selected=filters.matches(record))) is not None
+        )
+        return _effort_contributions(updates)
+
     def aggregate_work_plans(self, events, **request):
         from kraken_manager.application.work_plan_analytics import WorkPlanAnalytics
 
@@ -616,6 +707,7 @@ class ReportService:
         local_end = filters.end.astimezone(timezone)
         calendar_start = _period_start(local_start, granularity)
         seeded_first = _first_vectorizations(source)
+        effort = self.recorded_work_effort(source, filters)
         bucket_data: list[tuple[datetime, datetime, str, _MetricsAccumulator]] = []
         accumulators_by_start: dict[datetime, _MetricsAccumulator] = {}
 
@@ -628,6 +720,7 @@ class ReportService:
                 accumulator = _MetricsAccumulator(
                     replace(filters, start=bucket_start, end=bucket_end),
                     first_vectorization=seeded_first,
+                    effort_contributions=effort,
                 )
                 bucket_data.append(
                     (

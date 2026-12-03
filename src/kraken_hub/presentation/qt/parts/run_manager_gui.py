@@ -126,6 +126,9 @@ def run_manager_gui(
         my_work_page = shell.page("my_work")
         if my_work_page is not None:
             my_work_page.set_content(_my_work_panel(service, session, controller))
+        from kraken_hub.presentation.qt.work_plan_board import install_works_page
+
+        install_works_page(shell, service, session.principal, controller._background_workers)
         statistics_page = shell.page("statistics")
         if statistics_page is not None:
             statistics_page.set_content(

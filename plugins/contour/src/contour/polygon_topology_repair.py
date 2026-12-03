@@ -101,13 +101,20 @@ def _filled_points_iou(
     return float(inter / union)
 
 
-def _candidate_from_contour(contour: np.ndarray) -> list[tuple[float, float]] | None:
-    dense = _dense_contour_points(contour)
-    if len(dense) < 3:
+def _candidate_from_contour(contour: np.ndarray, chain_mode: int) -> list[tuple[float, float]] | None:
+    if len(contour) < 3:
         return None
-    compact = _remove_collinear_polygon_vertices(dense)
+    vertices = contour
+    if chain_mode == cv2.CHAIN_APPROX_NONE and len(contour) >= 32:
+        # Dense OpenCV chains take unit steps in eight directions. Only
+        # direction changes can survive the collinearity pass inside a run.
+        steps = np.diff(contour.reshape(-1, 2), axis=0)
+        keep = np.ones(len(contour), dtype=bool)
+        keep[1:-1] = np.any(steps[1:] != steps[:-1], axis=1)
+        vertices = contour[keep]
+    compact = _remove_collinear_polygon_vertices(_dense_contour_points(vertices))
     # Validity is checked once by the caller.
-    return compact if len(compact) >= 3 else dense
+    return compact if len(compact) >= 3 else _dense_contour_points(contour)
 
 
 def _repair_ring_candidates_from_mask(mask: np.ndarray) -> list[tuple[float, float]] | None:
@@ -118,7 +125,7 @@ def _repair_ring_candidates_from_mask(mask: np.ndarray) -> list[tuple[float, flo
             if not contours:
                 continue
             contour = max(contours, key=lambda item: abs(float(cv2.contourArea(item))))
-            candidate = _candidate_from_contour(contour)
+            candidate = _candidate_from_contour(contour, chain_mode)
             if candidate is not None and is_valid_closed_polygon_ring(candidate):
                 return candidate
     return None

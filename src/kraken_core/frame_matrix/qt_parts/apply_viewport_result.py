@@ -66,7 +66,12 @@ class ApplyViewportResultMixin:
             if result.detail_tiles and self._mosaic_tile_cells() == 1:
                 from kraken_core.frame_matrix.qt_parts.poll_background_results import _trim_fine_mosaics
 
+                changed = set()
                 for (x, y), payload in result.detail_tiles.items():
+                    digest = self._raster_pages.digest(x, y)
+                    cell = self._cells.get((x, y))
+                    if digest and cell is not None and digest == cell.payload.get("asset_sha256"):
+                        continue
                     key = (x - 1, self._row_for_y(y), 1, result.source_revision or "0", self.orientation().value)
                     image = None
                     if (x, y) in result.reused_detail_tiles and keys.get((x, y)) == previous_keys.get((x, y)):
@@ -78,8 +83,10 @@ class ApplyViewportResultMixin:
                             continue
                     self._mosaic_images.pop(key, None)
                     self._mosaic_images[key] = image
+                    changed.add(key[:3])
                 _trim_fine_mosaics(self._mosaic_images, self.BASE_TILE_CELLS)
-                self._invalidate_tiles()
+                if changed:
+                    self._invalidate_mosaic_tiles(changed)
             self._request_mosaics(result)
             return
         if self._thumbnail_cache is None or self._asset_source is None:
@@ -200,10 +207,10 @@ class ApplyViewportResultMixin:
             if cells == 1 or use_window:
                 if use_window and (item.x, item.y) not in raster.window_visible:
                     continue
-                page_image = self._raster_pages.image(item.x, item.y)
-                if page_image is not None and page_image[0] == item.metadata.get("asset_sha256"):
+                digest = raster.digest(item.x, item.y)
+                if digest and digest == item.metadata.get("asset_sha256"):
                     continue
-                if (use_window and page_image is None and (item.x, item.y) not in raster.window_cells
+                if (use_window and digest is None and (item.x, item.y) not in raster.window_cells
                         and ((item.x - 1) // RASTER_PAGE_CELLS, (item.y - 1) // RASTER_PAGE_CELLS) not in raster.pages):
                     # The raster scheduler owns this visible point, including
                     # when it is waiting behind an earlier camera position.
@@ -222,7 +229,9 @@ class ApplyViewportResultMixin:
 
     def _request_mosaic_tiles(self, wanted, cells, revision, load_mosaic) -> bool:
         orientation = self.orientation().value
-        self._mosaic_revision = revision
+        if revision != self._mosaic_revision:
+            self._mosaic_revision = revision
+            self._invalidate_tiles()
         self._mosaic_requested_cells = cells
         self._mosaic_requested = {(tile_x, tile_y, cells, revision, orientation) for tile_x, tile_y in wanted}
         previous = self._mosaic_futures

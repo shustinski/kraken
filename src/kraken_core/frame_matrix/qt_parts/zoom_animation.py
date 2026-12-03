@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from time import perf_counter
 
 from PyQt6.QtCore import QPoint, QRectF, Qt, QTimer
-from PyQt6.QtGui import QPainter, QPixmap, QWheelEvent
+from PyQt6.QtGui import QPainter, QPixmap, QPixmapCache, QWheelEvent
 from PyQt6.QtWidgets import QGraphicsView, QStyleOptionGraphicsItem
 
 from kraken_core.frame_matrix import profiling
@@ -30,6 +30,7 @@ def wheel_zoom_factor(delta_y: float) -> float:
 
 class ZoomAnimationMixin:
     def _configure_matrix_viewport(self) -> None:
+        QPixmapCache.setCacheLimit(max(QPixmapCache.cacheLimit(), 96 * 1024))
         self._zoom_animating = False
         self._capturing_zoom_frame = False
         self._zoom_animation_target = 1.0
@@ -126,6 +127,7 @@ class ZoomAnimationMixin:
         applied = target / current
         scene_anchor = self.mapToScene(viewport_pixel)
         self.scale(applied, applied)
+        self._schedule_visible_update()
         mapped = self.mapFromScene(scene_anchor)
         self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() + int(mapped.x()) - viewport_pixel.x())
         self.verticalScrollBar().setValue(self.verticalScrollBar().value() + int(mapped.y()) - viewport_pixel.y())
@@ -156,7 +158,9 @@ class ZoomAnimationMixin:
 
     def _drop_zoom_snapshots(self) -> None:
         for tile in self._visible_tiles.values():
-            tile._zoom_snapshot = None
+            if tile._zoom_snapshot is not None:
+                tile._zoom_snapshot = None
+                tile.update()
 
     def _prepare_zoom_raster(self) -> None:
         """Draw ready images at native resolution once, retaining live vector overlays."""
@@ -220,7 +224,11 @@ class ZoomAnimationMixin:
 
     def _has_zoom_rasters(self) -> bool:
         pages = getattr(self, "_raster_pages", None)
-        return bool(getattr(self, "_mosaic_images", None) or (pages is not None and (pages.pages or pages.window_cells)))
+        return bool(
+            self._cells
+            or getattr(self, "_mosaic_images", None)
+            or (pages is not None and (pages.pages or pages.window_cells))
+        )
 
     def _leave_zoom_render_mode(self) -> None:
         self._zoom_animating = False

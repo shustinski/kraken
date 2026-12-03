@@ -47,6 +47,9 @@ class CellVisualColorMixin:
 
     def _store_cell_visuals(self, cells: Iterable[FrameCellData] | None) -> None:
         """Resolve border and fill for changed cells and publish them as one array."""
+        self._local_photo_tiles.clear()
+        self._local_photo_bytes = 0
+        self._visual_revision = getattr(self, "_visual_revision", 0) + 1
         self._refresh_time_span()
         if cells is None or self._border_mode == "time" or self._fill_mode == "time":
             self._border_colors = {}
@@ -135,9 +138,8 @@ class CellVisualColorMixin:
         return None
 
     def _after_transform(self) -> None:
-        self._indexed_tile_cells = 0
         self._update_visible_tiles()
-        self._invalidate_tiles()
+        self.viewport().update()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # type: ignore[override]
         blocked_modifiers = (

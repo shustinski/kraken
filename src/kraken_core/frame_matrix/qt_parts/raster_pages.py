@@ -317,7 +317,10 @@ class RasterPages:
         self.index_supported = True
         self.index_retry_at = 0.0
         self.pages = OrderedDict()
+        self.changed_pages = set()
         self.recent_pixels = OrderedDict()
+        self._display_images = OrderedDict()
+        self._display_bytes = 0
         self.recent_bytes = 0
         self.page_bytes = {}
         self.decoded_bytes = 0
@@ -508,8 +511,10 @@ class RasterPages:
                 for point in chain(result.keys() - requested, requested):
                     self.window_cells[point] = result.get(point)
                     self.window_cells.move_to_end(point)
+                    self.changed_pages.add(((point[0] - 1) // RASTER_PAGE_CELLS, (point[1] - 1) // RASTER_PAGE_CELLS))
                 while len(self.window_cells) > max(512, len(self.window_visible) + 2 * WINDOW_CELL_LIMIT):
-                    self.window_cells.popitem(last=False)
+                    point, _ = self.window_cells.popitem(last=False)
+                    self.changed_pages.add(((point[0] - 1) // RASTER_PAGE_CELLS, (point[1] - 1) // RASTER_PAGE_CELLS))
                 changed |= bool(result)
         return changed
 
@@ -627,6 +632,7 @@ class RasterPages:
         )
 
     def poll(self, report_error):
+        self.changed_pages.clear()
         changed = self._poll_windows(report_error)
         if self.index_future is not None and self.index_future.done():
             try:
@@ -679,6 +685,7 @@ class RasterPages:
                     self.retry_at = monotonic() + 1.0
                     continue
                 self.disabled = True
+                self.changed_pages.update(self.pages)
                 self.pages.clear()
                 report_error(exc)
                 continue
@@ -703,18 +710,44 @@ class RasterPages:
             else sum(image.sizeInBytes() for _, image in images.values())
         )
         self.pages[page] = images
+        self.changed_pages.add(page)
         self.page_bytes[page] = size
         self.decoded_bytes += size
         budget = 16 * 1024**3 if self.disk_available else 96 * 1024**2
         index_limit = 4096 if self.revisions is None else 100_000
         while self.decoded_bytes > budget or len(self.pages) > index_limit:
             evicted, _ = self.pages.popitem(last=False)
+            self.changed_pages.add(evicted)
             self.decoded_bytes -= self.page_bytes.pop(evicted)
             if recent := self.recent_pixels.pop(evicted, None):
                 self.recent_bytes -= recent[0]
             self.scan_allowed = False
             self.scan_length = 0
         return page in self.wanted
+
+    def display_image(self, image):
+        # The raster paint engine otherwise converts Grayscale8 every time a
+        # thumbnail is scaled. Keep a bounded display-format copy for reuse.
+        if image.format() != QImage.Format.Format_Grayscale8:
+            return image
+        key = image.cacheKey()
+        display = self._display_images.get(key)
+        if display is None:
+            display = image.convertToFormat(QImage.Format.Format_RGB32)
+            self._display_images[key] = display
+            self._display_bytes += display.sizeInBytes()
+            while self._display_bytes > 96 * 1024**2:
+                self._display_bytes -= self._display_images.popitem(last=False)[1].sizeInBytes()
+        else:
+            self._display_images.move_to_end(key)
+        return display
+
+    def digest(self, x, y):
+        """Check resident content without expanding a packed page on the GUI thread."""
+        page = self.pages.get(((x - 1) // RASTER_PAGE_CELLS, (y - 1) // RASTER_PAGE_CELLS))
+        values = page.positions if isinstance(page, _PackedPage) else page
+        entry = (values if values is not None else self.window_cells).get((x, y))
+        return entry[0] if entry else None
 
     def image(self, x, y, *, expand=True):
         key = (x - 1) // RASTER_PAGE_CELLS, (y - 1) // RASTER_PAGE_CELLS

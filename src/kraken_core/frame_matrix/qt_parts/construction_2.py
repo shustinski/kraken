@@ -219,16 +219,17 @@ class Construction2Mixin:
     def register_layer_renderer(self, renderer: MatrixLayerRenderer) -> None:
         if renderer not in self._renderers:
             self._renderers.append(renderer)
-            self.viewport().update()
+            self._invalidate_tiles()
 
     def remove_layer_renderer(self, renderer: MatrixLayerRenderer) -> None:
         if renderer in self._renderers:
             self._renderers.remove(renderer)
-            self.viewport().update()
+            self._invalidate_tiles()
 
     def clear_thumbnail_cache(self) -> None:
         self._zoom_raster = None
         self._raster_pages.reset()
+        self._invalidate_tiles()
         if self._thumbnail_cache is not None:
             self._thumbnail_cache.change_generation()
         self._clear_decoded_thumbnails()
@@ -434,8 +435,11 @@ class Construction2Mixin:
         if self._raster_pages.windows and self._raster_pages.window_supported:
             request = replace(request, raster_window_pending=True)
         if request.single_frame_tiles and request.bounds.frame_count <= 256 and (self._raster_pages.pages or self._raster_pages.window_cells):
-            digests = tuple(entry[0] for x, y in request.bounds.coordinates()
-                            if (entry := self._raster_pages.image(x, y)) is not None)
+            digests = tuple(
+                digest
+                for x, y in request.bounds.coordinates()
+                if (digest := self._raster_pages.digest(x, y)) is not None
+            )
             request = replace(request, resident_preview_digests=digests)
         if self._thumbnail_batch_profile is None:
             self._thumbnail_batch_profile = profiling.begin_thumbnail_batch()

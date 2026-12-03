@@ -1,0 +1,400 @@
+{
+  "scope": "Qt matrix widget paint completion on Windows, with the matrix minimap visible. Warm client imagery.",
+  "clock": "perf_counter at return from paintEvent. Movement FPS counts only changed (zoom, horizontal scroll, vertical scroll) states. This does not measure monitor scan-out.",
+  "pan": "Precise 16 ms timer moves the available scrollbar by 7 logical pixels in a triangular path; 1.25 s per scale after settling.",
+  "repaint": "If the whole layer fits and cannot scroll, explicitly request repaints for 1.1 s. This measures redraw capacity and counts all paints.",
+  "wheel_sweep": "Request a 1.28x wheel step every 80 ms, reverse at the fitted scale and 8x. Count changed views during 7.5 s of continuous input.",
+  "wheel_bands": "Repeat the same wheel motion for 5 s in each of three scale ranges. Each range has a fresh starting position.",
+  "units": {
+    "fps": "completed frames per elapsed second",
+    "p95": "95th percentile of intervals between completions (milliseconds)",
+    "max_ms": "longest interval including initial wait (milliseconds)",
+    "visible": "visible bounds including the widget margin at the end of the sample"
+  },
+  "test_big": {
+    "fixture": "Working Kraken via local HTTP. 70 x 70 positions, all 81 native pages resident, separate test client.",
+    "before_commit": "74c5b08f",
+    "before": {
+      "repaint_0.180": {
+        "fps": 22.2,
+        "p95": 71.9,
+        "max_ms": 122.8,
+        "frames": 25,
+        "visible": 4900
+      },
+      "repaint_0.300": {
+        "fps": 24.5,
+        "p95": 52.2,
+        "max_ms": 54.7,
+        "frames": 28,
+        "visible": 4900
+      },
+      "repaint_0.340": {
+        "fps": 21.1,
+        "p95": 72.8,
+        "max_ms": 124.2,
+        "frames": 24,
+        "visible": 4900
+      },
+      "pan_0.500": {
+        "fps": 33.5,
+        "p95": 61.5,
+        "max_ms": 85.1,
+        "frames": 42,
+        "visible": 3500
+      },
+      "pan_0.710": {
+        "fps": 62.2,
+        "p95": 17.1,
+        "max_ms": 25.5,
+        "frames": 78,
+        "visible": 2484
+      },
+      "pan_0.720": {
+        "fps": 62.0,
+        "p95": 17.6,
+        "max_ms": 32.3,
+        "frames": 78,
+        "visible": 2412
+      },
+      "pan_1.000": {
+        "fps": 62.2,
+        "p95": 17.8,
+        "max_ms": 29.4,
+        "frames": 78,
+        "visible": 1323
+      },
+      "pan_1.500": {
+        "fps": 61.9,
+        "p95": 17.0,
+        "max_ms": 37.7,
+        "frames": 78,
+        "visible": 627
+      },
+      "pan_2.000": {
+        "fps": 62.2,
+        "p95": 17.3,
+        "max_ms": 25.4,
+        "frames": 78,
+        "visible": 405
+      },
+      "pan_3.000": {
+        "fps": 51.1,
+        "p95": 58.3,
+        "max_ms": 71.6,
+        "frames": 64,
+        "visible": 209
+      },
+      "pan_4.000": {
+        "fps": 59.8,
+        "p95": 27.9,
+        "max_ms": 40.2,
+        "frames": 75,
+        "visible": 120
+      },
+      "pan_6.000": {
+        "fps": 61.4,
+        "p95": 25.6,
+        "max_ms": 37.3,
+        "frames": 77,
+        "visible": 77
+      },
+      "pan_8.000": {
+        "fps": 60.9,
+        "p95": 26.7,
+        "max_ms": 45.4,
+        "frames": 77,
+        "visible": 45
+      },
+      "wheel_sweep": {
+        "fps": 36.1,
+        "p95": 56.2,
+        "max_ms": 134.8,
+        "frames": 271,
+        "visible": 60
+      },
+      "configuration": {
+        "qt": "6.11.0",
+        "platform": "windows",
+        "viewport": [
+          2224,
+          1129
+        ],
+        "dpr": 1.0,
+        "fit": 0.33958333333333335,
+        "maximum": 8.0
+      }
+    },
+    "after": {
+      "repaint_0.180": {
+        "fps": 70.9,
+        "p95": 20.2,
+        "max_ms": 106.3,
+        "frames": 78,
+        "visible": 4900
+      },
+      "repaint_0.300": {
+        "fps": 61.7,
+        "p95": 17.5,
+        "max_ms": 23.8,
+        "frames": 68,
+        "visible": 4900
+      },
+      "repaint_0.340": {
+        "fps": 78.2,
+        "p95": 19.9,
+        "max_ms": 92.2,
+        "frames": 86,
+        "visible": 4900
+      },
+      "pan_0.500": {
+        "fps": 62.2,
+        "p95": 17.7,
+        "max_ms": 21.7,
+        "frames": 78,
+        "visible": 3570
+      },
+      "pan_0.710": {
+        "fps": 62.2,
+        "p95": 17.1,
+        "max_ms": 25.8,
+        "frames": 78,
+        "visible": 2484
+      },
+      "pan_0.720": {
+        "fps": 62.3,
+        "p95": 17.5,
+        "max_ms": 29.7,
+        "frames": 78,
+        "visible": 2412
+      },
+      "pan_1.000": {
+        "fps": 62.4,
+        "p95": 17.1,
+        "max_ms": 33.6,
+        "frames": 78,
+        "visible": 1323
+      },
+      "pan_1.500": {
+        "fps": 61.6,
+        "p95": 17.2,
+        "max_ms": 50.4,
+        "frames": 77,
+        "visible": 627
+      },
+      "pan_2.000": {
+        "fps": 62.3,
+        "p95": 17.2,
+        "max_ms": 19.2,
+        "frames": 78,
+        "visible": 405
+      },
+      "pan_3.000": {
+        "fps": 55.1,
+        "p95": 50.1,
+        "max_ms": 52.9,
+        "frames": 70,
+        "visible": 209
+      },
+      "pan_4.000": {
+        "fps": 57.5,
+        "p95": 37.4,
+        "max_ms": 60.1,
+        "frames": 72,
+        "visible": 135
+      },
+      "pan_6.000": {
+        "fps": 61.5,
+        "p95": 24.9,
+        "max_ms": 32.0,
+        "frames": 77,
+        "visible": 77
+      },
+      "pan_8.000": {
+        "fps": 62.3,
+        "p95": 21.8,
+        "max_ms": 24.5,
+        "frames": 78,
+        "visible": 54
+      },
+      "wheel_sweep": {
+        "fps": 53.1,
+        "p95": 48.4,
+        "max_ms": 130.4,
+        "frames": 398,
+        "visible": 96
+      },
+      "configuration": {
+        "qt": "6.11.0",
+        "platform": "windows",
+        "viewport": [
+          2224,
+          1129
+        ],
+        "dpr": 1.0,
+        "fit": 0.33958333333333335,
+        "maximum": 8.0
+      }
+    },
+    "after_wheel_bands": {
+      "wheel_0.340_0.75": {
+        "fps": 60.4,
+        "p95": 26.9,
+        "max_ms": 104.9,
+        "frames": 303,
+        "visible": 3780
+      },
+      "wheel_0.720_2.10": {
+        "fps": 47.5,
+        "p95": 74.3,
+        "max_ms": 134.4,
+        "frames": 237,
+        "visible": 1595
+      },
+      "wheel_2.000_8.00": {
+        "fps": 60.8,
+        "p95": 26.8,
+        "max_ms": 120.0,
+        "frames": 304,
+        "visible": 187
+      }
+    }
+  },
+  "local_100000": {
+    "fixture": "400 x 250 locally materialized FrameCellData entries, 128 shared 64 x 64 synthetic thumbnail patterns. Exercises the local renderer and minimap with all cells present.",
+    "after": {
+      "repaint_0.095": {
+        "fps": 61.8,
+        "p95": 18.0,
+        "max_ms": 29.9,
+        "frames": 68,
+        "visible": 100000
+      },
+      "pan_0.180": {
+        "fps": 61.8,
+        "p95": 19.0,
+        "max_ms": 27.7,
+        "frames": 78,
+        "visible": 34580
+      },
+      "pan_0.300": {
+        "fps": 62.1,
+        "p95": 18.1,
+        "max_ms": 28.7,
+        "frames": 78,
+        "visible": 12798
+      },
+      "pan_0.500": {
+        "fps": 62.2,
+        "p95": 18.0,
+        "max_ms": 21.0,
+        "frames": 78,
+        "visible": 4800
+      },
+      "pan_0.710": {
+        "fps": 62.0,
+        "p95": 17.4,
+        "max_ms": 20.3,
+        "frames": 78,
+        "visible": 2516
+      },
+      "pan_0.720": {
+        "fps": 62.2,
+        "p95": 17.0,
+        "max_ms": 21.5,
+        "frames": 78,
+        "visible": 2380
+      },
+      "pan_1.000": {
+        "fps": 62.2,
+        "p95": 18.3,
+        "max_ms": 32.3,
+        "frames": 78,
+        "visible": 1323
+      },
+      "pan_1.500": {
+        "fps": 62.2,
+        "p95": 17.0,
+        "max_ms": 19.6,
+        "frames": 78,
+        "visible": 646
+      },
+      "pan_2.000": {
+        "fps": 62.1,
+        "p95": 17.1,
+        "max_ms": 18.6,
+        "frames": 78,
+        "visible": 390
+      },
+      "pan_3.000": {
+        "fps": 62.1,
+        "p95": 17.1,
+        "max_ms": 23.3,
+        "frames": 78,
+        "visible": 198
+      },
+      "pan_4.000": {
+        "fps": 62.0,
+        "p95": 17.2,
+        "max_ms": 20.8,
+        "frames": 78,
+        "visible": 126
+      },
+      "pan_6.000": {
+        "fps": 62.1,
+        "p95": 17.3,
+        "max_ms": 24.5,
+        "frames": 78,
+        "visible": 77
+      },
+      "pan_8.000": {
+        "fps": 62.0,
+        "p95": 17.4,
+        "max_ms": 23.9,
+        "frames": 78,
+        "visible": 45
+      },
+      "wheel_sweep": {
+        "fps": 50.5,
+        "p95": 36.0,
+        "max_ms": 294.1,
+        "frames": 378,
+        "visible": 70
+      },
+      "configuration": {
+        "qt": "6.11.0",
+        "platform": "windows",
+        "viewport": [
+          2224,
+          1129
+        ],
+        "dpr": 1.0,
+        "fit": 0.09508333333333334,
+        "maximum": 8.0
+      }
+    },
+    "after_wheel_bands": {
+      "wheel_0.095_0.75": {
+        "fps": 46.8,
+        "p95": 38.3,
+        "max_ms": 296.8,
+        "frames": 234,
+        "visible": 6960
+      },
+      "wheel_0.720_2.10": {
+        "fps": 55.4,
+        "p95": 60.3,
+        "max_ms": 171.8,
+        "frames": 277,
+        "visible": 989
+      },
+      "wheel_2.000_8.00": {
+        "fps": 52.7,
+        "p95": 26.3,
+        "max_ms": 101.5,
+        "frames": 264,
+        "visible": 187
+      }
+    }
+  }
+}

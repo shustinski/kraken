@@ -39,18 +39,23 @@ class PaintTileCellsMixin:
         selection_color = QColor(scene_color("selection"))
         selection_fill = QColor(selection_color)
         selection_fill.setAlphaF(0.2)
+        plain = getattr(tile, "separate_grid", False)
         raster_pages = getattr(self, "_raster_pages", None)
+        if raster_pages is not None and not (raster_pages.pages or raster_pages.window_cells):
+            raster_pages = None
         expand_pages = raster_pages is not None and self._visible_matrix_bounds().frame_count <= 1024
-        zoom_piece = self._zoom_raster_piece(exposed.intersected(tile.boundingRect()))
+        zoom_piece = None if plain else self._zoom_raster_piece(exposed.intersected(tile.boundingRect()))
         raster_images = {}
         fill_rows = () if zoom_piece is not None and self._zoom_raster[2] else range(start_row, end_row)
+        if plain and fill_rows:
+            painter.fillRect(exposed.intersected(tile.boundingRect()), self._empty_fill)
         for row in fill_rows:
             y = self._y_for_row(row)
             for column in range(start_column, end_column):
                 x = column + 1
                 prepared = self._prepared_by_cell.get((x, y))
-                rect = self._cell_rect(column, row)
-                painter.fillRect(rect, self._empty_fill if prepared is None else prepared.fill)
+                if not plain or (prepared is not None and prepared.fill != self._empty_fill):
+                    painter.fillRect(self._cell_rect(column, row), self._empty_fill if prepared is None else prepared.fill)
                 if raster_pages is not None and zoom_piece is None:
                     raster = raster_pages.image(x, y, expand=expand_pages)
                     if raster is not None:
@@ -61,6 +66,7 @@ class PaintTileCellsMixin:
                             raster_images[x, y] = raster[1]
         count = (end_column - start_column) * (end_row - start_row)
         complete = zoom_piece is not None or len(raster_images) == count
+        tile.covered_by_raster = complete and zoom_piece is None and exposed.contains(tile.boundingRect())
         backdrop = not complete and self._paint_loaded_mosaic(painter, tile)
         mosaic = complete or backdrop
         if zoom_piece is not None:
@@ -70,8 +76,23 @@ class PaintTileCellsMixin:
             if backdrop and image.hasAlphaChannel():
                 prepared = self._prepared_by_cell.get((x, y))
                 painter.fillRect(rect, self._empty_fill if prepared is None else prepared.fill)
-            painter.drawImage(rect, image)
+            painter.drawImage(rect, raster_pages.display_image(image))
         label_color = QColor(scene_color("label"))
+        if plain:
+            self._paint_plain_cells(
+                painter,
+                tile,
+                lod,
+                mosaic,
+                raster_images,
+                start_column,
+                end_column,
+                start_row,
+                end_row,
+                selection_fill,
+                label_color,
+            )
+            return
         renderers = getattr(self, "_renderers", ())
         required = [type(renderer).__dict__.get("metadata_keys") for renderer in renderers]
         overlay_keys = None if None in required else frozenset().union(*required)
@@ -155,6 +176,95 @@ class PaintTileCellsMixin:
                                 y,
                             )
                             continue
+
+    def _local_photo_sheet(self, painter: QPainter, tile: _ViewportTileItem) -> QPixmap | None:
+        """Reuse local photos across nearby scales, independently of labels and borders."""
+        if (
+            getattr(self, "_data_source", None) is not None
+            or not self._cells
+            or self.cell_size() != self.cell_pitch()
+            or tile.tile_cells > self.BASE_TILE_CELLS
+        ):
+            return None
+        cells = self._tile_index.get((tile.tile_x, tile.tile_y), ())
+        if not cells:
+            return None
+        density = abs(painter.deviceTransform().m11())
+        if density > 0.75:
+            return None
+        density = math.ceil(density * 4) / 4
+        bounds = tile.boundingRect()
+        width = math.ceil(bounds.width() * density)
+        height = math.ceil(bounds.height() * density)
+        if width * height > 1024**2:
+            return None
+        key = (
+            tile.tile_x,
+            tile.tile_y,
+            tile.tile_cells,
+            self.orientation(),
+            self.matrix_size(),
+            self.cell_pitch(),
+            width,
+            height,
+        )
+        sheet = self._local_photo_tiles.get(key)
+        if sheet is None:
+            sheet = QPixmap(width, height)
+            sheet.fill(Qt.GlobalColor.transparent)
+            target = QPainter(sheet)
+            target.setRenderHints(self._steady_render_hints)
+            target.scale(width / bounds.width(), height / bounds.height())
+            target.translate(-bounds.topLeft())
+            for cell in cells:
+                if cell.thumbnail is not None:
+                    rect = self._cell_rect(cell.x - 1, self._row_for_y(cell.y))
+                    target.drawPixmap(rect, cell.thumbnail, QRectF(cell.thumbnail.rect()))
+            target.end()
+            self._local_photo_tiles[key] = sheet
+            self._local_photo_bytes += width * height * 4
+            while self._local_photo_bytes > 160 * 1024**2:
+                _, removed = self._local_photo_tiles.popitem(last=False)
+                self._local_photo_bytes -= removed.width() * removed.height() * 4
+        else:
+            self._local_photo_tiles.move_to_end(key)
+        return sheet
+
+    def _paint_plain_cells(self, painter, tile, lod, mosaic, rasters, left, right, top, bottom, selection, label_color):
+        # This tile has a contiguous grid and no custom overlays. Only occupied
+        # cells can supply local thumbnails; default labels need no cell model.
+        if not mosaic and self._fill_mode == "thumbnail":
+            painter.save()
+            painter.setOpacity(0.92)
+            sheet = None if rasters else self._local_photo_sheet(painter, tile)
+            if sheet is not None:
+                painter.drawPixmap(tile.boundingRect(), sheet, QRectF(sheet.rect()))
+            else:
+                for cell in self._tile_index.get((tile.tile_x, tile.tile_y), ()):
+                    if cell.thumbnail is not None and (cell.x, cell.y) not in rasters:
+                        rect = self._cell_rect(cell.x - 1, self._row_for_y(cell.y))
+                        painter.drawPixmap(rect.toRect(), cell.thumbnail)
+            painter.restore()
+        if lod is not MatrixLod.DETAILS and not self._selected_coordinates:
+            return
+        painter.setPen(label_color)
+        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        for row in range(top, bottom):
+            y = self._y_for_row(row)
+            for col in range(left, right):
+                rect = self._cell_rect(col, row)
+                point = col + 1, y
+                if point in self._selected_coordinates:
+                    painter.fillRect(rect, selection)
+                if lod is MatrixLod.DETAILS:
+                    cell = self._cells.get(point)
+                    label = cell.label if cell and cell.label else f"{(y - 1) * self.matrix_width + col + 1:04d}"
+                    box = rect.adjusted(4.0, 3.0, -4.0, -3.0)
+                    painter.drawText(box, align, label)
+                    if cell and cell.performer_initials:
+                        painter.drawText(
+                            box, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, cell.performer_initials
+                        )
 
     def _paint_loaded_mosaic(self, painter: QPainter, tile: _ViewportTileItem) -> bool:
         """Draw the exact tile, or the previous level until that tile arrives."""

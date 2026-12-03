@@ -9,6 +9,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QPixmap
 
 from kraken_core.frame_matrix.prepared_tiles import MatrixTileNotReady
+from kraken_core.frame_matrix.transport import RASTER_PAGE_CELLS
 
 from kraken_core.frame_matrix import profiling
 from kraken_core.frame_matrix.qt_parts.viewport_tile_item import FrameCellData
@@ -31,8 +32,27 @@ class PollBackgroundResultsMixin:
             return
         deadline = perf_counter() + self._MAX_GUI_POLL_MS / 1000.0
         previously_loading = tuple(self._raster_pages.windows)
-        if self._raster_pages.poll(self._report_matrix_error):
-            self.viewport().update()
+        changed = self._raster_pages.poll(self._report_matrix_error)
+        if self._raster_pages.changed_pages:
+            size = RASTER_PAGE_CELLS
+            span = self._indexed_tile_cells
+            dirty = set()
+            for x, y in self._raster_pages.changed_pages:
+                if not span:
+                    break
+                top, bottom = sorted(
+                    (self._row_for_y(y * size + 1), self._row_for_y(min((y + 1) * size, self.matrix_height)))
+                )
+                dirty.update(
+                    (col, row)
+                    for row in range(top // span, bottom // span + 1)
+                    for col in range(x * size // span, ((x + 1) * size - 1) // span + 1)
+                )
+            for key in dirty:
+                if (tile := self._visible_tiles.get(key)) is not None:
+                    tile.update()
+        elif changed:
+            self._invalidate_tiles()
         deferred = self._deferred_mosaic_result
         if deferred is not None and any(future.done() for future in previously_loading):
             if self._request_signature(deferred.request) == self._request_signature(self._current_viewport_request()):
@@ -186,7 +206,7 @@ class PollBackgroundResultsMixin:
         self.errorOccurred.emit(message)
 
     def _apply_mosaic_results(self, *, deadline: float | None = None) -> None:
-        changed = False
+        changed = set()
         for key, (generation, asset_future) in tuple(self._mosaic_futures.items()):
             if deadline is not None and perf_counter() >= deadline:
                 break
@@ -209,7 +229,7 @@ class PollBackgroundResultsMixin:
                 self._mosaic_images.pop(key, None)
                 self._mosaic_images[key] = pixmap
                 _trim_fine_mosaics(self._mosaic_images, self.BASE_TILE_CELLS)
-                changed = True
+                changed.add(key[:3])
                 if self._thumbnail_batch_profile is not None:
                     self._thumbnail_batch_completed += 1
             except MatrixTileNotReady:
@@ -229,7 +249,7 @@ class PollBackgroundResultsMixin:
                     self._thumbnail_batch_error_types[kind] = self._thumbnail_batch_error_types.get(kind, 0) + 1
                 self._report_matrix_error(exc)
         if changed:
-            self._invalidate_tiles()
+            self._invalidate_mosaic_tiles(changed)
 
     def _schedule_mosaic_retry(self, *, backoff: bool = False, minimum_ms: int = 0) -> None:
         delay = max(minimum_ms, int(getattr(self, "_mosaic_retry_delay_ms", _MOSAIC_RETRY_MS)))

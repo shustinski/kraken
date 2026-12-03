@@ -21,6 +21,8 @@ class FrameMatrixMinimap(QWidget):
     def __init__(self, matrix_view: FrameMatrixView) -> None:
         super().__init__(matrix_view.viewport())
         self._matrix_view = weakref.proxy(matrix_view)
+        self._content = None
+        self._content_key = None
         self.setObjectName("matrixMinimap")
         self.setFixedSize(self.WIDTH, self.HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -39,7 +41,12 @@ class FrameMatrixMinimap(QWidget):
     def apply_kraken_scene_theme(self) -> None:
         self.update()
 
+    def invalidate_content(self) -> None:
+        self._content = None
+        self.update()
+
     def _schedule_content_update(self) -> None:
+        self._content = None
         if not self._content_update_timer.isActive():
             self._content_update_timer.start()
 
@@ -107,23 +114,24 @@ class FrameMatrixMinimap(QWidget):
         painter.setBrush(QColor(scene_color("minimap_matrix")))
         painter.drawRect(matrix)
 
-        scene = self._matrix_view.sceneRect()
-        if not scene.isEmpty():
-            painter.save()
-            painter.setClipRect(matrix)
-            for cell in self._matrix_view._cells.values():
-                thumbnail = cell.thumbnail
-                if thumbnail is None or thumbnail.isNull():
-                    continue
-                frame = self._matrix_view.scene_rect_for_frame(cell.x, cell.y)
-                target = self._map_scene_rect(frame)
-                if not target.isEmpty():
-                    painter.drawPixmap(target, thumbnail, QRectF(thumbnail.rect()))
-            for scene_rect, pixmap in self._layer_tiles():
-                target = self._map_scene_rect(scene_rect)
-                if not target.isEmpty():
-                    painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
-            painter.restore()
+        ratio = self.devicePixelRatioF()
+        key = (
+            self._matrix_view.matrix_size(),
+            self._matrix_view.cell_pitch(),
+            self._matrix_view.cell_size(),
+            self._matrix_view.orientation(),
+            self.size(),
+            ratio,
+        )
+        if self._content is None or self._content_key != key:
+            self._content_key = key
+            self._content = QPixmap(round(self.width() * ratio), round(self.height() * ratio))
+            self._content.setDevicePixelRatio(ratio)
+            self._content.fill(Qt.GlobalColor.transparent)
+            content_painter = QPainter(self._content)
+            self._paint_content(content_painter, matrix)
+            content_painter.end()
+        painter.drawPixmap(0, 0, self._content)
 
         visible = self._map_scene_rect(self._matrix_view.visible_scene_rect())
         if not visible.isEmpty():
@@ -131,6 +139,22 @@ class FrameMatrixMinimap(QWidget):
             painter.setBrush(QColor(37, 99, 235, 75))
             painter.drawRect(visible)
         painter.end()
+
+    def _paint_content(self, painter: QPainter, matrix: QRectF) -> None:
+        scene = self._matrix_view.sceneRect()
+        if not scene.isEmpty():
+            painter.setClipRect(matrix)
+            painter.translate(matrix.topLeft())
+            painter.scale(matrix.width() / scene.width(), matrix.height() / scene.height())
+            painter.translate(-scene.topLeft())
+            for cell in self._matrix_view._cells.values():
+                thumbnail = cell.thumbnail
+                if thumbnail is None or thumbnail.isNull():
+                    continue
+                frame = self._matrix_view.scene_rect_for_frame(cell.x, cell.y)
+                painter.drawPixmap(frame, thumbnail, QRectF(thumbnail.rect()))
+            for scene_rect, pixmap in self._layer_tiles():
+                painter.drawPixmap(scene_rect, pixmap, QRectF(pixmap.rect()))
 
     def _layer_tiles(self) -> tuple[tuple[QRectF, QPixmap], ...]:
         """Loaded mosaic tiles, coarse first, so the whole layer stays visible."""

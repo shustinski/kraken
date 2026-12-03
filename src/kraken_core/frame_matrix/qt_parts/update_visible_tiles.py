@@ -173,6 +173,14 @@ class UpdateVisibleTilesMixin:
         if self.viewport().width() <= 0 or self.viewport().height() <= 0:
             return
         tile_cells = self._effective_tile_cells()
+        # Small graphics items at cell LOD bound the cost of a newly exposed
+        # strip. HTTP mosaic coverage remains independent of this subdivision.
+        if self._cells and getattr(self, "_data_source", None) is None:
+            # Keep the same local buckets through the usual LOD transitions.
+            # A wide overview still groups cells to bound the scene item count.
+            tile_cells = max(self.BASE_TILE_CELLS, tile_cells // 2)
+        elif tile_cells == self.BASE_TILE_CELLS and self.lod_level() is not MatrixLod.OVERVIEW:
+            tile_cells //= 2
         if tile_cells != self._indexed_tile_cells:
             self._rebuild_tile_index(tile_cells)
             self._clear_tiles()
@@ -197,6 +205,7 @@ class UpdateVisibleTilesMixin:
             if key in desired:
                 continue
             item = self._visible_tiles.pop(key)
+            item.release_surfaces()
             self._graphics_scene.removeItem(item)
         for key in desired - self._visible_tiles.keys():
             item = _ViewportTileItem(self, key[0], key[1], tile_cells)
@@ -204,6 +213,11 @@ class UpdateVisibleTilesMixin:
             self._graphics_scene.addItem(item)
 
         lod = self.lod_level()
+        pages = getattr(self, "_raster_pages", None)
+        self._expand_visible_rasters = bool(pages and pages.pages and self._visible_matrix_bounds().frame_count <= 1024)
+        density = self.zoom_factor() * self.viewport().devicePixelRatioF()
+        for item in self._visible_tiles.values():
+            item.configure_cache(self, density, lod)
         if lod is not self._last_lod:
             self._last_lod = lod
             self.lodChanged.emit(lod.value)
@@ -211,25 +225,53 @@ class UpdateVisibleTilesMixin:
 
     def _clear_tiles(self) -> None:
         for item in self._visible_tiles.values():
+            item.release_surfaces()
             self._graphics_scene.removeItem(item)
         self._visible_tiles.clear()
 
-    def _invalidate_tiles(self) -> None:
+    def _invalidate_tiles(self, *, metadata_only=False) -> None:
         if self._indexed_tile_cells == 0:
             self._update_visible_tiles()
+        density = self.zoom_factor() * self.viewport().devicePixelRatioF()
+        lod = self.lod_level()
         for item in self._visible_tiles.values():
-            item.update()
+            changed = item.configure_cache(self, density, lod)
+            if changed or not metadata_only:
+                item.update()
+            item._grid.update()
         overlay = getattr(self, "_selection_overlay", None)
         if overlay is not None:
             overlay.update()
         self.viewport().update()
         for child in self.viewport().children():
             if child.objectName() == "matrixMinimap":
-                child.update()
+                child.invalidate_content()
 
     def _status_color(self, status: str) -> QColor:
         candidate = QColor(self._status_colors.get(status, self._status_colors["empty"]))
         return candidate if candidate.isValid() else QColor("#1f2937")
+
+    def _invalidate_mosaic_tiles(self, changed):
+        size = self._indexed_tile_cells
+        if not size:
+            self._invalidate_tiles()
+            return
+        dirty = set()
+        for x, y, span in changed:
+            if span <= size:
+                dirty.add((x * span // size, y * span // size))
+            else:
+                dirty.update(
+                    (col, row)
+                    for col, row in self._visible_tiles
+                    if col * size // span == x and row * size // span == y
+                )
+        for key in dirty:
+            if (item := self._visible_tiles.get(key)) is not None:
+                item.update()
+        for child in self.viewport().children():
+            if child.objectName() == "matrixMinimap":
+                child.invalidate_content()
 
     def _paint_overview_tile(self, painter: QPainter, tile: _ViewportTileItem) -> None:
         """Far zoom shows the continuous layer image, not one status block per tile."""
@@ -238,6 +280,10 @@ class UpdateVisibleTilesMixin:
             return
         painter.fillRect(tile.boundingRect(), self._status_color("empty"))
         if self._fill_mode == "thumbnail":
+            sheet = self._local_photo_sheet(painter, tile)
+            if sheet is not None:
+                painter.drawPixmap(tile.boundingRect(), sheet, QRectF(sheet.rect()))
+                return
             for cell in self._tile_index.get((tile.tile_x, tile.tile_y), ()):
                 if cell.thumbnail is not None:
                     rect = self._cell_rect(cell.x - 1, self._row_for_y(cell.y))

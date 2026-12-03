@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from typing import TYPE_CHECKING
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from PyQt6.QtCore import QPoint, QPointF, QRectF
 from PyQt6.QtGui import QColor
@@ -79,6 +80,8 @@ class ConstructionMixin:
         self._panning = False
         self._pan_position = QPoint()
         self._visible_tiles: dict[tuple[int, int], _ViewportTileItem] = {}
+        self._local_photo_tiles = OrderedDict()
+        self._local_photo_bytes = 0
         self._tile_index: dict[tuple[int, int], tuple[FrameCellData, ...]] = {}
         self._aggregates: tuple[MatrixAggregate, ...] = ()
         self._indexed_tile_cells = 0
@@ -219,13 +222,16 @@ class ConstructionMixin:
             prepared[(cell.x, cell.y)] = cell
         self._cells = prepared
         self._store_cell_visuals(None)
-        self._indexed_tile_cells = 0
-        self._invalidate_tiles()
+        if self._indexed_tile_cells:
+            self._rebuild_tile_index(self._indexed_tile_cells)
+        self._invalidate_tiles(metadata_only=True)
         self._emit_cells_changed()
 
     def set_aggregates(self, aggregates: Iterable[MatrixAggregate]) -> None:
-        self._aggregates = tuple(aggregates)
-        self._invalidate_tiles()
+        updated = tuple(aggregates)
+        if updated != self._aggregates:
+            self._aggregates = updated
+            self._invalidate_tiles()
 
     def update_cells(self, cells: Iterable[FrameCellData]) -> None:
         changed_tiles: dict[tuple[int, int], list[FrameCellData]] = {}
@@ -237,6 +243,7 @@ class ConstructionMixin:
             if self._indexed_tile_cells:
                 key = ((cell.x - 1) // self._indexed_tile_cells, self._row_for_y(cell.y) // self._indexed_tile_cells)
                 changed_tiles.setdefault(key, []).append(cell)
+        old_span = self._time_span
         self._store_cell_visuals(changed)
         if self._indexed_tile_cells:
             for key, replacements in changed_tiles.items():
@@ -245,13 +252,17 @@ class ConstructionMixin:
                 self._tile_index[key] = tuple(indexed.values())
                 tile = self._visible_tiles.get(key)
                 if tile is not None:
+                    tile.configure_cache(
+                        self, self.zoom_factor() * self.viewport().devicePixelRatioF(), self.lod_level()
+                    )
+                    tile._grid.update()
                     for cell in replacements:
                         column = cell.x - 1
                         row = self._row_for_y(cell.y)
                         tile.update(
                             self._cell_rect(column, row).adjusted(-4.0, -4.0, 4.0, 4.0)
                         )
-        else:
+        if not self._indexed_tile_cells or (self._time_span != old_span and "time" in (self._fill_mode, self._border_mode)):
             self._invalidate_tiles()
         self._emit_cells_changed()
 

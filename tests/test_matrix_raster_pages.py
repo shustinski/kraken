@@ -529,3 +529,24 @@ def test_sparse_index_can_stage_a_hundred_thousand_frames_in_one_row():
         assert pages.scan_order is order
     finally:
         pages.close()
+
+
+def test_digest_uses_resident_page_index_without_decoding_pixels(monkeypatch):
+    from mmap import mmap
+
+    from PyQt6.QtGui import QImage
+
+    from kraken_core.frame_matrix.qt_parts.raster_pages import RasterPages, _PackedPage
+
+    pages = RasterPages()
+    digest = "a" * 64
+    try:
+        with mmap(-1, 32_400) as pixels:
+            page = _PackedPage(pixels, {(9, 1): (digest, 0, 32_400, 180, QImage.Format.Format_Grayscale8)}, 32_400)
+            pages.pages[1, 0] = page
+            monkeypatch.setattr(page, "decode", lambda: pytest.fail("expanded a page to read its digest"))
+            assert pages.digest(9, 1) == digest
+            assert pages.digest(10, 1) is None
+            assert not pages.recent_pixels
+    finally:
+        pages.close()

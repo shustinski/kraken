@@ -746,3 +746,107 @@ def test_kraken_data_source_does_not_decode_vector_artifact_as_image():
 
     assert result.items[0].asset is None
     assert "SHA-256: cif-artifact" in result.items[0].tooltip
+
+
+@pytest.mark.parametrize("zoom", [0.5, 1.0, 1.5, 2.0])
+def test_pan_reuses_tile_pixels_and_replacing_thumbnail_refreshes_them(qapp, monkeypatch, zoom):
+    view = FrameMatrixView(80, 80)
+    view.resize(400, 280)
+    red = QPixmap(48, 48)
+    red.fill(Qt.GlobalColor.red)
+    green = QPixmap(48, 48)
+    green.fill(Qt.GlobalColor.green)
+    coordinate = (35, 37)
+    view.set_cells([FrameCellData(*coordinate, thumbnail=red)])
+    view.show()
+    try:
+        view.set_zoom_factor(zoom)
+        view.center_on_frame(*coordinate)
+        qapp.processEvents()
+        rect = view.scene_rect_for_frame(*coordinate)
+        point = rect.topLeft() + QPointF(0.7 * rect.width(), 0.7 * rect.height())
+
+        def pixel():
+            return view.viewport().grab().toImage().pixelColor(view.mapFromScene(point))
+
+        assert pixel().red() > 200
+        calls = []
+        original = view._paint_tile_cells
+
+        def observe(painter, tile, lod, exposed):
+            calls.append(tile.boundingRect())
+            original(painter, tile, lod, exposed)
+
+        monkeypatch.setattr(view, "_paint_tile_cells", observe)
+        bar = view.horizontalScrollBar()
+        bar.setValue(bar.value() + 12)
+        qapp.processEvents()
+        assert pixel().red() > 200
+        assert not any(bounds.contains(point) for bounds in calls)
+        view.update_cells([FrameCellData(*coordinate, thumbnail=green)])
+        qapp.processEvents()
+        assert pixel().green() > 200
+    finally:
+        view.close()
+
+
+def test_minimap_reuses_layer_image_until_cells_change(qapp, monkeypatch):
+    view = FrameMatrixView(100, 100)
+    view.resize(480, 320)
+    minimap = FrameMatrixMinimap(view)
+    calls = []
+    original = minimap._paint_content
+
+    def observe(painter, rect):
+        calls.append(rect)
+        original(painter, rect)
+
+    monkeypatch.setattr(minimap, "_paint_content", observe)
+    view.show()
+    try:
+        qapp.processEvents()
+        minimap.grab()
+        count = len(calls)
+        assert count
+        view.center_on_frame(70, 70)
+        qapp.processEvents()
+        minimap.grab()
+        assert len(calls) == count
+        view.set_cells([FrameCellData(70, 70, label="changed")])
+        qapp.processEvents()
+        minimap.grab()
+        assert len(calls) > count
+    finally:
+        view.close()
+
+
+def test_zoom_out_reuses_higher_resolution_tile(qapp, monkeypatch):
+    view = FrameMatrixView(40, 40)
+    view.resize(400, 280)
+    image = QPixmap(32, 32)
+    image.fill(Qt.GlobalColor.green)
+    view.set_cells([FrameCellData(21, 21, thumbnail=image)])
+    view.show()
+    try:
+        view.set_zoom_factor(1.5)
+        view.center_on_frame(21, 21)
+        qapp.processEvents()
+        view.viewport().grab()
+        rect = view.scene_rect_for_frame(21, 21)
+        point = rect.topLeft() + QPointF(rect.width() * 0.7, rect.height() * 0.7)
+        calls = []
+        paint = view._paint_tile_cells
+
+        def observe(painter, tile, lod, exposed):
+            calls.append(tile.boundingRect())
+            paint(painter, tile, lod, exposed)
+
+        monkeypatch.setattr(view, "_paint_tile_cells", observe)
+        view.set_zoom_factor(1.0)
+        view.center_on_frame(21, 21)
+        qapp.processEvents()
+        frame = view.viewport().grab().toImage()
+        assert frame.pixelColor(view.mapFromScene(point)).green() > 200
+        assert not any(bounds.contains(point) for bounds in calls)
+    finally:
+        view.close()

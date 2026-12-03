@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,31 +30,32 @@ _PLACEMENT_CHOICES = (
 
 
 class SendSelectionReviewMixin:
+    def _review_package_path(self, order) -> Path:
+        identity = f"{order.project_id}/{order.id}/{order.assignee_id}"
+        return self.service.data_dir / "review-cache" / sha256(identity.encode()).hexdigest() / "package"
+
     def return_issued_work(self, order) -> None:
-        caches = getattr(self, "_review_package_caches", {})
-        cache = caches.get(str(order.id))
-        if cache is None or not (Path(cache.name) / "package").is_dir():
+        package = self._review_package_path(order)
+        if not package.is_dir():
             self._error("Сначала откройте пакет проверки на этом компьютере")
             return
-        self.load_review_return(str(Path(cache.name) / "package"))
+        self.load_review_return(str(package), discard_after_commit=True)
 
     def _open_server_review_package(self, order) -> None:
-        import tempfile
         from threading import Event
 
         from PyQt6.QtWidgets import QProgressDialog
 
         from kraken_hub.presentation.qt.parts.layer_create_thread import _LayerCreateThread
 
-        caches = getattr(self, "_review_package_caches", None)
-        if caches is None:
-            caches = self._review_package_caches = {}
-        existing = caches.get(str(order.id))
-        if existing is not None and (Path(existing.name) / "package" / "images").is_dir():
-            self._launch_review_package(Path(existing.name) / "package")
+        destination = self._review_package_path(order)
+        if destination.is_dir():
+            self._launch_review_package(destination)
             return
-        cache = tempfile.TemporaryDirectory(prefix="kraken-review-cache-")
-        destination = Path(cache.name) / "package"
+        pending = self.__dict__.setdefault("_review_package_downloads", set())
+        if destination in pending:
+            return
+        pending.add(destination)
         cancelled = Event()
         dialog = QProgressDialog("Загрузка пакета проверки…", "Отмена", 0, 100, self.shell)
         dialog.setWindowTitle("Загрузка проверки")
@@ -83,19 +85,22 @@ class SendSelectionReviewMixin:
 
         def succeeded(package: Path) -> None:
             dialog.close()
-            caches[str(order.id)] = cache
             self._launch_review_package(package)
 
         def failed(message: str) -> None:
             dialog.close()
-            cache.cleanup()
             if not cancelled.is_set():
                 self._error(message)
+
+        def finished() -> None:
+            pending.discard(destination)
+            if workers is not None:
+                workers.discard(worker)
 
         worker.progress.connect(update_progress)
         worker.succeeded.connect(succeeded)
         worker.failed.connect(failed)
-        worker.finished.connect(lambda: workers.discard(worker) if workers is not None else None)
+        worker.finished.connect(finished)
         worker.finished.connect(worker.deleteLater)
         worker.start()
         dialog.show()

@@ -324,16 +324,18 @@ def _apply_minimum_contrast(
     if background_values.size == 0:
         return np.zeros_like(mask)
     background = float(np.median(background_values))
-    gray_float = gray.astype(np.float32, copy=False)
+    levels = np.arange(256, dtype=np.float32)
     # A small blur stabilizes weak, textured conductors.  Keep the stronger of
     # the source and smoothed responses so thin high-contrast traces are not
     # weakened by smoothing.
-    smoothed = cv2.GaussianBlur(gray, (9, 9), 0).astype(np.float32, copy=False)
+    smoothed = cv2.GaussianBlur(gray, (9, 9), 0)
     if polarity == SemPolarity.DARK_FOREGROUND:
-        contrast = np.maximum(background - gray_float, background - smoothed)
+        response = cv2.min(gray, smoothed)
+        contrast = background - levels
     else:
-        contrast = np.maximum(gray_float - background, smoothed - background)
-    return np.where(contrast >= threshold, 255, 0).astype(np.uint8)
+        response = cv2.max(gray, smoothed)
+        contrast = levels - background
+    return cv2.LUT(response, (contrast >= threshold).astype(np.uint8) * 255)
 
 
 def _retain_seeded_contrast_components(
@@ -345,19 +347,18 @@ def _retain_seeded_contrast_components(
     """Keep weak-contrast regions connected to a reliable segmentation seed."""
     candidate = ensure_binary_mask(contrast_mask)
     component_count, labels = cv2.connectedComponents(
-        (candidate > 0).astype(np.uint8),
+        candidate,
         connectivity=8,
     )
     if component_count <= 1:
         return candidate
     seed_counts = np.bincount(
-        labels.ravel(),
-        weights=(ensure_binary_mask(raw_mask) > 0).ravel(),
+        labels[ensure_binary_mask(raw_mask) != 0],
         minlength=component_count,
     )
     keep = seed_counts >= max(1, int(min_seed_pixels))
     keep[0] = False
-    return np.where(keep[labels], 255, 0).astype(np.uint8)
+    return (keep.astype(np.uint8) * 255)[labels]
 
 
 def build_metal_segmentation_mask_staged(

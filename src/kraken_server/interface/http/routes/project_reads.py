@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+import anyio
 from fastapi import Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -14,6 +15,7 @@ from kraken_server.interface.http.context import HttpContext
 from kraken_server.interface.http.prefix import API_PREFIX
 from kraken_server.interface.http.tile_timing import TIMING
 from kraken_core.frame_matrix import profiling
+from kraken_core.frame_matrix.transport import DETAIL_MEDIA_TYPE, RASTER_STREAM_LIMIT, RASTER_MEDIA_TYPE, pack_details
 from time import perf_counter
 from kraken_server.interface.session import SessionPrincipal
 from kraken_server.services import NotFoundError, ValidationError
@@ -30,9 +32,11 @@ def register(ctx: HttpContext) -> None:
     shared_mutation_actor = ctx.shared_mutation_actor
     project_reader = ctx.project_reader
     command_context = ctx.command_context
+    visible_reads = anyio.CapacityLimiter(6)
 
-    @app.get(f"{API_PREFIX}/projects/{{project_id}}/viewport")
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/viewport", response_model=dict[str, Any])
     def viewport(
+        response: Response,
         project_id: str,
         layer_id: str,
         x1: int,
@@ -41,10 +45,29 @@ def register(ctx: HttpContext) -> None:
         y2: int,
         lod: int = 0,
         include_missing: bool = True,
+        detail_tiles: bool = False,
+        include_previews: bool = True,
+        known_previews: str = Query(default="", max_length=48 * 65),
+        known_prefixes: str = Query(default="", max_length=80 * 25),
+        accept: str = Header(default=""),
         representation_id: list[str] = Query(default=[]),
         _: SessionPrincipal = Depends(project_reader),
-    ) -> dict[str, Any]:
-        return backend.matrix_viewport(
+    ) -> dict[str, Any] | Response:
+        response.headers["Vary"] = "Accept"
+        read_viewport = backend.matrix_viewport
+        options = {}
+        binary = accept == DETAIL_MEDIA_TYPE and getattr(backend, "supports_binary_details", False)
+        if detail_tiles and lod == 0 and (x2 - x1 + 1) * (y2 - y1 + 1) <= (256 if binary else 128):
+            read_viewport = getattr(backend, "matrix_detail_viewport", read_viewport)
+            if known_previews and getattr(backend, "supports_known_previews", False):
+                options["known_previews"] = known_previews
+            if known_prefixes and getattr(backend, "supports_preview_prefixes", False):
+                options["known_prefixes"] = known_prefixes
+            if binary:
+                options["binary_details"] = True
+            if not include_previews and getattr(backend, "supports_separate_raster", False):
+                options["include_previews"] = False
+        payload = read_viewport(
             project_id,
             layer_id=layer_id,
             representation_ids=representation_id,
@@ -54,7 +77,11 @@ def register(ctx: HttpContext) -> None:
             y2=y2,
             lod=lod,
             include_missing=include_missing,
+            **options,
         )
+        if options.get("binary_details"):
+            return Response(content=pack_details(payload), media_type=DETAIL_MEDIA_TYPE, headers={"Vary": "Accept"})
+        return payload
 
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/viewport-mosaic")
     def viewport_mosaic(
@@ -95,6 +122,101 @@ def register(ctx: HttpContext) -> None:
                 result=outcome, bytes=size, ms=(perf_counter() - started) * 1000,
             )
         return Response(content=payload, media_type="image/png")
+
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/matrix-raster-index", response_model=None)
+    def raster_index(
+        project_id: str, layer_id: str, representation_id: list[str] = Query(default=[]),
+        _: SessionPrincipal = Depends(project_reader),
+    ):
+        read = getattr(backend, "matrix_raster_index", None)
+        if read is None:
+            raise NotFoundError("matrix raster pages unavailable")
+        try:
+            return read(project_id, layer_id, representation_id)
+        except MatrixTileNotReady:
+            return Response(status_code=202)
+
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/matrix-raster-page")
+    def raster_page(
+        project_id: str,
+        layer_id: str,
+        column: int = Query(ge=0),
+        row: int = Query(ge=0),
+        packed_pixels: bool = False,
+        representation_id: list[str] = Query(default=[]),
+        _: SessionPrincipal = Depends(project_reader),
+    ) -> Response:
+        read = getattr(backend, "matrix_raster_page", None)
+        if read is None:
+            raise NotFoundError("matrix raster pages unavailable")
+        try:
+            page = read(project_id, layer_id, representation_id, column, row, packed_pixels=packed_pixels)
+        except MatrixTileNotReady:
+            return Response(status_code=202)
+        return Response(page, media_type=RASTER_MEDIA_TYPE)
+
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/matrix-raster-pages")
+    def raster_pages(
+        project_id: str, layer_id: str, page: list[str] = Query(min_length=1, max_length=RASTER_STREAM_LIMIT),
+        representation_id: list[str] = Query(default=[]), _: SessionPrincipal = Depends(project_reader),
+        compact: bool = False,
+    ) -> Response:
+        read = getattr(backend, "matrix_raster_pages", None)
+        if read is None:
+            raise NotFoundError("Matrix raster batches unavailable")
+        try:
+            coordinates = tuple(tuple(map(int, value.split(","))) for value in page)
+            if any(len(point) != 2 or min(point) < 0 or max(point) > 2**31 - 1 for point in coordinates):
+                raise ValueError("Invalid raster page coordinates")
+            if len(set(coordinates)) != len(coordinates):
+                raise ValueError("Repeated raster page")
+        except ValueError as exc:
+            raise ValidationError("Invalid raster page coordinates") from exc
+        options = {"compact": True} if compact else {}
+        return StreamingResponse(read(project_id, layer_id, representation_id, coordinates, **options),
+                                 media_type="application/octet-stream")
+
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/matrix-raster-window")
+    async def raster_window(
+        project_id: str, layer_id: str, page: list[str] = Query(min_length=1, max_length=32),
+        representation_id: list[str] = Query(default=[]), authorization: str | None = Header(default=None),
+        compact: bool = False,
+        neighbors: bool = False,
+    ) -> Response:
+        from kraken_core.frame_matrix.transport import WINDOW_CELL_LIMIT
+
+        masks = {}
+        try:
+            for value in page:
+                x, y, bits = value.split(",")
+                key = int(x), int(y)
+                if min(key) < 0 or max(key) >= 2**31 or not 1 <= len(bits) <= 16 or key in masks:
+                    raise ValueError
+                mask = int(bits, 16)
+                if mask <= 0:
+                    raise ValueError
+                masks[key] = mask
+            if sum(mask.bit_count() for mask in masks.values()) > WINDOW_CELL_LIMIT:
+                raise ValueError
+        except ValueError as exc:
+            raise ValidationError("Invalid raster window") from exc
+        options = {"compact": True} if compact else {}
+        if neighbors:
+            options["neighbors"] = True
+        def authorized_pixels():
+            # Use the same session and membership checks as every project read.
+            # Keep them and the file read in one worker so a camera jump does
+            # not rejoin the background request queue between checks.
+            project_reader(project_id, ctx.principal(authorization))
+            read = getattr(backend, "matrix_raster_window", None)
+            if read is None:
+                raise NotFoundError("Matrix raster windows unavailable")
+            try:
+                return read(project_id, layer_id, representation_id, masks, **options)
+            except MatrixTileNotReady as exc:
+                raise ctx.HTTPException(503, detail="Raster view is being refreshed", headers={"Retry-After": "1"}) from exc
+
+        return Response(await anyio.to_thread.run_sync(authorized_pixels, limiter=visible_reads), media_type=RASTER_MEDIA_TYPE)
 
     @app.post(f"{API_PREFIX}/projects/{{project_id}}/thumbnails/regenerate", status_code=202)
     def regenerate_thumbnails(

@@ -14,7 +14,7 @@ from kraken_hub.presentation.qt.manager_app import (
     DesktopController,
 )
 
-def test_review_return_preview_is_resizable(qapp, monkeypatch) -> None:
+def test_review_return_preview_is_resizable(qapp, qtbot, monkeypatch) -> None:
     controller = object.__new__(DesktopController)
     controller.shell = QWidget()
     controller.session = SimpleNamespace(principal=object())
@@ -35,6 +35,7 @@ def test_review_return_preview_is_resizable(qapp, monkeypatch) -> None:
 
     controller.service = Service()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args: "review")
+    inspected = []
 
     def inspect_preview(dialog: QDialog) -> QDialog.DialogCode:
         assert dialog.minimumWidth() == 560
@@ -51,14 +52,17 @@ def test_review_return_preview_is_resizable(qapp, monkeypatch) -> None:
             table.horizontalHeader().sectionResizeMode(0)
             is QHeaderView.ResizeMode.Stretch
         )
+        inspected.append(True)
         return QDialog.DialogCode.Rejected
 
     monkeypatch.setattr(QDialog, "exec", inspect_preview)
 
     controller.load_review_return()
+    qtbot.waitUntil(lambda: bool(inspected))
+    qtbot.waitUntil(lambda: not controller._background_workers)
 
 def test_review_return_without_changed_files_refreshes_current_matrix(
-    qapp, monkeypatch
+    qapp, qtbot, monkeypatch
 ) -> None:
     controller = object.__new__(DesktopController)
     controller.shell = QWidget()
@@ -91,4 +95,6 @@ def test_review_return_without_changed_files_refreshes_current_matrix(
 
     controller.load_review_return()
 
+    qtbot.waitUntil(lambda: bool(refreshed))
+    qtbot.waitUntil(lambda: not controller._background_workers)
     assert refreshed == [(controller._workspace, "project-1", "layer-1")]

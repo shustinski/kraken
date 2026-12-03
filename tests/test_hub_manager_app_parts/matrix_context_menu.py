@@ -29,7 +29,7 @@ def test_matrix_context_menu_exports_and_opens_vector_properties(qapp) -> None:
     controller.shell = QWidget()
     series = SimpleNamespace(name="frame.cif", representation_id="vector-1")
     version = SimpleNamespace(filename="frame.cif")
-    controller._active_frame_files = lambda _x, _y: (("CIF", series, version),)
+    controller._active_frame_files = lambda _x, _y, *, representation_combo=None: (("CIF", series, version),)
     controller._workspace = SimpleNamespace(
         vector_representation_combo=SimpleNamespace(currentData=lambda: "vector-1"),
     )

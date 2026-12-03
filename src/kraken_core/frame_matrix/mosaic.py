@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import io
+from threading import Lock
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 
 from PIL import Image, UnidentifiedImageError
 
-MOSAIC_EDGE = 256
+# Keep tile coverage stable across zoom levels while sampling at 70% resolution.
+MOSAIC_DISPLAY_EDGE = 256
+MOSAIC_EDGE = 180
 _CACHE_LIMIT = 128
 
 
@@ -40,7 +43,7 @@ def compose_mosaic(
     *,
     width_cells: int,
     height_cells: int,
-    images: Mapping[tuple[int, int], bytes],
+    images: Mapping[tuple[int, int], bytes] | Iterable[tuple[tuple[int, int], bytes]],
     edge: int = MOSAIC_EDGE,
 ) -> bytes:
     """Paste source images into one transparent PNG.
@@ -53,7 +56,7 @@ def compose_mosaic(
     height = max(1, int(height_cells))
     slot = max(1, int(edge) // max(width, height))
     canvas = Image.new("RGBA", (width * slot, height * slot), (0, 0, 0, 0))
-    for (slot_x, slot_y), payload in images.items():
+    for (slot_x, slot_y), payload in (images.items() if isinstance(images, Mapping) else images):
         if not (0 <= int(slot_x) < width and 0 <= int(slot_y) < height) or not payload:
             continue
         try:
@@ -65,7 +68,7 @@ def compose_mosaic(
         top = int(slot_y) * slot + (slot - frame.height) // 2
         canvas.paste(frame, (left, top), frame)
     output = io.BytesIO()
-    canvas.save(output, "PNG")
+    canvas.save(output, "PNG", compress_level=1)
     return output.getvalue()
 
 
@@ -126,19 +129,27 @@ def mosaic_from_cells(
 class MosaicCache:
     """Remember composed tiles until their source revision changes."""
 
-    def __init__(self, limit: int = _CACHE_LIMIT) -> None:
+    def __init__(self, limit: int = _CACHE_LIMIT, *, max_bytes: int | None = None) -> None:
         self._items: OrderedDict[tuple[object, ...], bytes] = OrderedDict()
         self._limit = max(1, int(limit))
+        self._max_bytes = max_bytes
+        self._size = 0
+        self._lock = Lock()
 
     def get(self, key: tuple[object, ...]) -> bytes | None:
-        payload = self._items.get(key)
-        if payload is None:
-            return None
-        self._items.move_to_end(key)
-        return payload
+        with self._lock:
+            payload = self._items.get(key)
+            if payload is not None:
+                self._items.move_to_end(key)
+            return payload
 
     def put(self, key: tuple[object, ...], payload: bytes) -> None:
-        self._items[key] = payload
-        self._items.move_to_end(key)
-        while len(self._items) > self._limit:
-            self._items.popitem(last=False)
+        with self._lock:
+            self._size -= len(self._items.pop(key, b""))
+            if self._max_bytes is not None and len(payload) > self._max_bytes:
+                return
+            self._items[key] = payload
+            self._size += len(payload)
+            while len(self._items) > self._limit or (self._max_bytes is not None and self._size > self._max_bytes):
+                _, removed = self._items.popitem(last=False)
+                self._size -= len(removed)

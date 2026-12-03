@@ -30,6 +30,15 @@ class PollBackgroundResultsMixin:
         if self._background_resources.closed:
             return
         deadline = perf_counter() + self._MAX_GUI_POLL_MS / 1000.0
+        previously_loading = tuple(self._raster_pages.windows)
+        if self._raster_pages.poll(self._report_matrix_error):
+            self.viewport().update()
+        deferred = self._deferred_mosaic_result
+        if deferred is not None and any(future.done() for future in previously_loading):
+            if self._request_signature(deferred.request) == self._request_signature(self._current_viewport_request()):
+                self._request_mosaics(deferred)
+            else:
+                self._deferred_mosaic_result = None
         while True:
             try:
                 error = self._background_resources.errors.get_nowait()
@@ -37,7 +46,7 @@ class PollBackgroundResultsMixin:
                 break
             self._report_matrix_error(error)
         future = self._viewport_future
-        if future is not None and future.done():
+        if future is not None and future.done() and self._zoom_destination is None:
             self._viewport_future = None
             completed_signature = self._viewport_future_signature
             self._viewport_future_signature = None
@@ -51,9 +60,20 @@ class PollBackgroundResultsMixin:
                 self._report_matrix_error(exc)
             else:
                 current_signature = self._request_signature(self._current_viewport_request())
-                if result.request.generation == self._viewport_generation and completed_signature == current_signature:
+                cancelled = self._viewport_cancellation is not None and self._viewport_cancellation.cancelled
+                if cancelled and completed_signature == current_signature:
+                    self._viewport_request_deferred = True
+                if (
+                    not cancelled
+                    and result.request.generation == self._viewport_generation
+                    and (completed_signature == current_signature or (
+                        result.detail_tiles and self._overlapping_detail_request(completed_signature, current_signature)
+                    ))
+                ):
                     self._apply_viewport_result(result)
                     self._last_applied_signature = completed_signature
+                    if completed_signature != current_signature:
+                        self._viewport_request_deferred = True
             if self._viewport_request_deferred:
                 self._viewport_request_deferred = False
                 self._request_visible_viewport()
@@ -105,6 +125,7 @@ class PollBackgroundResultsMixin:
                     kind = type(exc).__name__
                     self._thumbnail_batch_error_types[kind] = self._thumbnail_batch_error_types.get(kind, 0) + 1
                 self._report_matrix_error(exc)
+        self._submit_pending_assets(deadline)
         if completed_cells:
             self.update_cells(completed_cells)
             if self._thumbnail_batch_profile is not None:
@@ -114,6 +135,7 @@ class PollBackgroundResultsMixin:
         if (
             batch is not None
             and self._viewport_future is None
+            and not self._pending_assets
             and not self._asset_futures
             and not self._mosaic_futures
             and not batch.has_pending
@@ -139,11 +161,21 @@ class PollBackgroundResultsMixin:
             self._thumbnail_batch_error_types = {}
         if (
             self._viewport_future is None
+            and not self._pending_assets
             and not self._asset_futures
             and not self._mosaic_futures
             and self._thumbnail_batch_profile is None
+            and not self._raster_pages.active
         ):
             self._result_poll_timer.stop()
+        else:
+            # Drain a ready batch promptly while yielding between GUI paint budgets.
+            can_submit = self._pending_assets and len(self._asset_futures) < self._MAX_ASSETS_IN_FLIGHT
+            interval = 1 if can_submit or (processed and self._asset_futures) else 20
+            if self._raster_pages.windows or self._raster_pages.visible.intersection(self._raster_pages.pending):
+                interval = min(interval, 5)
+            if self._result_poll_timer.interval() != interval:
+                self._result_poll_timer.setInterval(interval)
 
     def _report_matrix_error(self, error: BaseException | str) -> None:
         message = str(error)
@@ -189,7 +221,7 @@ class PollBackgroundResultsMixin:
                 if _transient_mosaic_error(exc):
                     # A busy or restarting server must not leave the matrix half drawn.
                     self._matrix_log.warning("Matrix mosaic request will be retried: %s", exc)
-                    self._schedule_mosaic_retry(backoff=True)
+                    self._schedule_mosaic_retry(backoff=True, minimum_ms=750)
                     continue
                 if self._thumbnail_batch_profile is not None:
                     self._thumbnail_batch_failed += 1
@@ -199,12 +231,12 @@ class PollBackgroundResultsMixin:
         if changed:
             self._invalidate_tiles()
 
-    def _schedule_mosaic_retry(self, *, backoff: bool = False) -> None:
-        delay = int(getattr(self, "_mosaic_retry_delay_ms", _MOSAIC_RETRY_MS))
-        if backoff:
-            self._mosaic_retry_delay_ms = min(_MOSAIC_RETRY_MAX_MS, delay * 2)
+    def _schedule_mosaic_retry(self, *, backoff: bool = False, minimum_ms: int = 0) -> None:
+        delay = max(minimum_ms, int(getattr(self, "_mosaic_retry_delay_ms", _MOSAIC_RETRY_MS)))
         if getattr(self, "_mosaic_retry_scheduled", False):
             return
+        if backoff:
+            self._mosaic_retry_delay_ms = min(_MOSAIC_RETRY_MAX_MS, delay * 2)
         if profiling.enabled("matrix_tile_timing"):
             futures = getattr(self, "_mosaic_futures", {})
             profiling.timing(
@@ -238,22 +270,24 @@ class PollBackgroundResultsMixin:
 
     def _retry_mosaics(self) -> None:
         self._mosaic_retry_scheduled = False
-        items = getattr(self, "_mosaic_source_items", ())
-        if not items or self._mosaic_loader() is None:
+        if self._background_resources.closed:
             return
-        profiling.timing("matrix_tile_timing", "retry_sent", side="client", frames=len(items))
-
-        class _Pending:
-            def __init__(self, pending, revision: str) -> None:
-                self.items = pending
-                self.source_revision = revision
-
-        self._request_mosaics(_Pending(items, str(getattr(self, "_mosaic_revision", "") or "")))
+        # A ready notice can arrive during zoom or pan, before the metadata
+        # for the new viewport. Reusing the old cells at the new zoom can
+        # enqueue detailed tiles for the entire previous overview.
+        if self._last_applied_signature != self._request_signature(self._current_viewport_request()):
+            return
+        load_mosaic = self._mosaic_loader()
+        if not self._mosaic_requested or load_mosaic is None or self._thumbnail_cache is None:
+            return
+        wanted = {(x, y) for x, y, *_ in self._mosaic_requested}
+        profiling.timing("matrix_tile_timing", "retry_sent", side="client", tiles=len(wanted))
+        self._request_mosaic_tiles(wanted, self._mosaic_requested_cells, self._mosaic_revision, load_mosaic)
         self._result_poll_timer.start()
 
 
 _FINE_MOSAIC_LIMIT = 384
-_MOSAIC_RETRY_MS = 750
+_MOSAIC_RETRY_MS = 50
 _MOSAIC_RETRY_MAX_MS = 30000
 
 

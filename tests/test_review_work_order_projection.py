@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from kraken_manager.infrastructure.projections import rebuild_filesystem_index
+from kraken_manager.domain.project import RepresentationKind
 from tests.test_work_orders import _project_with_frames, _service
 
 
@@ -62,6 +63,16 @@ def test_new_review_overrides_completed_matrix_marker(tmp_path):
         principal=owner.principal, batch=first_batch, source=Path(first.destination), idempotency_key='return',
     )
     assert next(cell for cell in service.frame_cells(project.id, layer.id, vectors.id) if cell.x == 1).review_status == 'checked'
+    updated = tmp_path / 'updated'
+    updated.mkdir()
+    (updated / '1_1.cif').write_text('DS 1 1 1;\nL M1;\nB 10 10 0 0;\nDF;\nE\n')
+    service.commit_managed_import(
+        principal=owner.principal, project=service.get_project(project.id), layer=service.list_layers(project.id)[0],
+        representation=vectors,
+        plan=service.plan_import_directory(project=project, directory=updated, kind=RepresentationKind.VECTOR),
+        idempotency_key='replace-cif',
+    )
+    assert next(cell for cell in service.frame_cells(project.id, layer.id, vectors.id) if cell.x == 1).review_status == 'not_checked'
     second = issue('second')
     assert second.id != first.id
     assert next(cell for cell in service.frame_cells(project.id, layer.id, vectors.id) if cell.x == 1).review_status == 'in_review'

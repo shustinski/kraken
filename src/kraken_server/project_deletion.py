@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from dataclasses import dataclass, field
 from uuid import uuid4
 from functools import wraps
 
@@ -117,11 +119,15 @@ def wait_for_lock(connection, key: str, *, shared: bool = False, timeout: float 
         sleep(interval)
 
 
+_requests = request_table()
+_blocked_project = sa.select(_requests.c.request_id).where(
+    _requests.c.project_id == sa.bindparam("project_id"),
+    _requests.c.state.in_(("deleting", "failed", "deleted")),
+).limit(1)
+
+
 def ensure_available(connection, project_id: str) -> None:
-    table = request_table()
-    blocked = connection.execute(sa.select(table.c.request_id).where(
-        table.c.project_id == project_id, table.c.state.in_(("deleting", "failed", "deleted")),
-    )).first()
+    blocked = connection.execute(_blocked_project, {"project_id": project_id}).first()
     if blocked:
         raise ConflictError("Проект удаляется или уже удалён администратором")
 
@@ -214,12 +220,68 @@ class DeletionRequests:
                 raise ConflictError("Заявка уже обработана")
 
 
+@dataclass(eq=False)
+class _ReadBarrier:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    started: float = field(default_factory=time.monotonic)
+    requests: int = 0
+    guard: AbstractContextManager | None = None
+
+
 class ProjectOperationMiddleware:
     """Hold the barrier until the entire response/stream has completed."""
 
     def __init__(self, app, engine) -> None:
+        import anyio
+
         self.app = app
         self.engine = _gate_engine(engine.url)
+        self._readers: dict[str, _ReadBarrier] = {}
+        self._barrier_slots = anyio.CapacityLimiter(max(1, self.engine.pool.size() * 2))
+
+    @asynccontextmanager
+    async def _barrier(self, project, *, share):
+        import anyio
+
+        if not share:
+            guard = operation(self.engine, project)
+            await anyio.to_thread.run_sync(guard.__enter__)
+            try:
+                yield
+            finally:
+                with anyio.CancelScope(shield=True):
+                    await anyio.to_thread.run_sync(guard.__exit__, None, None, None)
+            return
+        # Concurrent matrix reads need the same shared PostgreSQL locks. The
+        # connection is only used on entry and exit, never by the readers.
+        lease = self._readers.get(project)
+        if lease is None or time.monotonic() - lease.started >= 0.25:
+            lease = _ReadBarrier()
+            self._readers[project] = lease
+        lease.requests += 1
+        try:
+            async with lease.lock:
+                if lease.guard is None:
+                    await self._barrier_slots.acquire_on_behalf_of(lease)
+                    try:
+                        guard = operation(self.engine, project)
+                        await anyio.to_thread.run_sync(guard.__enter__)
+                        lease.guard = guard
+                    except BaseException:
+                        self._barrier_slots.release_on_behalf_of(lease)
+                        raise
+            yield
+        finally:
+            lease.requests -= 1
+            if not lease.requests:
+                if self._readers.get(project) is lease:
+                    del self._readers[project]
+                if lease.guard is not None:
+                    try:
+                        with anyio.CancelScope(shield=True):
+                            await anyio.to_thread.run_sync(lease.guard.__exit__, None, None, None)
+                    finally:
+                        self._barrier_slots.release_on_behalf_of(lease)
 
     async def __call__(self, scope, receive, send) -> None:
         import anyio
@@ -256,9 +318,13 @@ class ProjectOperationMiddleware:
         if project_id is None and not creating:
             await self.app(scope, receive, send)
             return
-        guard = operation(self.engine, None if project_id is None else str(project_id))
+        matrix_read = scope["method"] == "GET" and len(path) == 6 and path[3] == "projects" and path[5] in {
+            "viewport", "viewport-mosaic", "matrix-raster-index", "matrix-raster-window",
+            "matrix-raster-page", "matrix-raster-pages",
+        }
+        guard = self._barrier(project_id, share=matrix_read)
         try:
-            await anyio.to_thread.run_sync(guard.__enter__)
+            await guard.__aenter__()
         except ConflictError as exc:
             await JSONResponse({"detail": str(exc)}, status_code=409)(scope, receive, send)
             return
@@ -269,5 +335,4 @@ class ProjectOperationMiddleware:
             finally:
                 _STORAGE_GUARDS.reset(token)
         finally:
-            with anyio.CancelScope(shield=True):
-                await anyio.to_thread.run_sync(lambda: guard.__exit__(None, None, None))
+            await guard.__aexit__(None, None, None)

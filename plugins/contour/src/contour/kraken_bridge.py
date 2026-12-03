@@ -380,6 +380,16 @@ class ContourKrakenSession:
                 )
 
             batch_progress.connect(publish_batch_progress)
+            batch_finished = getattr(window._widget, "batchFinished", None)
+            if batch_finished is not None:
+                def publish_final_progress() -> None:
+                    nonlocal last_progress_write
+                    resume = getattr(window._widget, "_managed_batch_resume", None)
+                    if resume is not None:
+                        last_progress_write = float("-inf")
+                        publish_batch_progress(len(resume.completed()), resume.total)
+
+                batch_finished.connect(publish_final_progress)
         # Staging names contain coordinates, not unique numeric frame suffixes.
         # Always use the manifest identity, including for local Agent jobs.
         if self.input_paths:

@@ -11,6 +11,7 @@ from .models import MatrixItem
 
 
 class HeatmapLayerRenderer:
+    metadata_keys = frozenset({"heatmap_value"})
     fingerprint = "heatmap-v2"
 
     def render(self, item: MatrixItem, context) -> None:
@@ -48,6 +49,7 @@ class HeatmapLayerRenderer:
 
 
 class StateMarkerLayerRenderer:
+    metadata_keys = frozenset({"excluded", "reference", "processing"})
     fingerprint = "state-markers-v1"
 
     def render(self, item: MatrixItem, context) -> None:
@@ -74,6 +76,7 @@ class StateMarkerLayerRenderer:
 
 
 class ManagementLayerRenderer:
+    metadata_keys = frozenset({"management_color", "recommended"})
     fingerprint = "management-v1"
 
     def render(self, item: MatrixItem, context) -> None:
@@ -95,6 +98,7 @@ class ManagementLayerRenderer:
 
 
 class GridInspectionLayerRenderer:
+    metadata_keys = frozenset({"anomaly_regions"})
     fingerprint = "grid-inspection-v1"
 
     def render(self, item: MatrixItem, context) -> None:
@@ -121,6 +125,7 @@ class GridInspectionLayerRenderer:
 
 
 class SubcellGridLayerRenderer:
+    metadata_keys = frozenset({"subcells"})
     fingerprint = "subcell-grid-v1"
 
     def render(self, item: MatrixItem, context) -> None:

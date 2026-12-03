@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
+import contour.vision.metal_recovery.gradient_watershed as watershed_module
 import contour.vision.metal_recovery.seeded_segmentation as seeded_module
 from contour.vision.metal_recovery.gradient_watershed import (
     ConductorSeeds,
@@ -32,6 +33,43 @@ from contour.vision.metal_recovery.segmentation import (
 SUBSTRATE = 40
 FILL = 75
 RIM = 220
+
+
+@pytest.mark.parametrize("width", [1, 2, 7, 101, 1024])
+def test_uint8_histogram_span_matches_numpy_percentiles(width):
+    image = np.random.default_rng(width).integers(0, 256, (3, width), dtype=np.uint8)
+    p1, p99 = np.percentile(image, (1.0, 99.0))
+    assert watershed_module._robust_intensity_span(image) == p99 - p1
+
+
+def test_seed_presence_gate_skips_spatial_analysis_when_histogram_is_sufficient(monkeypatch):
+    image = np.zeros((64, 64), dtype=np.uint8)
+    image[:, 32:] = 255
+    expected = build_conductor_seeds(image, GradientWatershedConfig(), check_presence=False)
+
+    def unexpected_analysis(*_args):
+        pytest.fail("The histogram already establishes metal presence")
+
+    monkeypatch.setattr(watershed_module, "_analyze_smoothed_metal_presence", unexpected_analysis)
+    result = build_conductor_seeds(image, GradientWatershedConfig())
+    assert result is not None and expected is not None
+    np.testing.assert_array_equal(result.core_seeds, expected.core_seeds)
+    np.testing.assert_array_equal(result.groove_seeds, expected.groove_seeds)
+
+
+def test_weak_core_skips_ring_work_when_no_component_can_pass_geometry(monkeypatch):
+    image = np.zeros((48, 48), dtype=np.uint8)
+    image[10:20, 10] = 200  # Too narrow even though the contrast is high.
+    image[30, 30] = 200
+
+    def unexpected_dilation(*_args, **_kwargs):
+        pytest.fail("No candidate needs a contrast ring")
+
+    monkeypatch.setattr(cv2, "dilate", unexpected_dilation)
+    result = watershed_module._isolated_weak_core_seeds(
+        image, weak_level=100, min_contrast=15, max_standard_deviation=15, probe_px=2,
+    )
+    assert not result.any()
 
 # Synthetic regression images were authored for these parameters. Keep their
 # contrast assumptions independent of changes to the shipped SEM preset.

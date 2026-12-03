@@ -6,10 +6,12 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 
 from kraken_hub.infrastructure.remote.parts.issue_work import IssueWorkMixin
+from kraken_hub.infrastructure.remote.parts.export_review_batch import ExportReviewBatchMixin
 from kraken_manager.domain.work_orders import WorkOrder
 from tests.test_work_orders import _project_with_frames, _service
 
@@ -73,6 +75,25 @@ def test_external_remote_review_is_signed_and_links_issued_review_batch(remote):
     expected = {item['relative_path'] for item in manifest['files']}
     actual = {path.relative_to(package).as_posix() for path in package.rglob('*') if path.is_file()}
     assert actual == expected | {'kraken-review.json', 'kraken-review.sig'}
+
+
+def test_review_return_upload_omits_source_images(remote):
+    client, service, project, arguments, _requested = remote
+    order = client.issue_work(kind='vector_review', **arguments)
+    batch = service._projection(project.id).get_review_batch(order.related_batch_id)
+
+    def inspect_upload(_path, *, source, **_kwargs):
+        with ZipFile(source) as archive:
+            names = set(archive.namelist())
+        assert {'kraken-review.json', 'kraken-review.sig'} <= names
+        assert len([name for name in names if name.startswith('vectors/')]) == 1
+        assert not any(name.startswith('images/') for name in names)
+        return {}
+
+    sender = ExportReviewBatchMixin()
+    sender.auth = SimpleNamespace(access_token='test')
+    sender._http = SimpleNamespace(upload=inspect_upload)
+    sender._upload_review_return(order.destination, batch, operation='commit', idempotency_key='return')
 
 
 def test_external_review_registration_failure_cancels_batch(remote):

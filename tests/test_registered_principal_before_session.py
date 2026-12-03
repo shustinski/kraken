@@ -38,6 +38,32 @@ class _TokenLog:
         return getattr(self._resolver, name)
 
 
+def test_current_local_session_reads_without_reprovisioning_and_observes_changes(database, monkeypatch):
+    from kraken_server.composition import _local_directory_current
+
+    services, accounts, _, _ = database
+    user = accounts.create_account("reader", "Reader", "password")
+    session = accounts.authenticate(user.username, "password")
+    def ready(account):
+        return _local_directory_current(services.engine, account)
+
+    resolver = HybridSessionResolver(accounts, services.identities, None,
+                                     performers=PostgresPerformerStore(services.engine),
+                                     local_directory_current=ready)
+    assert not ready(user)
+    assert resolver(session.token).principal_id == user.account_id
+    assert ready(user)
+    with monkeypatch.context() as patch:
+        patch.setattr(resolver, "provision_local_account", lambda _: pytest.fail("write during steady-state read"))
+        assert resolver(session.token).principal_id == user.account_id
+    accounts.grant_global_role(user.account_id, "server_admin")
+    assert not ready(user)
+    assert resolver(session.token).principal_id == user.account_id
+    assert ready(user)
+    accounts.revoke_session(session.token)
+    assert resolver(session.token) is None
+
+
 def test_owner_grants_viewer_before_the_new_account_calls_the_api(database) -> None:
     services, accounts, owner, _config = database
     services.accounts = accounts

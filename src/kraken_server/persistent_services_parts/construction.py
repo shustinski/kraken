@@ -66,6 +66,8 @@ class ConstructionMixin:
         self.derived_root = derived_root
         self.recovery_roots_required = recovery_roots_required
         self.projections = PostgresProjectionStore(engine)
+        from kraken_server.matrix_viewport_cache import MatrixViewportCache
+        self._detail_metadata = MatrixViewportCache() if engine.dialect.name == "postgresql" else None
         self.events = PostgresEventStore(engine)
         self.identities = PostgresIdentityAclStore(engine)
         self.commands = ProjectCommandService(

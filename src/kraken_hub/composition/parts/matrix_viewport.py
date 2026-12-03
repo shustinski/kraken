@@ -28,6 +28,12 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class MatrixViewportMixin:
+    supports_known_previews = True
+    supports_preview_prefixes = True
+
+    def matrix_detail_viewport(self, project_id: ProjectId | str, **options):
+        return self.matrix_viewport(project_id, detail_tiles=True, **options)
+
     def matrix_viewport(
         self,
         project_id: ProjectId | str,
@@ -40,6 +46,9 @@ class MatrixViewportMixin:
         y2: int,
         lod: int = 0,
         include_missing: bool = True,
+        detail_tiles: bool = False,
+        known_previews: str = "",
+        known_prefixes: str = "",
     ) -> dict[str, Any]:
         """Return sparse cells or aggregate buckets for a visible matrix region."""
 
@@ -52,11 +61,11 @@ class MatrixViewportMixin:
             raise ValueError("LOD must be between 0 and 24")
 
         identifiers = tuple(str(value) for value in representation_ids if str(value))
-        representations = {
-            str(value.id): value
-            for value in self.list_representations(project.id, LayerId(str(layer_id)))
-            if not identifiers or str(value.id) in identifiers
-        }
+        values = (
+            (self.get_representation(project.id, identifier, layer_id=layer_id) for identifier in identifiers)
+            if identifiers else self.list_representations(project.id, LayerId(str(layer_id)))
+        )
+        representations = {str(value.id): value for value in values if value is not None}
         priority = {
             "empty": 0,
             "image_ready": 1,
@@ -237,6 +246,16 @@ class MatrixViewportMixin:
             "aggregates": tuple(buckets[key] for key in sorted(buckets, key=lambda value: (value[1], value[0]))),
         }
         self._schedule_matrix_tiles(project_id, layer_id, representation_ids, revision)
+        if detail_tiles and lod == 0 and 0 < len(payload["cells"]) <= 256:
+            frames = self._prepared_pyramid(project_id, layer_id, ())
+            known = set(known_previews.split(","))
+            prefixes = set(known_prefixes.split(","))
+            for cell in payload["cells"]:
+                digest = cell.get("asset_sha256")
+                if digest and digest not in known and digest[:24] not in prefixes:
+                    image = frames.frame_tile(cell)
+                    if image:
+                        cell["preview_bytes"] = image
         return payload
 
     def _schedule_matrix_tiles(self, project_id, layer_id, representation_ids, stamp: str) -> None:
@@ -282,8 +301,11 @@ class MatrixViewportMixin:
         project = self.get_project(project_id)
         if project is None:
             raise ValueError("Project does not exist")
-        layers = self.list_layers(project_id)
-        selected = [layer for layer in layers if layer_id is None or str(layer.id) == str(layer_id)]
+        if layer_id is None:
+            selected = self.list_layers(project_id)
+        else:
+            layer = self.get_layer(project_id, layer_id)
+            selected = () if layer is None else (layer,)
         if layer_id is not None and not selected:
             raise ValueError("Layer does not exist")
         for layer in selected:

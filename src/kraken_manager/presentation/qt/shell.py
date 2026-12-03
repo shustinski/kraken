@@ -127,8 +127,6 @@ class ProjectManagerShell(QMainWindow):
         self._sync_status_label.hide()
         self.statusBar().addWidget(self._session_summary_label)
         self.statusBar().addWidget(self._sync_status_label)
-
-        self._build_workspace_menus()
         self._file_imports: dict[str, tuple[str, int]] = {}
         self._file_import_label = QLabel()
         self._file_import_label.setObjectName("fileImportStatus")
@@ -141,6 +139,8 @@ class ProjectManagerShell(QMainWindow):
         self.statusBar().addPermanentWidget(self._file_import_label)
         self.statusBar().addPermanentWidget(self._file_import_progress)
         self._refresh_file_import_status()
+
+        self._build_workspace_menus()
 
         self._register_default_pages()
         self.projectTabs.currentChanged.connect(self._on_project_tab_changed)
@@ -633,10 +633,6 @@ class ProjectManagerShell(QMainWindow):
         label.style().unpolish(label)
         label.style().polish(label)
 
-    def closeEvent(self, event) -> None:  # type: ignore[override]
-        if self.close_guard is not None and not self.close_guard():
-            event.ignore()
-            return
     def begin_file_import(self, operation_id: str, name: str, file_count: int) -> None:
         self._file_imports[operation_id] = (name, file_count)
         self._refresh_file_import_status()
@@ -661,6 +657,10 @@ class ProjectManagerShell(QMainWindow):
         self._file_import_label.setVisible(bool(description))
         self._file_import_progress.setVisible(bool(description))
 
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        if self.close_guard is not None and not self.close_guard():
+            event.ignore()
+            return
         super().closeEvent(event)
 
 

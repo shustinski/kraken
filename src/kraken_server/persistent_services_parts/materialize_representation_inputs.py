@@ -146,7 +146,10 @@ class MaterializeRepresentationInputsMixin:
             # One action: rights are checked once for all frames, not per frame.
             prepared = self._import_frame_artifacts(ImportFrameArtifactsCommand(
                 context=application_context, project_id=project.id, items=tuple(items),
+                on_committed_images=functools.partial(self._prepare_frame_previews, project_id, layer_id),
             ))
+            if prepared:
+                self._prepare_raster_pages(project_id, layer_id, (str(representation.id),))
             return {"prepared_frames": prepared}
         except (OSError, WorkspaceValidationError) as exc:
             raise ValidationError(f"Не удалось подготовить исходные изображения: {exc}") from exc

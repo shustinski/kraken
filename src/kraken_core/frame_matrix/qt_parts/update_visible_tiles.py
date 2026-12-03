@@ -5,7 +5,7 @@ import math
 from PyQt6.QtCore import QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter
 
-from kraken_core.frame_matrix.mosaic import MOSAIC_EDGE
+from kraken_core.frame_matrix.mosaic import MOSAIC_DISPLAY_EDGE
 from kraken_core.frame_matrix.qt_parts.module_state import (
     GridOrientation,
 )
@@ -122,26 +122,27 @@ class UpdateVisibleTilesMixin:
             )
         return FrameSelection(tuple(rectangles))
 
-    def _effective_tile_cells(self) -> int:
-        zoom = max(self.MIN_ZOOM, self.zoom_factor())
+    def _effective_tile_cells(self, zoom: float | None = None) -> int:
+        zoom = max(self.MIN_ZOOM, self.zoom_factor() if zoom is None else zoom)
         required = max(self.BASE_TILE_CELLS, math.ceil(self.TILE_DEVICE_TARGET / (min(self._pitch_x, self._pitch_y) * zoom)))
         return 1 << (required - 1).bit_length()
 
-    def _mosaic_tile_cells(self) -> int:
-        """Mosaic level whose per-cell slot is at least as large as a cell on screen.
+    def _mosaic_tile_cells(self, zoom: float | None = None) -> int:
+        """Select tile coverage from the displayed cell size.
 
         Graphics tiles never drop below ``BASE_TILE_CELLS``, but at close zoom a
         16-cell mosaic gives every frame only a few pixels. Finer mosaics cover
         the same graphics tile in pieces, so the image stays sharp.
         """
 
-        view_cells = self._effective_tile_cells()
+        zoom = self.zoom_factor() if zoom is None else zoom
+        view_cells = self._effective_tile_cells(zoom)
         try:
             ratio = float(self.viewport().devicePixelRatioF())
         except (AttributeError, RuntimeError):
             ratio = 1.0
-        device_cell = min(self._pitch_x, self._pitch_y) * max(self.MIN_ZOOM, self.zoom_factor()) * max(ratio, 1.0)
-        fit = MOSAIC_EDGE / max(device_cell, 1.0e-9)
+        device_cell = min(self._pitch_x, self._pitch_y) * max(self.MIN_ZOOM, zoom) * max(ratio, 1.0)
+        fit = MOSAIC_DISPLAY_EDGE / max(device_cell, 1.0e-9)
         cells = self.FINEST_MOSAIC_CELLS
         while cells * 2 <= fit and cells * 2 <= view_cells:
             cells *= 2
@@ -164,7 +165,7 @@ class UpdateVisibleTilesMixin:
 
     def _run_scheduled_update(self) -> None:
         self._update_scheduled = False
-        if getattr(self, "_zoom_animating", False):
+        if getattr(self, "_zoom_animating", False) and not self._has_zoom_rasters():
             return
         self._update_visible_tiles()
 
@@ -236,6 +237,11 @@ class UpdateVisibleTilesMixin:
         if self._paint_loaded_mosaic(painter, tile):
             return
         painter.fillRect(tile.boundingRect(), self._status_color("empty"))
+        if self._fill_mode == "thumbnail":
+            for cell in self._tile_index.get((tile.tile_x, tile.tile_y), ()):
+                if cell.thumbnail is not None:
+                    rect = self._cell_rect(cell.x - 1, self._row_for_y(cell.y))
+                    painter.drawPixmap(rect, cell.thumbnail, QRectF(cell.thumbnail.rect()))
 
 if TYPE_CHECKING:
     from kraken_core.frame_matrix.qt_parts.viewport_tile_item import FrameCellData

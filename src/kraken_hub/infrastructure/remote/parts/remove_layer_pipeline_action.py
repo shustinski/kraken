@@ -143,6 +143,74 @@ class RemoveLayerPipelineActionMixin:
         )
         return _RemoteHistoryEvent(payload, project_id=str(project_id))
 
+    supports_known_previews = True
+    supports_preview_prefixes = True
+    supports_separate_raster = True
+
+    def matrix_detail_viewport(self, project_id: object, **options):
+        return self.matrix_viewport(project_id, detail_tiles=True, **options)
+
+    def matrix_raster_page(self, project_id, *, layer_id, representation_ids, column, row):
+        from kraken_core.frame_matrix.transport import RASTER_MEDIA_TYPE
+        from kraken_hub.application.remote_error import RemoteServerError
+
+        query = urllib.parse.urlencode(dict(layer_id=layer_id, representation_id=representation_ids,
+                                            column=column, row=row, packed_pixels="true"), doseq=True)
+        try:
+            return self._call("GET", f"/api/v1/projects/{project_id}/matrix-raster-page?{query}", accept=RASTER_MEDIA_TYPE)
+        except RemoteServerError as exc:
+            if exc.status == 404:
+                raise NotImplementedError("Server does not provide raster pages") from exc
+            raise
+
+    def matrix_raster_window(self, project_id, *, layer_id, representation_ids, masks):
+        from kraken_core.frame_matrix.transport import RASTER_MEDIA_TYPE, zstd
+        from kraken_hub.application.remote_error import RemoteServerError
+
+        query = urllib.parse.urlencode({
+            "layer_id": layer_id, "representation_id": representation_ids,
+            "page": [f"{x},{y},{mask:x}" for (x, y), mask in masks.items()],
+            "compact": str(zstd is not None).lower(),
+            "neighbors": "true",
+        }, doseq=True)
+        try:
+            return self._call("GET", f"/api/v1/projects/{project_id}/matrix-raster-window?{query}", accept=RASTER_MEDIA_TYPE)
+        except RemoteServerError as exc:
+            if exc.status == 404:
+                raise NotImplementedError("Server does not provide raster windows") from exc
+            raise
+
+    def matrix_raster_index(self, project_id, *, layer_id, representation_ids):
+        from kraken_hub.application.remote_error import RemoteServerError
+
+        query = urllib.parse.urlencode({"layer_id": layer_id, "representation_id": representation_ids}, doseq=True)
+        try:
+            return self._call("GET", f"/api/v1/projects/{project_id}/matrix-raster-index?{query}")
+        except RemoteServerError as exc:
+            if exc.status == 404:
+                raise NotImplementedError("Server does not provide a raster index") from exc
+            raise
+
+    def iter_matrix_raster_pages(self, project_id, *, layer_id, representation_ids, pages):
+        from kraken_core.frame_matrix.transport import iter_raster_packets, zstd
+        from kraken_hub.application.remote_error import RemoteServerError
+
+        query = urllib.parse.urlencode({
+            "layer_id": layer_id, "representation_id": representation_ids, "page": [f"{x},{y}" for x, y in pages],
+            "compact": str(zstd is not None).lower(),
+        }, doseq=True)
+        role = getattr(self, "acting_role", None)
+        chunks = self._http.iter_bytes(f"/api/v1/projects/{project_id}/matrix-raster-pages?{query}",
+                     token=self.auth.access_token, headers={"X-Kraken-Role": str(role)} if role else None)
+        try:
+            yield from iter_raster_packets(chunks, pages)
+        except RemoteServerError as exc:
+            if exc.status == 404:
+                raise NotImplementedError("Server does not provide raster batches") from exc
+            raise
+        finally:
+            chunks.close()
+
     def matrix_viewport(
         self,
         project_id: object,
@@ -155,6 +223,10 @@ class RemoveLayerPipelineActionMixin:
         lod: int = 0,
         representation_ids: object = (),
         include_missing: bool = True,
+        detail_tiles: bool = False,
+        known_previews: str = "",
+        known_prefixes: str = "",
+        include_previews: bool = True,
     ) -> Mapping[str, object]:
         query = urllib.parse.urlencode(
             [
@@ -165,13 +237,16 @@ class RemoveLayerPipelineActionMixin:
                 ("y2", str(y2)),
                 ("lod", str(lod)),
                 ("include_missing", "true" if include_missing else "false"),
+                *([("detail_tiles", "true")] if detail_tiles else []),
+                *([("include_previews", "false")] if not include_previews else []),
+                *([("known_previews", known_previews)] if known_previews else []),
+                *([("known_prefixes", known_prefixes)] if known_prefixes else []),
                 *[("representation_id", str(value)) for value in representation_ids],
             ]
         )
-        return self._call(
-            "GET",
-            f"/api/v1/projects/{project_id}/viewport?{query}",
-        )
+        from kraken_core.frame_matrix.transport import DETAIL_MEDIA_TYPE
+        return self._call("GET", f"/api/v1/projects/{project_id}/viewport?{query}",
+                          **({"accept": DETAIL_MEDIA_TYPE} if detail_tiles else {}))
 
     def matrix_mosaic(
         self,

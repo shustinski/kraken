@@ -141,6 +141,48 @@ class DualCatalogService(ProjectApplication):
     def _project_operations(self, project_id: object) -> ProjectOperations:
         return self._backend(project_id)
 
+    supports_known_previews = True
+    supports_preview_prefixes = True
+    supports_separate_raster = True
+
+    def matrix_detail_viewport(self, project_id, *, known_previews="", known_prefixes="", **options):
+        backend = self._backend(project_id)
+        detail = getattr(backend, "matrix_detail_viewport", None)
+        if not getattr(backend, "supports_separate_raster", False):
+            options.pop("include_previews", None)
+        if detail is None:
+            return backend.matrix_viewport(project_id, **options)
+        if known_previews and getattr(backend, "supports_known_previews", False):
+            options["known_previews"] = known_previews
+        if known_prefixes and getattr(backend, "supports_preview_prefixes", False):
+            options["known_prefixes"] = known_prefixes
+        return detail(project_id, **options)
+
+    def matrix_raster_page(self, project_id, **options):
+        backend = self._backend(project_id)
+        read = getattr(backend, "matrix_raster_page", None)
+        if read is None:
+            raise NotImplementedError("Backend does not provide raster pages")
+        return read(project_id, **options)
+
+    def matrix_raster_index(self, project_id, **options):
+        read = getattr(self._backend(project_id), "matrix_raster_index", None)
+        if read is None:
+            raise NotImplementedError("Backend does not provide a raster index")
+        return read(project_id, **options)
+
+    def matrix_raster_window(self, project_id, **options):
+        read = getattr(self._backend(project_id), "matrix_raster_window", None)
+        if read is None:
+            raise NotImplementedError("Backend does not provide raster windows")
+        return read(project_id, **options)
+
+    def iter_matrix_raster_pages(self, project_id, **options):
+        read = getattr(self._backend(project_id), "iter_matrix_raster_pages", None)
+        if read is None:
+            raise NotImplementedError("Backend does not provide raster batches")
+        return read(project_id, **options)
+
     def _local_operations(self, project_id: object, operation: str):
         if self.is_remote_project(project_id):
             raise RemoteServerError(

@@ -41,6 +41,14 @@ def test_preparation_uses_a_few_transactions_for_many_frames(tmp_path) -> None:
     result = server.materialize_representation_inputs(str(project.id), str(layer.id), str(representation.id), context)
 
     assert result == {"prepared_frames": 24}
+    from unittest.mock import patch
+    from kraken_core.frame_matrix.transport import unpack_details
+
+    frames = server._prepared_pyramid(str(project.id), str(layer.id), ())
+    with patch.object(frames, "frame_pixels", side_effect=AssertionError("Page was not prepared during import")):
+        page = server.matrix_raster_page(str(project.id), str(layer.id), (str(representation.id),), 0, 0,
+                                        packed_pixels=True)
+    assert len(unpack_details(page)["cells"]) == 24
     assert counter["units_of_work"] <= 3
     cells = local.frame_cells(project.id, layer.id, representation.id)
     assert len(cells) == 24 and all(cell.sha256 for cell in cells)

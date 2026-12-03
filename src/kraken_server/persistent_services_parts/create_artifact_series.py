@@ -1,5 +1,6 @@
 """persistent_services: create artifact series."""
 from __future__ import annotations
+import logging
 import threading
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -195,6 +196,7 @@ class CreateArtifactSeriesMixin:
                 self._managed_artifact_command(project_id, series_id, payload, context),
                 chunks,
             )
+            self._prepare_version_preview(project_id, value)
             return encode_model(value)
         except Exception as exc:
             self._translate_lifecycle_error(exc)
@@ -233,10 +235,22 @@ class CreateArtifactSeriesMixin:
                 self._managed_artifact_command(project_id, series_id, payload, context),
                 stored=StoredContent(blob=reference, already_existed=True),
             )
+            self._prepare_version_preview(project_id, value)
             return encode_model(value)
         except Exception as exc:
             self._translate_lifecycle_error(exc)
             raise AssertionError("unreachable")
+
+    def _prepare_version_preview(self, project_id: str, version: ArtifactVersion) -> None:
+        if version.blob is None or not version.media_type.startswith("image/"):
+            return
+        try:
+            series = self.projections.get_artifact_series(version.series_id)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not locate layer for committed image %s", version.id)
+            return
+        if series is not None and series.frame_id is not None and series.layer_id is not None:
+            self._prepare_frame_previews(project_id, str(series.layer_id), (version.blob.sha256,))
 
     def _managed_artifact_command(
         self,

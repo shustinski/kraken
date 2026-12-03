@@ -39,24 +39,53 @@ class PaintTileCellsMixin:
         selection_color = QColor(scene_color("selection"))
         selection_fill = QColor(selection_color)
         selection_fill.setAlphaF(0.2)
-        for row in range(start_row, end_row):
+        raster_pages = getattr(self, "_raster_pages", None)
+        expand_pages = raster_pages is not None and self._visible_matrix_bounds().frame_count <= 1024
+        zoom_piece = self._zoom_raster_piece(exposed.intersected(tile.boundingRect()))
+        raster_images = {}
+        fill_rows = () if zoom_piece is not None and self._zoom_raster[2] else range(start_row, end_row)
+        for row in fill_rows:
             y = self._y_for_row(row)
             for column in range(start_column, end_column):
                 x = column + 1
-                cell = self._cells.get((x, y), FrameCellData(x, y))
                 prepared = self._prepared_by_cell.get((x, y))
                 rect = self._cell_rect(column, row)
                 painter.fillRect(rect, self._empty_fill if prepared is None else prepared.fill)
-        mosaic = self._paint_loaded_mosaic(painter, tile)
+                if raster_pages is not None and zoom_piece is None:
+                    raster = raster_pages.image(x, y, expand=expand_pages)
+                    if raster is not None:
+                        checked = raster_pages.verified_bounds
+                        cell = self._cells.get((x, y))
+                        payload = cell.payload if cell and isinstance(cell.payload, Mapping) else {}
+                        if checked is None or not checked.contains(x, y) or payload.get("asset_sha256") == raster[0]:
+                            raster_images[x, y] = raster[1]
+        count = (end_column - start_column) * (end_row - start_row)
+        complete = zoom_piece is not None or len(raster_images) == count
+        backdrop = not complete and self._paint_loaded_mosaic(painter, tile)
+        mosaic = complete or backdrop
+        if zoom_piece is not None:
+            painter.drawPixmap(*zoom_piece)
+        for (x, y), image in raster_images.items():
+            rect = self._cell_rect(x - 1, self._row_for_y(y))
+            if backdrop and image.hasAlphaChannel():
+                prepared = self._prepared_by_cell.get((x, y))
+                painter.fillRect(rect, self._empty_fill if prepared is None else prepared.fill)
+            painter.drawImage(rect, image)
+        label_color = QColor(scene_color("label"))
+        renderers = getattr(self, "_renderers", ())
+        required = [type(renderer).__dict__.get("metadata_keys") for renderer in renderers]
+        overlay_keys = None if None in required else frozenset().union(*required)
+        semantic = None
         for row in range(start_row, end_row):
             y = self._y_for_row(row)
             for column in range(start_column, end_column):
                 x = column + 1
-                cell = self._cells.get((x, y), FrameCellData(x, y))
+                cell = self._cells.get((x, y)) or FrameCellData(x, y)
                 payload = cell.payload if isinstance(cell.payload, Mapping) else {}
                 rect = self._cell_rect(column, row)
                 if (
                     not mosaic
+                    and (x, y) not in raster_images
                     and self._fill_mode == "thumbnail"
                     and lod in {MatrixLod.CELLS, MatrixLod.DETAILS}
                     and cell.thumbnail is not None
@@ -82,7 +111,7 @@ class PaintTileCellsMixin:
                     painter.drawRect(rect)
 
                 if lod is MatrixLod.DETAILS:
-                    painter.setPen(QColor(scene_color("label")))
+                    painter.setPen(label_color)
                     frame_number = (y - 1) * self.matrix_width + x
                     coordinate_text = cell.label or f"{frame_number:04d}"
                     painter.drawText(
@@ -96,8 +125,9 @@ class PaintTileCellsMixin:
                             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
                             cell.performer_initials,
                         )
-                renderers = getattr(self, "_renderers", ())
-                if renderers:
+                if renderers and (overlay_keys is None or not overlay_keys.isdisjoint(payload)):
+                    if semantic is None:
+                        semantic = self.semantic_lod().value if callable(getattr(self, "semantic_lod", None)) else lod.value
                     matrix_item = MatrixItem(
                         key=str(payload.get("key") or f"{x}:{y}"),
                         x=x,
@@ -112,9 +142,7 @@ class PaintTileCellsMixin:
                         "rect": rect,
                         "lod": lod.value,
                         "selected": selected,
-                        "semantic_lod": (
-                            self.semantic_lod().value if callable(getattr(self, "semantic_lod", None)) else lod.value
-                        ),
+                        "semantic_lod": semantic,
                     }
                     for renderer in renderers:
                         try:
@@ -180,27 +208,24 @@ class PaintTileCellsMixin:
         scale = tile.tile_cells // finer
         requested = getattr(self, "_mosaic_requested", set())
         # Until a request for this level went out, a missing child may still hold an image.
-        complete = getattr(self, "_mosaic_requested_cells", None) == finer
-        pieces: list[tuple[QPixmap, QRectF, QRectF]] = []
-        for step_y in range(scale):
-            for step_x in range(scale):
-                child_x = tile.tile_x * scale + step_x
-                child_y = tile.tile_y * scale + step_y
-                if child_x * finer >= self.matrix_width or child_y * finer >= self.matrix_height:
-                    continue
-                pixmap = self._stored_mosaic(child_x, child_y, finer, revision, orientation)
-                if pixmap is None:
-                    if (child_x, child_y, finer, revision, orientation) in requested:
-                        complete = False
-                    continue
-                pieces.append(
-                    (
-                        pixmap,
-                        QRectF(0, 0, pixmap.width(), pixmap.height()),
-                        _child_destination(tile, child_x, child_y, finer, target, self.matrix_width, self.matrix_height),
-                    )
-                )
-        return tuple(pieces), complete and bool(pieces)
+        children = {}
+        for (x, y, span, version, direction), pixmap in self._mosaic_images.items():
+            if span != finer or direction != orientation or x // scale != tile.tile_x or y // scale != tile.tile_y:
+                continue
+            if not pixmap.isNull() and (version == revision or (x, y) not in children):
+                children[x, y] = pixmap
+        complete = getattr(self, "_mosaic_requested_cells", None) == finer and all(
+            (x, y) in children for x, y, span, version, direction in requested
+            if span == finer and version == revision and direction == orientation
+            and x // scale == tile.tile_x and y // scale == tile.tile_y
+        )
+        pieces = tuple(
+            (pixmap, QRectF(pixmap.rect()), _child_destination(
+                tile, x, y, finer, target, self.matrix_width, self.matrix_height
+            ))
+            for (x, y), pixmap in children.items()
+        )
+        return pieces, complete and bool(pieces)
 
     def _stored_mosaic(
         self,
@@ -251,29 +276,30 @@ class PaintTileCellsMixin:
         revision: object,
         orientation: str,
     ) -> tuple[tuple[QPixmap, QRectF, QRectF], ...]:
-        finer = tile.tile_cells // 2
+        # At overview scale a graphics tile may cover millions of empty slots.
+        # Only decoded descendants can contribute a fallback.
+        level = 0
+        candidates = {}
+        for (x, y, cells, version, direction), pixmap in self._mosaic_images.items():
+            if direction != orientation or not level <= cells < tile.tile_cells or pixmap.isNull():
+                continue
+            scale = tile.tile_cells // cells
+            if x // scale != tile.tile_x or y // scale != tile.tile_y:
+                continue
+            if cells > level:
+                candidates.clear()
+                level = cells
+            if version == revision or (x, y) not in candidates:
+                candidates[x, y] = pixmap
         target = tile.boundingRect()
-        while finer >= self.FINEST_MOSAIC_CELLS:
-            scale = tile.tile_cells // finer
-            pieces: list[tuple[QPixmap, QRectF, QRectF]] = []
-            for step_y in range(scale):
-                for step_x in range(scale):
-                    child_x = tile.tile_x * scale + step_x
-                    child_y = tile.tile_y * scale + step_y
-                    pixmap = self._stored_mosaic(child_x, child_y, finer, revision, orientation)
-                    if pixmap is None:
-                        continue
-                    pieces.append(
-                        (
-                            pixmap,
-                            QRectF(0, 0, pixmap.width(), pixmap.height()),
-                            _child_destination(tile, child_x, child_y, finer, target, self.matrix_width, self.matrix_height),
-                        )
-                    )
-            if pieces:
-                return tuple(pieces)
-            finer //= 2
-        return ()
+        return tuple(
+            (
+                pixmap,
+                QRectF(pixmap.rect()),
+                _child_destination(tile, x, y, level, target, self.matrix_width, self.matrix_height),
+            )
+            for (x, y), pixmap in candidates.items()
+        )
 
 
 def _covering_cell_count(width: int, height: int, minimum: int) -> int:

@@ -191,13 +191,20 @@ def test_managed_batch_publishes_agent_progress(tmp_path):
     session = _session(tmp_path)
     editor = _Editor(session.output_directory / "a.cif", TransitionPromptChoice.DISCARD)
     callbacks = []
+    finished = []
     editor.batchProgress = SimpleNamespace(connect=callbacks.append)
+    editor.batchFinished = SimpleNamespace(connect=finished.append)
     window = _ReturnWindow(editor)
     session.attach_return_action(window)
 
     callbacks[0](3, 10)
     progress = json.loads((tmp_path / "progress.json").read_text(encoding="utf-8"))
     assert progress == {"job_id": "return-job", "completed": 3, "total": 10, "fraction": 0.3}
+    # An attempted frame with a truncated CIF cannot count as completed.
+    (session.output_directory / "a.cif").write_bytes(b"DS 1 1 1;\n")
+    finished[0]()
+    progress = json.loads((tmp_path / "progress.json").read_text(encoding="utf-8"))
+    assert progress == {"job_id": "return-job", "completed": 0, "total": 1, "fraction": 0.0}
     window.close()
 
 

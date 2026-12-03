@@ -4,6 +4,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
+from kraken_core.frame_matrix.transport import DETAIL_MEDIA_TYPE, RASTER_MEDIA_TYPE, unpack_details
 from collections.abc import Mapping
 from typing import Any
 
@@ -45,6 +46,11 @@ class RequestMixin:
                 raw = response.read()
                 if not raw:
                     return None
+                accept = request_headers["Accept"]
+                if accept in (DETAIL_MEDIA_TYPE, RASTER_MEDIA_TYPE):
+                    media_type = response.headers.get("Content-Type", "").partition(";")[0]
+                    if media_type == accept:
+                        return unpack_details(raw) if accept == DETAIL_MEDIA_TYPE else raw
                 return json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")

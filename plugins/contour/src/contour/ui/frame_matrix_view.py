@@ -12,17 +12,17 @@ import math
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from kraken_core.frame_matrix.actions import FrameMatrixAction
+from kraken_core.frame_matrix.adapters.memory import MemoryThumbnailStore
+from kraken_core.frame_matrix.models import MatrixAssetRef, MatrixSession, MatrixViewportRequest
+from kraken_core.frame_matrix.qt import FrameContext, FrameMatrixWidget, FrameSelection
+from kraken_core.frame_matrix.storage import ThumbnailKey
 from PyQt6.QtCore import QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage, QMouseEvent, QPixmap
 from PyQt6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QWidget
 
-from kraken_core.frame_matrix.actions import FrameMatrixAction
-from kraken_core.frame_matrix.adapters.memory import MemoryThumbnailStore
-from kraken_core.frame_matrix.models import MatrixSession, MatrixViewportRequest
-from kraken_core.frame_matrix.qt import FrameContext, FrameMatrixWidget, FrameSelection
-
 from ..application.frame_lod import PyramidFrameStore
-from .frame_matrix_sources import ContourFrameAssetSource, ContourFrameEntry, ContourMatrixDataSource
+from .frame_matrix_sources import ContourFrameAssetSource, ContourFrameEntry, ContourMatrixDataSource, cover_scaled
 from .frame_matrix_view_parts.module_state import (
     _FRAME_ID_ROLE,
     _STATUS_MARKER_COLORS,
@@ -322,6 +322,16 @@ class FrameMatrixGraphicsView(FrameMatrixWidget):
             return
         self._emitted_thumbnail_source_size = QSize(size)
         self.thumbnailLodChanged.emit(size.width(), size.height())
+
+    def _resident_thumbnail(self, reference: MatrixAssetRef, key: ThumbnailKey) -> QPixmap | None:
+        entry = self._matrix_data_source.entry(reference.metadata["frame_id"])
+        if entry is None or entry.revision != reference.source_revision or self._pyramid_store is not None:
+            return None
+        image = entry.image
+        # Keep full-size image processing on the asset workers.
+        if image is None or max(image.width(), image.height(), key.width, key.height) > 256:
+            return None
+        return QPixmap.fromImage(cover_scaled(image, key.width, key.height))
 
     def _current_viewport_request(self) -> MatrixViewportRequest:
         request = super()._current_viewport_request()

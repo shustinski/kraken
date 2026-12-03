@@ -1,7 +1,10 @@
 """persistent_services: matrix viewport."""
 from __future__ import annotations
+import base64
 import logging
+import os
 from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from kraken_core.frame_matrix.prepared_tiles import (
     building_tiles,
@@ -28,10 +31,116 @@ from kraken_server.persistent_services_parts.layer_source_scan import (
 
 
 _LOGGER = logging.getLogger(__name__)
+# Shared across imports so simultaneous uploads do not create a pool per layer.
+_PREVIEW_WORKERS = min(8, os.process_cpu_count() or 1)
+_PREVIEW_POOL = ThreadPoolExecutor(max_workers=_PREVIEW_WORKERS, thread_name_prefix="matrix-import")
 
 
 class MatrixViewportMixin:
-    def frame_cells(self, project_id, layer_id, representation_id, *, as_of=None, bounds=None):
+    supports_known_previews = True
+    supports_preview_prefixes = True
+    supports_binary_details = True
+    supports_separate_raster = True
+
+    def _raster_pyramid(self, project_id, layer_id, representation_ids):
+        try:
+            selected = tuple(dict.fromkeys(validate_uuid(str(rep), field="representation_id") for rep in representation_ids))
+            project_id, layer_id = str(_project_id(project_id)), str(_layer_id(layer_id))
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        read = getattr(self.projections, "matrix_raster_stamp", None)
+        if read is not None:
+            stamp = read(project_id, layer_id, representations=selected)
+            if stamp is None:
+                raise NotFoundError("Unknown raster layer or representation")
+            if stamp is not NotImplemented:
+                return self._prepared_pyramid(project_id, layer_id, selected), stamp
+        layer = self.projections.get_layer(_layer_id(layer_id))
+        if layer is None or str(layer.project_id) != project_id:
+            raise NotFoundError(layer_id)
+        if selected and len(self._matrix_representations(layer.id, selected)) != len(selected):
+            raise NotFoundError("Unknown raster page representation")
+        return self._prepared_pyramid(project_id, layer_id, selected), object()
+
+    def matrix_raster_index(self, project_id, layer_id, representation_ids):
+        from kraken_core.frame_matrix.transport import RASTER_STREAM_LIMIT
+        pyramid, stamp = self._raster_pyramid(project_id, layer_id, representation_ids)
+        revisions = pyramid.raster_revisions(stamp)
+        return {"pages": [(x, y, digest) for (x, y), digest in revisions.items()], "max_batch_pages": RASTER_STREAM_LIMIT}
+
+    def matrix_raster_page(self, project_id, layer_id, representation_ids, column, row, *, packed_pixels=False) -> bytes:
+        pyramid, stamp = self._raster_pyramid(project_id, layer_id, representation_ids)
+        frames = self._prepared_pyramid(project_id, layer_id, ())
+        try:
+            pyramid.raster_revisions(stamp)
+            return pyramid.raster_page(column, row, frames.frame_tile,
+                                       read_pixels=frames.frame_pixels if packed_pixels else None,
+                                       cache_directory=frames.directory)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+    def matrix_raster_pages(self, project_id, layer_id, representation_ids, pages, *, compact=False):
+        pyramid, stamp = self._raster_pyramid(project_id, layer_id, representation_ids)
+        frames = self._prepared_pyramid(project_id, layer_id, ())
+        try:
+            return pyramid.read_raster_batch(pages, stamp, frames, compact=compact)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+    def matrix_raster_window(self, project_id, layer_id, representation_ids, masks, *, compact=False, neighbors=False):
+        pyramid, stamp = self._raster_pyramid(project_id, layer_id, representation_ids)
+        frames = self._prepared_pyramid(project_id, layer_id, ())
+        try:
+            return pyramid.read_raster_window(masks, stamp, frames, compact=compact, neighbors=neighbors,
+                                             executor=_PREVIEW_POOL)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+    def matrix_detail_viewport(self, project_id: str, *, known_previews: str = "", known_prefixes: str = "",
+                               binary_details: bool = False, include_previews: bool = True, **options) -> dict[str, Any]:
+        cache = getattr(self, "_detail_metadata", None)
+        payload = (self.matrix_viewport(project_id, **options) if cache is None else
+                   cache.read(project_id, options, self.projections.matrix_read_snapshot, self.matrix_viewport))
+        if not include_previews or not payload["cells"] or len(payload["cells"]) > (256 if binary_details else 128):
+            return payload
+        # The viewport has already selected and authorized the image. Its
+        # pixels depend only on the digest, including in a filtered view.
+        pyramid = self._prepared_pyramid(project_id, options["layer_id"], ())
+        known = set(known_previews.split(","))
+        prefixes = set(known_prefixes.split(","))
+        payload = {**payload, "cells": tuple(cell.copy() for cell in payload["cells"])}
+        for cell in payload["cells"]:
+            digest = cell.get("asset_sha256")
+            if digest and digest not in known and digest[:24] not in prefixes:
+                preview = pyramid.frame_tile(cell)
+                if preview:
+                    if binary_details:
+                        cell["preview_bytes"] = preview
+                    else:
+                        cell["preview_png"] = base64.b64encode(preview).decode("ascii")
+        return payload
+
+    def _prepare_frame_previews(self, project_id: str, layer_id: str, digests: Iterable[str]) -> None:
+        try:
+            pyramid = self._prepared_pyramid(project_id, layer_id, ())
+            # Consume results (and surface worker failures) before acknowledging import.
+            for _ in _PREVIEW_POOL.map(pyramid.prepare_frame_preview, dict.fromkeys(digests), buffersize=_PREVIEW_WORKERS):
+                pass
+        except Exception:
+            # The images have already committed. A viewport or a retried
+            # import will build any previews missing from this batch.
+            _LOGGER.exception("Could not prepare matrix previews for layer %s", layer_id)
+
+    def _prepare_raster_pages(self, project_id, layer_id, representation_ids):
+        try:
+            pyramid, stamp = self._raster_pyramid(project_id, layer_id, representation_ids)
+            frames = self._prepared_pyramid(project_id, layer_id, ())
+            pyramid.prepare_raster_pages(stamp, frames, _PREVIEW_POOL)
+        except Exception:
+            # Sources are committed. Individual missing pages can still be built on read.
+            _LOGGER.exception("Could not finish preparing matrix raster pages for layer %s", layer_id)
+
+    def frame_cells(self, project_id, layer_id, representation_id, *, as_of=None, bounds=None, frame_id=None):
         from kraken_manager.application.frame_queries import FrameQueryService
         from kraken_manager.infrastructure.filesystem._codec import encode_model
 
@@ -39,25 +148,13 @@ class MatrixViewportMixin:
         _layer_id(layer_id)
         validate_uuid(str(representation_id), field="representation_id")
 
-        def history(identifier, *, as_of=None, event_types=None, scope_id=None):
-            selected = None if event_types is None else tuple(event_types)
-            return tuple(
-                event
-                for event in self._pipeline_events(
-                    str(identifier), event_types=selected, as_of=as_of, scope_id=scope_id
-                )
-                if (as_of is None or event.recorded_at <= as_of)
-                and (selected is None or event.event_type in selected)
-                and (scope_id is None or scope_id in str(getattr(event, "stream_id", "")) or scope_id in str(event.payload))
-            )
-
         store = getattr(self, "performer_store", None)
         queries = FrameQueryService(
-            self.projections, history=history,
-            performers=lambda: () if store is None else store.list(),
+            self.projections, events=self.events,
+            performers=lambda **filters: () if store is None else store.list(**filters),
         )
         return [encode_model(item) for item in queries.frame_cells(
-            project_id, layer_id, representation_id, as_of=as_of, bounds=bounds,
+            project_id, layer_id, representation_id, as_of=as_of, bounds=bounds, frame_id=frame_id,
         )]
 
     def matrix_viewport(
@@ -73,33 +170,21 @@ class MatrixViewportMixin:
         lod: int,
         include_missing: bool = True,
     ) -> dict[str, Any]:
-        project = self.get_project(project_id)
-        if not (1 <= x1 <= x2 <= project["width"] and 1 <= y1 <= y2 <= project["height"]):
+        try:
+            project_model = self.projections.get_project(_project_id(project_id))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("Invalid project id") from exc
+        if project_model is None:
+            raise NotFoundError(project_id)
+        if not (1 <= x1 <= x2 <= project_model.width and 1 <= y1 <= y2 <= project_model.height):
             raise ValidationError("Viewport is outside the project grid")
         if lod < 0 or lod > 24:
             raise ValidationError("LOD must be between 0 and 24")
-        project_model = self.projections.get_project(_project_id(project_id))
-        assert project_model is not None
         layer_identifier = _layer_id(layer_id)
         layer = self.projections.get_layer(layer_identifier)
         if layer is None or str(layer.project_id) != project_id:
             raise NotFoundError(layer_id)
-        identifiers = tuple(
-            RepresentationId(validate_uuid(str(value), field="representation_id"))
-            for value in representation_ids
-        )
-        if not identifiers:
-            identifiers = tuple(
-                representation.id
-                for representation in self.projections.list_representations(layer.id)
-            )
-        representations = {
-            representation.id: representation
-            for identifier in identifiers
-            if (representation := self.projections.get_representation(identifier))
-            is not None
-            and representation.layer_id == layer_identifier
-        }
+        representations = self._matrix_representations(layer_identifier, representation_ids)
         priority = {
             "image_ready": 1,
             "vectorized": 3,
@@ -112,22 +197,28 @@ class MatrixViewportMixin:
         merged: dict[tuple[int, int], dict[str, Any]] = {}
         coverage: dict[str, set[tuple[int, int]]] = {}
         newest = ""
-        series_groups: list[tuple[Any, tuple[Any, ...]]] = []
-        viewport_series: list[Any] = []
-        for representation in representations.values():
-            rows = tuple(
-                series
-                for series in self.projections.list_artifact_series(
-                    project_model.id,
-                    layer_id=layer_identifier,
-                    representation_id=representation.id,
+        bounds = (x1, y1, x2, y2)
+        full = (1, 1, project_model.width, project_model.height)
+        matrix_artifacts = getattr(self.projections, "matrix_artifacts", None)
+        if matrix_artifacts is not None:
+            pairs = matrix_artifacts(project_model.id, layer_identifier, representations, None if bounds == full else bounds)
+            grouped = {identifier: [] for identifier in representations}
+            active_versions = {}
+            for series, version in pairs:
+                grouped[series.representation_id].append(series)
+                active_versions[str(series.id)] = version
+        else:
+            grouped = {
+                identifier: tuple(
+                    series for series in self.projections.list_artifact_series(
+                        project_model.id, layer_id=layer_identifier, representation_id=identifier
+                    ) if str(series.project_id) == project_id
                 )
-                if str(series.project_id) == project_id
-            )
-            series_groups.append((representation, rows))
-            viewport_series.extend(rows)
-        active_versions = self._active_artifact_versions(viewport_series)
-        for representation, series_rows in series_groups:
+                for identifier in representations
+            }
+            active_versions = self._active_artifact_versions(series for rows in grouped.values() for series in rows)
+        for identifier, series_rows in grouped.items():
+            representation = representations[identifier]
             current_coverage = coverage.setdefault(str(representation.id), set())
             for series in series_rows:
                 version = active_versions.get(str(series.id))
@@ -220,6 +311,11 @@ class MatrixViewportMixin:
             self.projections.list_review_batches(project_model.id, layer_id=layer_identifier),
             key=lambda batch: (batch.created_at, str(batch.id)),
         )
+        accepted_versions = {
+            str(identifier)
+            for event in self._pipeline_events(project_id, event_types=("ReviewBatchAccepted",))
+            for identifier in event.payload.get("candidate_version_ids", ())
+        } if any(batch.state.value == "completed" for batch in batches) else set()
         for batch in batches:
             status = review_status.get(batch.state.value)
             if status is None and batch.state.value != "completed":
@@ -227,6 +323,11 @@ class MatrixViewportMixin:
             for item in batch.items:
                 cell = cells_by_frame.get(str(item.frame_id))
                 if cell is not None:
+                    version = cell["artifact_version_id"]
+                    if batch.state.value == "completed" and (
+                        version != str(item.vector_version_id) and version not in accepted_versions
+                    ):
+                        continue
                     cell["status"] = status or base_status[str(item.frame_id)]
                     cell["review_status"] = "checked" if batch.state.value == "completed" else "in_review"
         managed = {
@@ -291,7 +392,7 @@ class MatrixViewportMixin:
             "layer_id": layer_id,
             "bounds": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
             "lod": lod,
-            "revision": newest or str(project["revision"]),
+            "revision": newest or str(project_model.revision),
             "cells": cells if lod == 0 else (),
             "aggregates": (
                 tuple(buckets[key] for key in sorted(buckets)) if lod > 0 else ()
@@ -308,10 +409,32 @@ class MatrixViewportMixin:
         except Exception:
             _LOGGER.exception("Could not schedule matrix tiles for %s", layer_id)
 
+    def _matrix_representations(self, layer_identifier, representation_ids):
+        identifiers = tuple(RepresentationId(validate_uuid(str(value), field="representation_id")) for value in representation_ids)
+        selected = (
+            (self.projections.get_representation(identifier) for identifier in identifiers)
+            if identifiers else self.projections.list_representations(layer_identifier)
+        )
+        return {rep.id: rep for rep in selected if rep is not None and rep.layer_id == layer_identifier}
+
     def _prepared_pyramid(self, project_id, layer_id, representation_ids):
+        representation_ids = tuple(representation_ids)
+
         def load_index():
             with tile_build_scope():
-                width, height = grid_size(self.get_project(project_id))
+                project = self.get_project(project_id)
+                width, height = grid_size(project)
+                read_index = getattr(self.projections, "matrix_tile_index", None)
+                if read_index is not None:
+                    layer_identifier = _layer_id(layer_id)
+                    layer = self.projections.get_layer(layer_identifier)
+                    if layer is None or str(layer.project_id) != project_id:
+                        raise NotFoundError(layer_id)
+                    selected = self._matrix_representations(layer_identifier, representation_ids)
+                    index = read_index(project_id, layer_id, selected, width, height)
+                    if index is not None:
+                        stamp, cells = index
+                        return stamp or content_stamp(project, ""), width, height, cells
                 viewport = self.matrix_viewport(
                     project_id,
                     layer_id=layer_id,
@@ -323,15 +446,16 @@ class MatrixViewportMixin:
                     lod=0,
                     include_missing=False,
                 )
-                stamp = str(viewport.get("revision") or content_stamp(self.get_project(project_id), ""))
+                stamp = str(viewport.get("revision") or content_stamp(project, ""))
             return stamp, width, height, tuple(viewport.get("cells") or ())
 
         def read_image(cell: Mapping[str, object]) -> bytes | None:
-            version_id = str(cell.get("asset_source_key") or "")
-            if not version_id:
+            digest = str(cell.get("asset_sha256") or "")
+            if not digest:
                 return None
             try:
-                return b"".join(self.iter_artifact_bytes(project_id, version_id))
+                # The index already resolved this project's active image version.
+                return self.uow_factory.blobs.read(digest)
             except (OSError, ValueError, KeyError, RuntimeError):
                 _LOGGER.warning("Skipping mosaic source at (%s, %s)", cell.get("x"), cell.get("y"), exc_info=True)
                 return None
@@ -348,9 +472,12 @@ class MatrixViewportMixin:
             load_index,
             read_image,
             on_ready=notify_ready,
+            shared_previews=self._prepared_pyramid(project_id, layer_id, ()) if representation_ids else None,
         )
 
     def prepare_matrix_tiles(self, project_id: str, *, layer_id: str, representation_ids: Iterable[str] = ()) -> None:
+        representation_ids = tuple(representation_ids)
+        self._prepare_raster_pages(project_id, layer_id, representation_ids)
         self._prepared_pyramid(project_id, layer_id, representation_ids).build_now()
 
     def regenerate_matrix_tiles(self, project_id: str, *, layer_id: str | None = None) -> int:

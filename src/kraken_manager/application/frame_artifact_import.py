@@ -45,6 +45,7 @@ class ImportFrameArtifactsCommand:
     context: CommandContext
     project_id: ProjectId
     items: tuple[FrameArtifactImport, ...]
+    on_committed_images: Callable[[tuple[str, ...]], None] | None = None
 
 
 class ImportFrameArtifactsHandler(_ProjectHandler):
@@ -63,6 +64,7 @@ class ImportFrameArtifactsHandler(_ProjectHandler):
         blobs = None
         for start in range(0, len(command.items), TRANSACTION_BATCH_SIZE):
             chunk = command.items[start:start + TRANSACTION_BATCH_SIZE]
+            digests = []
             with self._uow_factory() as uow:
                 if project is None:
                     # The only rights check of the whole action.
@@ -76,10 +78,15 @@ class ImportFrameArtifactsHandler(_ProjectHandler):
                 pending = []
                 for item in chunk:
                     series, _created = self._series.record(uow, project, item.series)
-                    if uow.projections.get_active_artifact_version(series.id) is None:
+                    current = uow.projections.get_active_artifact_version(series.id)
+                    if current is None:
                         pending.append(item)
+                    elif current.blob is not None and current.media_type.startswith("image/"):
+                        digests.append(current.blob.sha256)
                 uow.commit()
             if not pending:
+                if command.on_committed_images and digests:
+                    command.on_committed_images(tuple(digests))
                 continue
             if blobs is None:
                 blobs = _blob_store(self._uow_factory)
@@ -91,6 +98,10 @@ class ImportFrameArtifactsHandler(_ProjectHandler):
                 for item, content in zip(pending, stored, strict=True):
                     revision = uow.event_store.current_revision(_series_stream(str(item.version.series_id)))
                     version = replace(item.version, expected_series_revision=revision)
-                    self._versions.record(uow, version, content, project=project)
+                    committed, _ = self._versions.record(uow, version, content, project=project)
+                    if committed.blob is not None and committed.media_type.startswith("image/"):
+                        digests.append(committed.blob.sha256)
                 uow.commit()
+            if command.on_committed_images and digests:
+                command.on_committed_images(tuple(digests))
         return len(command.items)

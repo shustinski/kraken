@@ -33,8 +33,11 @@ class CallMixin:
         idempotency_key: str | None = None,
         if_match: int | None = None,
         timeout: float | None = None,
+        accept: str | None = None,
     ) -> Any:
         headers: dict[str, str] = {}
+        if accept:
+            headers["Accept"] = accept
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
         if if_match is not None:

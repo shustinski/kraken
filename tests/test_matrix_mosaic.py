@@ -171,7 +171,7 @@ def test_pyramid_covers_zoomed_out_tiles_from_small_previews(tmp_path):
 
     assert pyramid.read(x1=fine[0], y1=fine[1], x2=fine[2], y2=fine[3], orientation="y_down")
     assert pyramid.read(x1=coarse[0], y1=coarse[1], x2=coarse[2], y2=coarse[3], orientation="y_down")
-    assert (tmp_path / "pyramid" / "previews-256").is_dir()
+    assert (tmp_path / "pyramid" / "previews-180").is_dir()
 
 
 def test_zoom_keeps_the_loaded_mosaic_until_the_new_level_arrives(qapp):
@@ -248,8 +248,8 @@ def test_close_zoom_tile_gives_one_frame_the_whole_mosaic_edge(tmp_path):
     payload = pyramid.read(x1=3, y1=5, x2=3, y2=5, orientation="y_down")
 
     with Image.open(io.BytesIO(payload)) as tile:
-        assert tile.size == (256, 256)
-        row = [tile.getpixel((x, 128))[0] for x in range(256)]
+        assert tile.size == (180, 180)
+        row = [tile.getpixel((x, 90))[0] for x in range(180)]
     # 16 white stripes survive: the frame was not squeezed into a 16 px slot.
     edges = sum(1 for left, right in zip(row, row[1:]) if (left > 128) != (right > 128))
     assert edges >= 28
@@ -582,9 +582,9 @@ def test_small_source_fills_the_whole_slot():
     payload = compose_mosaic(width_cells=1, height_cells=1, images={(0, 0): output.getvalue()})
 
     with Image.open(io.BytesIO(payload)) as tile:
-        assert tile.size == (256, 256)
+        assert tile.size == (180, 180)
         # Wide frame: full width, half height, centred vertically.
-        assert tile.getbbox() == (0, 64, 256, 192)
+        assert tile.getbbox() == (0, 45, 180, 135)
 
 
 def test_urgent_tiles_are_written_smallest_first(tmp_path):
@@ -619,3 +619,328 @@ def test_connection_errors_are_retried_not_reported():
         assert _transient_mosaic_error(wrapped)
     assert _transient_mosaic_error(ConnectionResetError())
     assert not _transient_mosaic_error(ValueError("broken png"))
+
+
+def test_resident_mosaics_are_not_queued_again(qapp):
+    class Assets:
+        def load_mosaic(self, **kwargs):
+            return _png((10, 20, 30))
+
+    view = FrameMatrixWidget(4, 1, asset_source=Assets(), thumbnail_store=MemoryThumbnailStore())
+    try:
+        view.set_session(MatrixSession("resident", 4, 1))
+        result = MatrixViewportResult(
+            view._current_viewport_request(),
+            items=(MatrixItem("a", 1, 1, asset=MatrixAssetRef("a", "1")),),
+            source_revision="r",
+        )
+        view._apply_viewport_result(result)
+        for _, future in view._mosaic_futures.values():
+            future.result(timeout=3)
+        view._poll_background_results()
+        view._apply_viewport_result(result)
+        assert not view._mosaic_futures
+    finally:
+        view.close()
+
+
+def test_overview_paints_loaded_individual_thumbnails(qapp):
+    from PyQt6.QtGui import QColor, QPainter, QPixmap
+    from kraken_core.frame_matrix.qt import FrameCellData
+    from kraken_core.frame_matrix.qt_parts.viewport_tile_item import _ViewportTileItem
+
+    view = FrameMatrixWidget(2, 1)
+    try:
+        red = QPixmap(16, 16)
+        red.fill(QColor("red"))
+        view.set_cells([FrameCellData(2, 1, thumbnail=red)])
+        tile = _ViewportTileItem(view, 0, 0, view._indexed_tile_cells)
+        out = QPixmap(96, 48)
+        painter = QPainter(out)
+        view._paint_overview_tile(painter, tile)
+        painter.end()
+        assert out.toImage().pixelColor(72, 24) == QColor("red")
+    finally:
+        view.close()
+
+
+def test_placed_preview_and_vectors_share_source_pixels_after_rotation(qapp):
+    from PyQt6.QtCore import QRectF, QSize
+    from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QTransform
+    from kraken_core.frame_matrix.qt import PlacedFrameItem
+
+    view = FrameMatrixWidget(2, 2)
+    try:
+        transform = QTransform().translate(80, 10).rotate(90)
+        tile = PlacedFrameItem(QSize(40, 20), transform)
+        view.scene().addItem(tile)
+        path = QPainterPath()
+        path.moveTo(10, 0)
+        path.lineTo(10, 20)
+        tile.set_vectors(path, QPen(QColor("red"), 3))
+        for size in (QSize(4, 2), QSize(40, 20)):
+            preview = QPixmap(size)
+            preview.fill(QColor("blue"))
+            tile.set_preview(preview)
+            output = QPixmap(96, 96)
+            painter = QPainter(output)
+            view.scene().render(painter, QRectF(0, 0, 96, 96), QRectF(0, 0, 96, 96))
+            painter.end()
+            image = output.toImage()
+            assert image.pixelColor(70, 20) == QColor("red")
+            assert image.pixelColor(70, 30) == QColor("blue")
+    finally:
+        view.close()
+
+
+def test_large_viewport_drains_all_thumbnails_with_bounded_submissions(qapp):
+    from time import perf_counter
+    from PyQt6.QtTest import QTest
+
+    payload = _png((11, 22, 33))
+
+    class Assets:
+        def load_asset(self, reference, **kwargs):
+            return payload
+
+    view = FrameMatrixWidget(33, 33, asset_source=Assets(), thumbnail_store=MemoryThumbnailStore())
+    try:
+        view.set_session(MatrixSession("dense", 33, 33))
+        items = tuple(
+            MatrixItem(f"{x}:{y}", x, y, asset=MatrixAssetRef(f"{x}:{y}", "1"))
+            for y in range(1, 34)
+            for x in range(1, 34)
+        )
+        started = perf_counter()
+        view._apply_viewport_result(MatrixViewportResult(view._current_viewport_request(), items=items))
+        view._result_poll_timer.start()
+        while view._asset_futures and perf_counter() - started < 10:
+            assert len(view._asset_futures) <= view._MAX_ASSETS_IN_FLIGHT
+            QTest.qWait(5)
+        assert all(view.cell_data(item.x, item.y).thumbnail is not None for item in items)
+    finally:
+        view.close()
+
+
+def test_sparse_overview_uses_closest_resident_descendant(qapp):
+    from PyQt6.QtGui import QPixmap
+    from kraken_core.frame_matrix.qt_parts.viewport_tile_item import _ViewportTileItem
+
+    view = FrameMatrixWidget(65536, 65536)
+    try:
+        tile = _ViewportTileItem(view, 1, 1, 32768)
+        orientation = view.orientation().value
+        chosen = QPixmap(12, 12)
+        view._mosaic_images.update(
+            {
+                (0, 0, 16, "r", orientation): QPixmap(12, 12),
+                (32768, 32768, 1, "r", orientation): QPixmap(12, 12),
+                (4096, 4096, 8, "old", orientation): QPixmap(12, 12),
+                (4096, 4096, 8, "r", orientation): chosen,
+            }
+        )
+        pieces = view._finer_mosaic_pieces(tile, "r", orientation)
+        assert len(pieces) == 1
+        assert pieces[0][0].cacheKey() == chosen.cacheKey()
+    finally:
+        view.close()
+
+
+def test_retry_backoff_advances_once_for_a_batch_of_missing_tiles(qapp):
+    view = FrameMatrixWidget()
+    try:
+        view._schedule_mosaic_retry(backoff=True)
+        initial = view._mosaic_retry_delay_ms
+        for _ in range(12):
+            view._schedule_mosaic_retry(backoff=True)
+        assert view._mosaic_retry_delay_ms == initial
+    finally:
+        view.close()
+
+
+def test_zoom_retry_waits_for_matching_viewport_metadata(qapp):
+    class Source:
+        def load_mosaic(self, **kwargs):
+            raise AssertionError("unexpected tile load")
+
+    view = FrameMatrixWidget(70, 70, data_source=Source(), thumbnail_store=MemoryThumbnailStore())
+    view.set_session(MatrixSession("retry-zoom", 70, 70))
+    try:
+        view.resize(900, 700)
+        view.zoom_to_fit()
+        view._last_applied_signature = view._request_signature(view._current_viewport_request())
+        view._mosaic_requested = {(0, 0, 16, "old", "y_down")}
+        requests = []
+        view._request_mosaic_tiles = lambda *args: requests.append(args)
+        view.set_zoom_factor(2)
+        view._retry_mosaics_now()
+        assert not requests
+    finally:
+        view.close()
+
+def test_zoomed_out_matrix_requests_tiles_for_aggregates(qapp):
+    from kraken_core.frame_matrix.models import MatrixAggregate, MatrixBounds
+
+    class Source:
+        def load_mosaic(self, **kwargs):
+            return _png((12, 23, 34))
+
+    view = FrameMatrixWidget(400, 250, asset_source=Source(), thumbnail_store=MemoryThumbnailStore())
+    try:
+        view.set_session(MatrixSession("large", 400, 250))
+        view.set_zoom_factor(0.1)
+        region = MatrixBounds(33, 17, 48, 32)
+        result = MatrixViewportResult(view._current_viewport_request(), aggregates=(MatrixAggregate(region, 256),))
+        assert view._request_mosaics(result)
+        cells = view._mosaic_tile_cells()
+        assert (32 // cells, 16 // cells, cells, "0", "y_down") in view._mosaic_requested
+        assert len(view._mosaic_requested) == 1
+    finally:
+        view.close()
+
+
+def test_max_zoom_uses_bundled_tiles_and_requests_only_missing_frames(qapp):
+    class Source:
+        def load_mosaic(self, **kwargs):
+            return _png((10, 20, 30))
+
+    view = FrameMatrixWidget(8, 8, asset_source=Source(), thumbnail_store=MemoryThumbnailStore())
+    try:
+        view.set_session(MatrixSession("detail", 8, 8))
+        view.set_zoom_factor(view.MAX_ZOOM)
+        request = view._current_viewport_request()
+        assert request.single_frame_tiles
+        asset = MatrixAssetRef("frame", "version")
+        result = MatrixViewportResult(
+            request,
+            items=(MatrixItem("first", 1, 1, asset=asset), MatrixItem("second", 2, 1, asset=asset)),
+            source_revision="rev",
+            detail_tiles={(1, 1): _png((255, 0, 0))},
+        )
+        view._apply_viewport_result(result)
+        first = (0, 0, 1, "rev", "y_down")
+        second = (1, 0, 1, "rev", "y_down")
+        assert first in view._mosaic_images
+        assert first not in view._mosaic_futures
+        assert second in view._mosaic_futures
+    finally:
+        view.close()
+
+
+def test_detail_pan_reuses_only_current_visible_image_digests():
+    from kraken_core.frame_matrix import MatrixBounds, MatrixViewportRequest
+    from kraken_hub.presentation.qt.matrix_source import KrakenMatrixDataSource
+    from kraken_server.persistent_services_parts.matrix_viewport import MatrixViewportMixin as ServerViewport
+
+    class Service(ServerViewport):
+        revision = 1
+        changed = False
+
+        def __init__(self):
+            self.reads = []
+
+        def matrix_viewport(self, project_id, *, x1, x2, y1, y2, **options):
+            cells = []
+            for y in range(y1, y2 + 1):
+                for x in range(x1, x2 + 1):
+                    number = y * 16 + x + (1000 if self.changed and x == 2 else 0)
+                    cells.append(dict(x=x, y=y, asset_sha256=f"{number:064x}"))
+            return dict(revision=str(self.revision), cells=cells)
+
+        def _prepared_pyramid(self, *args):
+            return self
+
+        def frame_tile(self, cell):
+            digest = cell["asset_sha256"]
+            self.reads.append(digest)
+            return digest.encode()
+
+    service = Service()
+    source = KrakenMatrixDataSource(service, project_id="project", layer_id="layer", matrix_width=16)
+
+    def pan(x):
+        service.reads.clear()
+        result = source.load_viewport(MatrixViewportRequest(MatrixBounds(x, 1, x + 8, 5), single_frame_tiles=True))
+        assert len(result.detail_tiles) == 45
+        return result
+
+    first = pan(1)
+    assert len(service.reads) == 45
+    second = pan(2)
+    assert len(service.reads) == 5
+    assert len(second.reused_detail_tiles) == 40
+    assert first.detail_tiles[2, 1] == second.detail_tiles[2, 1]
+    service.changed = True
+    service.revision += 1
+    updated = pan(2)
+    assert len(service.reads) == 5
+    assert updated.detail_tiles[2, 1] != second.detail_tiles[2, 1]
+    assert (2, 1) not in updated.reused_detail_tiles
+    assert updated.source_revision == "2"
+    pan(20)
+    revisited = pan(2)
+    assert not service.reads
+    assert revisited.detail_tiles == updated.detail_tiles
+    source.set_context(layer_id="another", representation_ids=())
+    pan(2)
+    assert len(service.reads) == 45
+
+
+def test_pan_keeps_decoded_pixmap_when_viewport_revision_changes(qapp):
+    class Source:
+        def load_mosaic(self, **kwargs):
+            return _png((20, 30, 40))
+
+    view = FrameMatrixWidget(8, 8, asset_source=Source(), thumbnail_store=MemoryThumbnailStore())
+    try:
+        view.set_session(MatrixSession("pan", 8, 8))
+        view.set_zoom_factor(view.MAX_ZOOM)
+        request = view._current_viewport_request()
+        item = MatrixItem("frame", 1, 1, asset=MatrixAssetRef("id", "unchanged"))
+        tile = {(1, 1): _png((25, 35, 45))}
+        view._apply_viewport_result(MatrixViewportResult(request, (item,), source_revision="a", detail_tiles=tile))
+        first = view._mosaic_images[0, 0, 1, "a", "y_down"].cacheKey()
+        view._apply_viewport_result(MatrixViewportResult(
+            request, (item,), source_revision="b", detail_tiles=tile, reused_detail_tiles=frozenset(tile)
+        ))
+        assert view._mosaic_images[0, 0, 1, "b", "y_down"].cacheKey() == first
+    finally:
+        view.close()
+
+
+def test_moving_view_uses_overlapping_detail_before_requesting_latest(qapp, monkeypatch):
+    from concurrent.futures import Future
+    from dataclasses import replace
+
+    from kraken_core.frame_matrix import MatrixBounds
+    from kraken_core.frame_matrix.ports import CancellationFlag
+
+    class Source:
+        def load_mosaic(self, **options):
+            return _png((200, 50, 40))
+
+    view = FrameMatrixWidget(100, 100, data_source=Source(), thumbnail_store=MemoryThumbnailStore())
+    try:
+        view.set_session(MatrixSession("pan-in-flight", 100, 100))
+        view.set_zoom_factor(view.MAX_ZOOM)
+        original = replace(view._current_viewport_request(), bounds=MatrixBounds(10, 10, 20, 18))
+        current = replace(original, bounds=MatrixBounds(16, 10, 26, 18))
+        monkeypatch.setattr(view, "_current_viewport_request", lambda: current)
+        future = Future()
+        future.set_result(MatrixViewportResult(original, detail_tiles={(18, 12): _png((5, 10, 15))}))
+        view._viewport_future = future
+        view._viewport_future_signature = view._request_signature(original)
+        view._viewport_cancellation = CancellationFlag()
+        view._schedule_viewport_request()
+        assert not view._viewport_cancellation.cancelled
+
+        applied, requested = [], []
+        monkeypatch.setattr(view, "_apply_viewport_result", applied.append)
+        monkeypatch.setattr(view, "_request_visible_viewport", lambda: requested.append(current))
+        view._apply_background_results()
+        assert [r.request for r in applied] == [original]
+        assert requested == [current]
+        for other in (replace(current, generation=current.generation+1), replace(current, bounds=MatrixBounds(50, 10, 60, 18))):
+            assert not view._overlapping_detail_request(view._request_signature(original), view._request_signature(other))
+    finally:
+        view.close()

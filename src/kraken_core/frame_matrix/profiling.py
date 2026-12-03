@@ -467,12 +467,28 @@ def _is_profiler_conflict(exc: ValueError) -> bool:
     )
 
 
+class _ProfileFileHandler(RotatingFileHandler):
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 32:
+                raise
+            # Another running Kraken process holds the shared log open.
+            # The parent handler closed our stream before attempting the rename.
+            current = Path(self.baseFilename)
+            suffix = f".{os.getpid()}"
+            if current.stem.endswith(suffix):
+                raise
+            self.baseFilename = str(current.with_stem(current.stem + suffix))
+
+
 def _write_report(path: Path, report: str) -> None:
     global _handler
     # Logging handlers serialize concurrent writes from viewport and thumbnail workers.
     with _handler_lock:
         if _handler is None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            _handler = RotatingFileHandler(path, maxBytes=10_000_000, backupCount=3, encoding="utf-8", delay=True)
+            _handler = _ProfileFileHandler(path, maxBytes=10_000_000, backupCount=3, encoding="utf-8", delay=True)
         record = LogRecord("kraken.matrix.profiling", INFO, "", 0, "%s", (report,), None)
         _handler.handle(record)

@@ -139,6 +139,9 @@ class MatrixViewportRequest:
     generation: int = 0
     asset_width: int = 0
     asset_height: int = 0
+    single_frame_tiles: bool = False
+    resident_preview_digests: tuple[str, ...] = field(default=(), compare=False)
+    raster_window_pending: bool = field(default=False, compare=False)
 
     def __post_init__(self) -> None:
         if int(self.lod) < 0:
@@ -151,6 +154,8 @@ class MatrixViewportResult:
     items: tuple[MatrixItem, ...] = ()
     aggregates: tuple[MatrixAggregate, ...] = ()
     source_revision: str = ""
+    detail_tiles: Mapping[tuple[int, int], bytes] = field(default_factory=dict)
+    reused_detail_tiles: frozenset[tuple[int, int]] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

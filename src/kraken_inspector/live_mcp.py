@@ -22,6 +22,7 @@ TOOLS = [
             "value": {"type": "string"},
             "x": {"type": "number"},
             "y": {"type": "number"},
+            "modifier": {"type": "string", "enum": ["", "Ctrl", "Shift"]},
         },
     ),
     ("capture_screenshot", "Capture a selected live Qt window", {"window_id": {"type": "string"}}),
@@ -208,10 +209,12 @@ class LiveMCP:
                 {
                     "op": "action",
                     "id": match[0]["id"],
+                    "instance_id": node_instance_id,
                     "action": str(args["action"]),
                     "value": str(args.get("value", "")),
                     "x": float(args.get("x", 0.5)),
                     "y": float(args.get("y", 0.5)),
+                    "modifier": str(args.get("modifier", "")),
                 },
             )
             if not response.get("ok"):

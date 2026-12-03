@@ -282,6 +282,9 @@ class InspectorBridge:
             if entry is None:
                 return {"error": "element_not_found"}
             target, host = entry
+            expected_instance = request.get("instance_id")
+            if expected_instance is not None and _object_identity(target) != expected_instance:
+                return {"error": "element_changed"}
             if not target.isEnabled() or not target.isVisible() or not host.isVisible():
                 return {"error": "element_unavailable"}
             action = str(request.get("action", ""))
@@ -292,6 +295,13 @@ class InspectorBridge:
                 return {"error": "invalid_position"}
             if action not in {"click", "double_click", "right_click", "type", "key", "scroll"}:
                 return {"error": "unsupported_action"}
+            modifier_name = request.get("modifier", "")
+            if modifier_name not in ("", "Ctrl", "Shift") or (
+                modifier_name and (action != "click" or not isinstance(target, QGraphicsView))
+            ):
+                return {"error": "unsupported_modifier"}
+            modifier = {"": Qt.KeyboardModifier.NoModifier, "Ctrl": Qt.KeyboardModifier.ControlModifier,
+                        "Shift": Qt.KeyboardModifier.ShiftModifier}[modifier_name]
             if isinstance(target, QAction) and action != "click":
                 return {"error": "unsupported_target"}
             if action == "type" and not isinstance(target, (QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QDateTimeEdit)):
@@ -309,7 +319,7 @@ class InspectorBridge:
                 return {"error": "unsupported_value"}
             if action == "type" and isinstance(target, QLineEdit) and target.echoMode() != QLineEdit.EchoMode.Normal:
                 return {"error": "sensitive_field"}
-            if action == "key" and value not in {"Enter", "Escape", "Tab", "Backspace"}:
+            if action == "key" and value not in {"Enter", "Escape", "Tab", "Backspace", "F"}:
                 return {"error": "unsupported_key"}
             if action == "scroll" and (
                 not isinstance(target, (QAbstractItemView, QScrollBar)) or not value.lstrip("-").isdigit()
@@ -317,11 +327,14 @@ class InspectorBridge:
                 return {"error": "unsupported_target"}
             # Queue the real event so actions opening a nested modal loop do not
             # hold the response hostage. The next inspection observes its effect.
-            QTimer.singleShot(0, lambda: self._perform(target, host, action, value, x, y))
+            QTimer.singleShot(0, lambda: self._perform(target, host, action, value, x, y, modifier))
             return {"ok": True, "scheduled": True}
         return {"error": "unknown_operation"}
 
-    def _perform(self, target: QWidget | QAction, host: QWidget, action: str, value: str, x: float, y: float) -> None:
+    def _perform(
+        self, target: QWidget | QAction, host: QWidget, action: str, value: str, x: float, y: float,
+        modifier: Qt.KeyboardModifier,
+    ) -> None:
         if self._closed or not self._active() or sip.isdeleted(target) or sip.isdeleted(host):
             return
         receiver = host if isinstance(target, QAction) else target
@@ -331,7 +344,7 @@ class InspectorBridge:
         self._recorder.skip_kind = QEvent.Type.KeyPress if action in {"type", "key"} else QEvent.Type.MouseButtonRelease
         self._recorder.skip_count = len(value) if action == "type" else 1
         try:
-            self._send_event(target, host, action, value, x, y)
+            self._send_event(target, host, action, value, x, y, modifier)
         finally:
             if self._recorder.skip_target is receiver:
                 self._recorder.skip_target = None
@@ -339,7 +352,10 @@ class InspectorBridge:
                 self._recorder.skip_count = 0
 
     @staticmethod
-    def _send_event(target: QWidget | QAction, host: QWidget, action: str, value: str, x: float, y: float) -> None:
+    def _send_event(
+        target: QWidget | QAction, host: QWidget, action: str, value: str, x: float, y: float,
+        modifier: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+    ) -> None:
         if isinstance(target, QAction):
             if action == "click" and isinstance(host, (QMenu, QMenuBar)) and host.isVisible():
                 QTest.mouseClick(host, Qt.MouseButton.LeftButton, pos=host.actionGeometry(target).center())
@@ -364,6 +380,7 @@ class InspectorBridge:
                 "Escape": Qt.Key.Key_Escape,
                 "Tab": Qt.Key.Key_Tab,
                 "Backspace": Qt.Key.Key_Backspace,
+                "F": Qt.Key.Key_F,
             }
             key = keys.get(value)
             if key is not None:
@@ -382,7 +399,7 @@ class InspectorBridge:
             if action == "double_click":
                 QTest.mouseDClick(receiver, button, pos=point)
             else:
-                QTest.mouseClick(receiver, button, pos=point)
+                QTest.mouseClick(receiver, button, modifier, pos=point)
                 if action == "right_click":
                     QApplication.sendEvent(
                         receiver,

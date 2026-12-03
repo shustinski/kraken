@@ -189,7 +189,16 @@ class ExportReviewBatchMixin:
         temporary = Path(temporary_name)
         temporary.unlink(missing_ok=True)
         try:
-            _review_archive(folder, temporary)
+            with (folder / "kraken-review.json").open("rb") as stream:
+                raw = stream.read(16 * 1024**2 + 1)
+            if len(raw) > 16 * 1024**2:
+                raise ValueError("Review manifest exceeds the size limit")
+            manifest = manifest_from_json(raw.decode("utf-8"))
+            # Return classification needs every CIF, including unchanged ones.
+            # The signed source images are already held by the server.
+            _review_archive(folder, temporary, exclude=frozenset(
+                item.relative_path for item in manifest.files if item.role != "vector"
+            ))
             payload = self._http.upload(
                 f"/api/v1/projects/{batch.project_id}/reviews/{batch.id}/return/{operation}",
                 token=self.auth.access_token,

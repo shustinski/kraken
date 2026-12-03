@@ -74,8 +74,26 @@ def analyze_metal_presence(
         return MetalPresenceAnalysis(False, 0.0, 0.0, 0.0, 0.0)
 
     smoothed = cv2.GaussianBlur(source, (0, 0), max(0.1, float(smoothing_sigma)))
-    percentile_1, percentile_99 = np.percentile(smoothed, (1.0, 99.0))
-    robust_span = float(percentile_99 - percentile_1)
+    return _analyze_smoothed_metal_presence(smoothed, _robust_intensity_span(smoothed))
+
+
+def _robust_intensity_span(smoothed: np.ndarray) -> float:
+    # OpenCV's float32 histogram counts are exact up to 2**24 pixels.
+    if smoothed.size > 2**24:
+        low, high = np.percentile(smoothed, (1.0, 99.0))
+        return float(high - low)
+    cumulative = np.cumsum(cv2.calcHist([smoothed], [0], None, [256], [0, 256]), dtype=np.int64)
+    ranks = np.array([0.01, 0.99]) * (smoothed.size - 1)
+    lower = np.floor(ranks).astype(np.int64)
+    lo = np.searchsorted(cumulative, lower, side="right")
+    hi = np.searchsorted(cumulative, np.minimum(lower + 1, smoothed.size - 1), side="right")
+    fraction = ranks - lower
+    delta = hi - lo
+    low, high = np.where(fraction < 0.5, lo + delta * fraction, hi - delta * (1.0 - fraction))
+    return float(high - low)
+
+
+def _analyze_smoothed_metal_presence(smoothed: np.ndarray, robust_span: float) -> MetalPresenceAnalysis:
     local_background = cv2.GaussianBlur(smoothed, (0, 0), 12.0)
     local_contrast = cv2.absdiff(smoothed, local_background)
     contrast_limit = max(
@@ -93,7 +111,7 @@ def analyze_metal_presence(
     )
     largest_area = int(np.max(stats[1:, cv2.CC_STAT_AREA])) if component_count > 1 else 0
     coherent_fraction = float(np.mean(coherent > 0))
-    largest_fraction = largest_area / float(source.size)
+    largest_fraction = largest_area / float(smoothed.size)
     has_histogram_evidence = robust_span >= _PRESENCE_ROBUST_SPAN
     has_coherent_evidence = largest_fraction >= _PRESENCE_MIN_COHERENT_FRACTION
     return MetalPresenceAnalysis(
@@ -280,9 +298,11 @@ def keep_thin_valley_components(seams: np.ndarray, max_radius: float) -> np.ndar
 
 
 def _estimate_noise_sigma(smoothed: np.ndarray) -> float:
-    source = smoothed.astype(np.float32)
-    residual = np.abs(source - cv2.GaussianBlur(source, (0, 0), 1.0))
-    return 1.4826 * float(np.median(residual))
+    source = smoothed.astype(np.float32, copy=False)
+    residual = cv2.GaussianBlur(source, (0, 0), 1.0)
+    np.subtract(source, residual, out=residual)
+    np.abs(residual, out=residual)
+    return 1.4826 * float(np.median(residual, overwrite_input=True))
 
 
 def _isolated_weak_core_seeds(
@@ -299,26 +319,37 @@ def _isolated_weak_core_seeds(
     if count <= 1:
         return np.zeros(smoothed.shape, dtype=np.uint8)
     areas = stats[:, cv2.CC_STAT_AREA].astype(np.float64)
-    sums = np.bincount(
-        labels.ravel(),
-        weights=smoothed.ravel().astype(np.float64),
-        minlength=count,
+    min_side = 2 * probe_px
+    keep = (
+        (areas >= min_side**2)
+        & (areas <= 0.25 * smoothed.size)
+        & (stats[:, cv2.CC_STAT_WIDTH] >= min_side)
+        & (stats[:, cv2.CC_STAT_HEIGHT] >= min_side)
     )
-    inner_means = np.divide(sums, np.maximum(areas, 1.0))
-    squared_sums = np.bincount(
-        labels.ravel(),
-        weights=np.square(smoothed.ravel().astype(np.float64)),
-        minlength=count,
-    )
-    variances = np.maximum(0.0, np.divide(squared_sums, np.maximum(areas, 1.0)) - inner_means**2)
-    standard_deviations = np.sqrt(variances)
+    keep[0] = False
+    if not np.any(keep):
+        return np.zeros(smoothed.shape, dtype=np.uint8)
+
+    candidate_pixels = keep[labels]
+    candidate_labels = labels[candidate_pixels].astype(np.intp)
+    values = smoothed[candidate_pixels].astype(np.float64)
+    denominators = np.maximum(areas, 1.0)
+    inner_means = np.bincount(candidate_labels, weights=values, minlength=count) / denominators
+    np.square(values, out=values)
+    mean_squared = np.bincount(candidate_labels, weights=values, minlength=count) / denominators
+    keep &= np.sqrt(np.maximum(0.0, mean_squared - inner_means**2)) <= float(max_standard_deviation)
+    if not np.any(keep):
+        return np.zeros(smoothed.shape, dtype=np.uint8)
+
+    # Keep all labels in the dilation so neighboring components still compete
+    # for ring pixels exactly as they do before the candidate filter.
     kernel = cv2.getStructuringElement(
         cv2.MORPH_ELLIPSE,
         (2 * probe_px + 1, 2 * probe_px + 1),
     )
-    grown = cv2.dilate(labels.astype(np.float32), kernel).astype(np.int32)
+    grown = cv2.dilate(labels.astype(np.float32), kernel)
     ring = (grown > 0) & (labels == 0)
-    ring_labels = grown[ring]
+    ring_labels = grown[ring].astype(np.int32)
     ring_counts = np.bincount(ring_labels, minlength=count).astype(np.float64)
     ring_sums = np.bincount(
         ring_labels,
@@ -326,17 +357,8 @@ def _isolated_weak_core_seeds(
         minlength=count,
     )
     ring_means = np.divide(ring_sums, np.maximum(ring_counts, 1.0))
-    keep = (
-        (areas >= float((2 * probe_px) ** 2))
-        & (areas <= 0.25 * float(smoothed.size))
-        & (stats[:, cv2.CC_STAT_WIDTH] >= 2 * probe_px)
-        & (stats[:, cv2.CC_STAT_HEIGHT] >= 2 * probe_px)
-        & (ring_counts > 0)
-        & (inner_means >= ring_means + float(min_contrast))
-        & (standard_deviations <= float(max_standard_deviation))
-    )
-    keep[0] = False
-    return np.where(keep[labels], 255, 0).astype(np.uint8)
+    keep &= (ring_counts > 0) & (inner_means >= ring_means + float(min_contrast))
+    return (keep.astype(np.uint8) * 255)[labels]
 
 
 def _coherent_axis_lines(binary: np.ndarray, *, length_px: int) -> np.ndarray:
@@ -365,14 +387,16 @@ def _local_metal_core_seeds(
 ) -> np.ndarray:
     """Fuse high-confidence rim, local-contrast, and bounded weak-region evidence."""
     source = smoothed.astype(np.float32)
-    noise_sigma = _estimate_noise_sigma(smoothed)
+    noise_sigma = _estimate_noise_sigma(source)
     evidence_threshold = max(2.0 * float(config.core_margin), 5.0 * noise_sigma)
 
     probe = max(1, int(config.rim_probe_px))
     local_contrast = np.zeros(smoothed.shape, dtype=np.float32)
+    local_background = np.empty_like(source)
     for scale in sorted({probe, 2 * probe, 4 * probe}):
-        local_background = cv2.GaussianBlur(source, (0, 0), float(scale))
-        local_contrast = np.maximum(local_contrast, source - local_background)
+        cv2.GaussianBlur(source, (0, 0), float(scale), dst=local_background)
+        np.subtract(source, local_background, out=local_background)
+        np.maximum(local_contrast, local_background, out=local_contrast)
 
     weak_level = float(substrate_limit) + float(config.groove_margin)
     broad = np.where(
@@ -546,15 +570,12 @@ def build_conductor_seeds(
     if source.ndim != 2 or source.size == 0:
         return None
 
+    smoothed = cv2.GaussianBlur(source, (0, 0), max(0.1, float(config.smoothing_sigma)))
     if check_presence:
-        presence = analyze_metal_presence(
-            source,
-            smoothing_sigma=float(config.smoothing_sigma),
-        )
-        if not presence.has_metal:
+        span = _robust_intensity_span(smoothed)
+        if span < _PRESENCE_ROBUST_SPAN and not _analyze_smoothed_metal_presence(smoothed, span).has_metal:
             return None
 
-    smoothed = cv2.GaussianBlur(source, (0, 0), max(0.1, float(config.smoothing_sigma)))
     substrate_limit, metal_limit = intensity_class_limits(smoothed)
     upper_values = smoothed[smoothed > metal_limit]
     rim_level = _otsu_level(upper_values) if upper_values.size else metal_limit

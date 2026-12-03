@@ -20,6 +20,7 @@ from .storage import (
 
 
 ThumbnailProducer = Callable[[], ThumbnailRecord | bytes]
+type _CacheTask = tuple[ThumbnailKey, ThumbnailProducer, Future[ThumbnailRecord], int]
 
 
 class ThumbnailCacheCoordinator:
@@ -44,9 +45,9 @@ class ThumbnailCacheCoordinator:
         self._ram_bytes = 0
         self._inflight: dict[ThumbnailKey, Future[ThumbnailRecord]] = {}
         self._lock = threading.RLock()
-        self._queue: queue.PriorityQueue[tuple[int, int, object]] = queue.PriorityQueue()
+        self._batch_store_lock = threading.Lock()
+        self._queue: queue.PriorityQueue[tuple[int, int, _CacheTask | None]] = queue.PriorityQueue()
         self._sequence = itertools.count()
-        self._stop_marker = object()
         self._generation = 0
         self._threads = [
             threading.Thread(target=self._worker, name=f"kraken-thumbnail-cache-{index}", daemon=True)
@@ -68,7 +69,7 @@ class ThumbnailCacheCoordinator:
     @property
     def pending_count(self) -> int:
         with self._queue.mutex:
-            return sum(task is not self._stop_marker for _priority, _sequence, task in self._queue.queue)
+            return sum(task is not None for _priority, _sequence, task in self._queue.queue)
 
     def change_generation(self, generation: int | None = None) -> int:
         with self._lock:
@@ -165,7 +166,7 @@ class ThumbnailCacheCoordinator:
     def _worker(self) -> None:
         while True:
             _priority, _sequence, task = self._queue.get()
-            if task is self._stop_marker:
+            if task is None:
                 return
             key, producer, future, generation = task
             if future.cancelled() or generation != self.generation:
@@ -232,15 +233,26 @@ class ThumbnailCacheCoordinator:
             self._ram.clear()
             self._ram_bytes = 0
 
+    def store_downloaded(self, records: list[ThumbnailRecord], generation: int) -> None:
+        """Persist an already validated batch from a download worker."""
+        with self._batch_store_lock:
+            if generation != self.generation:
+                return
+            try:
+                self.store.put_many(records)
+            except ThumbnailStoreError as exc:
+                self._report_error(exc)
+
     def close(self) -> None:
         self.change_generation()
         for _thread in self._threads:
-            self._queue.put((0, next(self._sequence), self._stop_marker))
+            self._queue.put((0, next(self._sequence), None))
         for thread in self._threads:
             thread.join(timeout=3.0)
         self._threads.clear()
         try:
-            self.store.close()
+            with self._batch_store_lock:
+                self.store.close()
         finally:
             self.clear_ram()
 

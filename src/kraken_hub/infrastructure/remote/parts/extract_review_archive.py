@@ -49,17 +49,20 @@ def _workspace_layer_result(service: RemoteServerProjectService, project_id: obj
     )
     return layer, _layer_file_binding(binding_payload), representation
 
-def _review_archive(source: Path, destination: Path) -> None:
+def _review_archive(source: Path, destination: Path, *, exclude: frozenset[str] = frozenset()) -> None:
     with zipfile.ZipFile(
         destination, "x", compression=zipfile.ZIP_DEFLATED, allowZip64=True
     ) as archive:
         for path in sorted(source.rglob("*")):
+            relative = path.relative_to(source).as_posix()
+            if relative in exclude:
+                continue
             metadata = path.lstat()
             attributes = int(getattr(metadata, "st_file_attributes", 0))
             if stat.S_ISLNK(metadata.st_mode) or attributes & 0x400:
                 raise ValueError(f"Review package contains a link: {path}")
             if stat.S_ISREG(metadata.st_mode):
-                archive.write(path, path.relative_to(source).as_posix())
+                archive.write(path, relative)
 
 def _extract_review_archive(
     archive: Path, destination: Path, *, check_cancelled: Callable[[], None] | None = None,

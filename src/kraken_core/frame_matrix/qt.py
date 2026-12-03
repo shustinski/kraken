@@ -30,6 +30,7 @@ from .models import (
     MatrixViewportRequest,
     MatrixViewportResult,
 )
+from .placed_frame import PlacedFrameItem
 from .ports import MatrixAssetSource, MatrixDataSource, MatrixLayerRenderer
 from .qt_renderers import DEFAULT_RENDERERS
 from .storage import StoreNamespace, StorePolicy, ThumbnailKey, ThumbnailStore
@@ -128,5 +129,6 @@ __all__ = [
     "FrameRect",
     "FrameSelection",
     "GridOrientation",
+    "PlacedFrameItem",
     "MatrixLod",
 ]

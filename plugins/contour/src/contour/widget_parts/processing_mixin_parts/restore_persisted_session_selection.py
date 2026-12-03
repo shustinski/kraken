@@ -1,6 +1,8 @@
 """processing_mixin: restore persisted session selection."""
 from __future__ import annotations
+
 from typing import Any
+
 from contour.widget_parts._imports import (
     ASSET_FILTER_LISTS_MAX_FRAMES,
     Path,
@@ -34,6 +36,13 @@ class RestorePersistedSessionSelectionMixin:
                 count=int(getattr(result, "polygon_count", 0)),
             )
         )
+        resume = getattr(self, "_managed_batch_resume", None)
+        if resume is not None and resume.running and (path := result.saved_files.get("cif")):
+            from contour.local_batch_resume import is_complete_cif
+
+            if is_complete_cif(Path(path)):
+                self._confirmed_batch_cifs += 1
+                self.batchProgress.emit(*resume.overall_progress(self._confirmed_batch_cifs))
 
     def _on_batch_progress(self: Any, current: int, total: int) -> None:
         if getattr(self, "_managed_batch_resume", None) is not None:
@@ -44,7 +53,6 @@ class RestorePersistedSessionSelectionMixin:
         if self._batch_progress_enabled:
             self._apply_batch_progress_bar(current, total)
         self._set_progress_status("batch_progress_status", current=current, total=total)
-        self.batchProgress.emit(current, total)
 
     def _on_batch_finished(self: Any) -> None:
         self._finish_shared_progress_if_idle()
@@ -68,8 +76,9 @@ class RestorePersistedSessionSelectionMixin:
     def refresh_image_list(self: Any) -> None:
         """Rescan folder sources and drop file-source frames that vanished on disk."""
 
-        from ...application.sources import SOURCE_IMAGES, SOURCE_VECTORS
         from dataclasses import replace as _replace
+
+        from ...application.sources import SOURCE_IMAGES, SOURCE_VECTORS
 
         registry = self.source_registry
         if registry.is_empty():

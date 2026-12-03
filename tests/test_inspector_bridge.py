@@ -61,6 +61,12 @@ def test_bridge_discovers_and_clicks_a_real_button(qtbot) -> None:
         target = next(node for node in nodes if node["object_name"] == "createButton")
         assert target["text"] == "Create"
         assert target["enabled"] and target["visible"]
+        obsolete = _request(app, name, {
+            "token": "secret", "op": "action", "id": target["id"],
+            "instance_id": "old-widget", "action": "click",
+        })
+        assert obsolete["error"] == "element_changed"
+        assert not clicks
         action = _request(app, name, {"token": "secret", "op": "action", "id": target["id"], "action": "click"})
         assert action["ok"]
         assert clicks == [True]
@@ -334,6 +340,33 @@ def test_right_click_opens_graphics_view_context_menu(qtbot) -> None:
             QPoint(int(canvas.viewport().width() * 0.25), int(canvas.viewport().height() * 0.75))
         )
         assert positions[0] == expected
+    finally:
+        bridge.close()
+
+
+def test_graphics_view_click_can_extend_selection_with_control(qtbot) -> None:
+    app = QApplication.instance()
+    modifiers = []
+
+    class Canvas(QGraphicsView):
+        def mousePressEvent(self, event):
+            modifiers.append(event.modifiers())
+            super().mousePressEvent(event)
+
+    canvas = Canvas()
+    qtbot.addWidget(canvas)
+    canvas.show()
+    name = f"kraken-inspector-test-{uuid4().hex}"
+    bridge = InspectorBridge(name, "secret")
+    try:
+        nodes = _request(app, name, {"token": "secret", "op": "inspect"})["windows"][0]["nodes"]
+        target = next(node for node in nodes if node["class"] == "Canvas")
+        response = _request(app, name, {
+            "token": "secret", "op": "action", "id": target["id"], "action": "click", "modifier": "Ctrl",
+        })
+        assert response["ok"]
+        qtbot.waitUntil(lambda: bool(modifiers))
+        assert modifiers == [Qt.KeyboardModifier.ControlModifier]
     finally:
         bridge.close()
 

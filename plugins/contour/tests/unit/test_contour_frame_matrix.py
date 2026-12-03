@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import numpy as np
+from kraken_core.frame_matrix.models import MatrixAssetRef, MatrixBounds, MatrixViewportRequest
+from kraken_core.frame_matrix.qt import FrameContext, FrameMatrixWidget, FrameSelection
 from PyQt6.QtCore import QEvent, QPointF, QSize, Qt
 from PyQt6.QtGui import QImage, QMouseEvent, QPixmap
 from PyQt6.QtWidgets import QListWidgetItem
@@ -13,8 +15,6 @@ from contour.ui.frame_matrix_sources import (
     choose_pyramid_lod,
 )
 from contour.ui.frame_matrix_view import FrameMatrixGraphicsView
-from kraken_core.frame_matrix.models import MatrixAssetRef, MatrixBounds, MatrixViewportRequest
-from kraken_core.frame_matrix.qt import FrameContext, FrameMatrixWidget, FrameSelection
 
 _PIXMAP_ROLE = int(Qt.ItemDataRole.UserRole) + 1001
 
@@ -162,3 +162,25 @@ def test_data_source_returns_only_cells_inside_the_viewport(_qt_application) -> 
     assert [(entry.x, entry.y) for entry in result.items] == [(2, 2), (3, 2)]
     assert result.items[0].asset is not None
     assert result.items[1].asset is None
+
+
+def test_resident_thumbnail_matches_worker_crop_and_pixels(_qt_application):
+    view = _matrix(1, 1)
+    try:
+        image = QImage(90, 63, QImage.Format.Format_RGB32)
+        for y in range(image.height()):
+            for x in range(image.width()):
+                image.setPixelColor(x, y, Qt.GlobalColor.red if x > y else Qt.GlobalColor.blue)
+        view.item(0).setData(_PIXMAP_ROLE, QPixmap.fromImage(image))
+        view._publish_now()
+        result = view._matrix_data_source.load_viewport(view._current_viewport_request())
+        view._apply_viewport_result(result)
+        assert not view._asset_futures
+        assert not view._pending_assets
+        expected = view._matrix_asset_source.load_asset(
+            result.items[0].asset, width=result.request.asset_width, height=result.request.asset_height
+        )
+        actual = view.cell_data(1, 1).thumbnail.toImage()
+        assert actual == QImage.fromData(expected).convertToFormat(actual.format())
+    finally:
+        view.close()

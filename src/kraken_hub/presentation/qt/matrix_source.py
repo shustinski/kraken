@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from time import perf_counter
 
@@ -37,6 +39,8 @@ class KrakenMatrixDataSource:
         self._representation_ids = tuple(str(value) for value in representation_ids if str(value))
         self._matrix_width = max(1, int(matrix_width))
         self._lock = threading.RLock()
+        self._recent_details: OrderedDict[tuple[int, int], tuple[str, bytes]] = OrderedDict()
+        self._detail_bytes = 0
 
     def set_context(
         self,
@@ -46,8 +50,12 @@ class KrakenMatrixDataSource:
         matrix_width: int | None = None,
     ) -> None:
         with self._lock:
+            selected = tuple(str(value) for value in representation_ids if str(value))
+            if self._layer_id != str(layer_id) or self._representation_ids != selected:
+                self._recent_details.clear()
+                self._detail_bytes = 0
             self._layer_id = str(layer_id)
-            self._representation_ids = tuple(str(value) for value in representation_ids if str(value))
+            self._representation_ids = selected
             if matrix_width is not None:
                 self._matrix_width = max(1, int(matrix_width))
 
@@ -64,10 +72,27 @@ class KrakenMatrixDataSource:
             layer_id = self._layer_id
             representation_ids = self._representation_ids
             matrix_width = self._matrix_width
+            cached = {}
+            if request.single_frame_tiles and request.bounds.frame_count <= 256:
+                for coordinate in request.bounds.coordinates():
+                    entry = self._recent_details.get(coordinate)
+                    if entry is not None:
+                        cached[entry[0]] = entry[1]
         if not layer_id:
             return MatrixViewportResult(request)
         bounds = request.bounds
-        payload = self.service.matrix_viewport(
+        viewport = self.service.matrix_viewport
+        options = {}
+        if request.single_frame_tiles:
+            viewport = getattr(self.service, "matrix_detail_viewport", viewport)
+            if request.raster_window_pending and getattr(self.service, "supports_separate_raster", False):
+                options["include_previews"] = False
+            if (cached or request.resident_preview_digests) and getattr(self.service, "supports_known_previews", False):
+                digests = list(dict.fromkeys((*request.resident_preview_digests, *cached)))
+                options["known_previews"] = ",".join(digests[:48])
+                if len(digests) > 48 and getattr(self.service, "supports_preview_prefixes", False):
+                    options["known_prefixes"] = ",".join(digest[:24] for digest in digests[48:128])
+        payload = viewport(
             self.project_id,
             layer_id=layer_id,
             representation_ids=representation_ids,
@@ -76,12 +101,22 @@ class KrakenMatrixDataSource:
             x2=bounds.x2,
             y2=bounds.y2,
             lod=request.lod,
+            **options,
         )
         if cancellation is not None and cancellation.cancelled:
             return MatrixViewportResult(request)
         items: list[MatrixItem] = []
+        detail_window = {}
+        reused = set()
         for cell in payload.get("cells", ()):
             x, y = int(cell["x"]), int(cell["y"])
+            digest = str(cell.get("asset_sha256") or "")
+            preview = cell.get("preview_png")
+            tile = cell.get("preview_bytes") or (base64.b64decode(preview, validate=True) if preview else cached.get(digest))
+            if tile:
+                detail_window[x, y] = (digest, tile)
+                if not preview and not cell.get("preview_bytes"):
+                    reused.add((x, y))
             number = (y - 1) * matrix_width + x
             artifact_sha256 = str(cell.get("sha256") or "")
             asset_source_key = str(cell.get("asset_source_key") or cell.get("asset_sha256") or "")
@@ -142,11 +177,25 @@ class KrakenMatrixDataSource:
             )
             for value in payload.get("aggregates", ())
         )
+        with self._lock:
+            if layer_id == self._layer_id and representation_ids == self._representation_ids:
+                for coordinate, entry in detail_window.items():
+                    if entry[0]:
+                        previous = self._recent_details.pop(coordinate, None)
+                        if previous is not None:
+                            self._detail_bytes -= len(previous[1])
+                        self._recent_details[coordinate] = entry
+                        self._detail_bytes += len(entry[1])
+                while len(self._recent_details) > 384 or self._detail_bytes > 32 * 1024 * 1024:
+                    _, (_, removed) = self._recent_details.popitem(last=False)
+                    self._detail_bytes -= len(removed)
         return MatrixViewportResult(
             request=request,
             items=tuple(items),
             aggregates=aggregates,
             source_revision=str(payload.get("revision") or ""),
+            detail_tiles={coordinate: tile for coordinate, (_, tile) in detail_window.items()},
+            reused_detail_tiles=frozenset(reused),
         )
 
     def load_mosaic(self, *, x1: int, y1: int, x2: int, y2: int, orientation: str) -> bytes:
@@ -178,6 +227,52 @@ class KrakenMatrixDataSource:
                 "matrix_tile_timing", "tile_call", side="client", rect=f"{x1}:{y1}:{x2}:{y2}",
                 orientation=orientation, result=outcome, bytes=size, ms=(perf_counter() - started) * 1000,
             )
+
+    def load_raster_page(self, column: int, row: int):
+        read = getattr(self.service, "matrix_raster_page", None)
+        if read is None:
+            raise NotImplementedError("Raster pages unavailable")
+        with self._lock:
+            layer, representations = self._layer_id, self._representation_ids
+        if not layer:
+            raise NotImplementedError("No layer selected for raster pages")
+        return read(self.project_id, layer_id=layer, representation_ids=representations, column=column, row=row)
+
+    def load_raster_window(self, masks):
+        read = getattr(self.service, "matrix_raster_window", None)
+        with self._lock:
+            layer, representations = self._layer_id, self._representation_ids
+        if not layer or read is None:
+            raise NotImplementedError("Raster window unavailable")
+        return read(self.project_id, layer_id=layer, representation_ids=representations, masks=masks)
+
+    def load_raster_index(self):
+        read = getattr(self.service, "matrix_raster_index", None)
+        if read is None:
+            raise NotImplementedError("Raster index unavailable")
+        with self._lock:
+            layer, representations = self._layer_id, self._representation_ids
+        if not layer:
+            raise NotImplementedError("No layer selected for raster index")
+        payload = read(self.project_id, layer_id=layer, representation_ids=representations)
+        if payload is None:
+            return None
+        from kraken_core.frame_matrix.transport import RASTER_BATCH_LIMIT, RASTER_STREAM_LIMIT
+        with self._lock:
+            self._raster_batch_limit = max(1, min(RASTER_STREAM_LIMIT, int(payload.get("max_batch_pages", RASTER_BATCH_LIMIT))))
+        return {(x, y): digest for x, y, digest in payload["pages"]}
+
+    def iter_raster_pages(self, pages):
+        from itertools import batched
+        from kraken_core.frame_matrix.transport import RASTER_BATCH_LIMIT
+        read = getattr(self.service, "iter_matrix_raster_pages", None)
+        if read is None:
+            raise NotImplementedError("Raster batches unavailable")
+        with self._lock:
+            layer, representations = self._layer_id, self._representation_ids
+            limit = getattr(self, "_raster_batch_limit", RASTER_BATCH_LIMIT)
+        for group in batched(pages, limit):
+            yield from read(self.project_id, layer_id=layer, representation_ids=representations, pages=group)
 
 
 class KrakenMatrixAssetSource:

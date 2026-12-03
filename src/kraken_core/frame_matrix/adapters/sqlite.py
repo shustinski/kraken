@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterable, Mapping
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,8 @@ from ..storage import (
 
 _SCHEMA_VERSION = 1
 _SHARD_COUNT = 64
+_WRITE_BATCH_BYTES = 128 * 1024
+type _WriteBatch = tuple[tuple[ThumbnailRecord, ...], threading.Event, list[BaseException]]
 
 
 def _key_payload(key: ThumbnailKey) -> dict[str, Any]:
@@ -78,10 +80,10 @@ class ShardedSQLiteThumbnailStore:
         self._namespace: StoreNamespace | None = None
         self._namespace_root: Path | None = None
         self._policy = StorePolicy()
-        self._write_queue: queue.Queue[object] = queue.Queue()
+        self._write_queue: queue.Queue[_WriteBatch | None] = queue.Queue()
         self._writer: threading.Thread | None = None
-        self._stop_marker = object()
         self._maintenance_lock = threading.RLock()
+        self._write_connections: dict[int, sqlite3.Connection] = {}
         self._access_lock = threading.Lock()
         self._pending_accesses: dict[int, set[bytes]] = {}
         self._hits = self._misses = self._writes = self._errors = 0
@@ -96,6 +98,7 @@ class ShardedSQLiteThumbnailStore:
             raise StoreUnavailable("thumbnail namespace escapes store root")
         namespace_root.mkdir(parents=True, exist_ok=True)
         self._namespace_root = namespace_root
+        self.empty_on_open = not any(namespace_root.glob("thumb-??.sqlite3"))
         self._ensure_catalog()
         self._write_queue = queue.Queue()
         self._pending_accesses = {}
@@ -119,11 +122,15 @@ class ShardedSQLiteThumbnailStore:
 
     @staticmethod
     def _shard_for(key: ThumbnailKey) -> int:
+        if key.codec == "raster-zstd":
+            # Spatial pages arrive in multi-megabyte batches. Keep each batch
+            # in one transaction rather than committing to dozens of databases.
+            return _SHARD_COUNT - 1
         return key.digest()[0] >> 2
 
-    def _connect(self, path: Path, *, initialize: bool = False) -> sqlite3.Connection:
+    def _connect(self, path: Path, *, initialize: bool = False, writer: bool = False) -> sqlite3.Connection:
         try:
-            connection = sqlite3.connect(path, timeout=30.0, isolation_level=None)
+            connection = sqlite3.connect(path, timeout=30.0, isolation_level=None, check_same_thread=not writer)
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA busy_timeout = 30000")
             if initialize:
@@ -158,10 +165,10 @@ class ShardedSQLiteThumbnailStore:
                 values.items(),
             )
 
-    def _connect_shard(self, shard: int) -> sqlite3.Connection:
+    def _connect_shard(self, shard: int, *, writer: bool = False) -> sqlite3.Connection:
         path = self._shard_path(shard)
         initialize = not path.exists()
-        connection = self._connect(path, initialize=initialize)
+        connection = self._connect(path, initialize=initialize, writer=writer)
         try:
             connection.executescript(
                 """
@@ -192,6 +199,21 @@ class ShardedSQLiteThumbnailStore:
             connection.close()
             raise
         return connection
+
+    @contextmanager
+    def _write_connection(self, shard: int):
+        # All access is under _maintenance_lock. Keeping a writer per shard
+        # prevents a last-close WAL checkpoint for every incoming page.
+        connection = self._write_connections.get(shard)
+        if connection is None:
+            connection = self._connect_shard(shard, writer=True)
+            connection.execute("PRAGMA cache_size=-256")
+            self._write_connections[shard] = connection
+        try:
+            yield connection
+        except BaseException:
+            self._write_connections.pop(shard).close()
+            raise
 
     def get(self, key: ThumbnailKey) -> ThumbnailRecord | None:
         shard = self._shard_for(key)
@@ -270,6 +292,29 @@ class ShardedSQLiteThumbnailStore:
     def get_many(self, keys: Iterable[ThumbnailKey]) -> Mapping[ThumbnailKey, ThumbnailRecord]:
         return {key: record for key in keys if (record := self.get(key)) is not None}
 
+    def existing_revisions(self, keys: Iterable[ThumbnailKey]) -> set[str]:
+        """Check a manifest in batches without loading the blobs into memory."""
+        from itertools import batched
+
+        by_shard: dict[int, list[bytes]] = {}
+        for key in keys:
+            digest = key.digest()
+            by_shard.setdefault(self._shard_for(key), []).append(digest)
+        found: set[str] = set()
+        for shard, hashes in by_shard.items():
+            if not self._shard_path(shard).is_file():
+                continue
+            try:
+                with closing(self._connect_shard(shard)) as connection:
+                    for group in batched(hashes, 256):
+                        parameters = ",".join("?" for _ in group)
+                        found.update(row[0] for row in connection.execute(
+                            f"SELECT source_revision FROM thumbnails WHERE key_hash IN ({parameters})", group
+                        ))
+            except sqlite3.Error as exc:
+                raise StoreUnavailable(str(exc)) from exc
+        return found
+
     def put(self, record: ThumbnailRecord) -> None:
         self.put_many((record,))
 
@@ -296,12 +341,13 @@ class ShardedSQLiteThumbnailStore:
     def _writer_loop(self) -> None:
         while True:
             item = self._write_queue.get()
-            if item is self._stop_marker:
+            if item is None:
                 return
             submissions = [item]
-            record_count = len(item[0])  # type: ignore[index]
+            record_count = len(item[0])
+            byte_count = sum(len(record.payload) for record in item[0])
             deadline = time.monotonic() + max(0, self._policy.batch_delay_ms) / 1000.0
-            while record_count < self._policy.batch_size:
+            while record_count < self._policy.batch_size and byte_count < _WRITE_BATCH_BYTES:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
@@ -309,19 +355,20 @@ class ShardedSQLiteThumbnailStore:
                     candidate = self._write_queue.get(timeout=remaining)
                 except queue.Empty:
                     break
-                if candidate is self._stop_marker:
+                if candidate is None:
                     self._write_queue.put(candidate)
                     break
                 submissions.append(candidate)
-                record_count += len(candidate[0])  # type: ignore[index]
-            records = tuple(record for submission in submissions for record in submission[0])  # type: ignore[index]
+                record_count += len(candidate[0])
+                byte_count += sum(len(record.payload) for record in candidate[0])
+            records = tuple(record for submission in submissions for record in submission[0])
             errors: list[BaseException] = []
             try:
                 self._write_records(records)
             except BaseException as exc:
                 errors.append(exc)
                 self._errors += 1
-            for _records, completed, submission_errors in submissions:  # type: ignore[misc]
+            for _records, completed, submission_errors in submissions:
                 submission_errors.extend(errors)
                 completed.set()
 
@@ -333,7 +380,7 @@ class ShardedSQLiteThumbnailStore:
         with self._maintenance_lock:
             for shard, shard_records in grouped.items():
                 try:
-                    with closing(self._connect_shard(shard)) as connection:
+                    with self._write_connection(shard) as connection:
                         connection.execute("BEGIN IMMEDIATE")
                         connection.executemany(
                             """
@@ -412,14 +459,11 @@ class ShardedSQLiteThumbnailStore:
     def clear_namespace(self) -> None:
         with self._maintenance_lock:
             for shard in self._existing_shards():
-                path = self._shard_path(shard)
-                for suffix in ("-wal", "-shm", ""):
-                    try:
-                        Path(f"{path}{suffix}").unlink()
-                    except FileNotFoundError:
-                        pass
-                    except OSError as exc:
-                        raise StoreUnavailable(str(exc)) from exc
+                # Other matrix windows can hold this shard open. Delete through
+                # SQLite so their next read observes the same empty namespace.
+                with self._write_connection(shard) as connection:
+                    connection.execute("DELETE FROM thumbnails")
+                    connection.execute("PRAGMA incremental_vacuum")
 
     def stats(self) -> StoreStats:
         entries = byte_count = 0
@@ -465,6 +509,8 @@ class ShardedSQLiteThumbnailStore:
         path = self._shard_path(shard)
         stamp = int(time.time())
         with self._maintenance_lock:
+            if connection := self._write_connections.pop(shard, None):
+                connection.close()
             for suffix in ("-wal", "-shm", ""):
                 candidate = Path(f"{path}{suffix}")
                 if not candidate.exists():
@@ -478,9 +524,13 @@ class ShardedSQLiteThumbnailStore:
     def close(self) -> None:
         writer = self._writer
         if writer is not None and writer.is_alive():
-            self._write_queue.put(self._stop_marker)
+            self._write_queue.put(None)
             writer.join(timeout=5.0)
         self._flush_accesses()
+        with self._maintenance_lock:
+            for connection in self._write_connections.values():
+                connection.close()
+            self._write_connections.clear()
         self._writer = None
         self._namespace = None
         self._namespace_root = None

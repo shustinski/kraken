@@ -446,6 +446,119 @@ class PostgresProjectionStore:
                 for name, layer, raw in connection.execute(query)
             ))
 
+    def _matrix_artifact_query(self, project_id, layer_id, representation_ids):
+        sa, _ = _sqlalchemy()
+        series = self.current.alias("series")
+        version = self.current.alias("version")
+        statement = (
+            sa.select(series.c.payload, version.c.payload)
+            .select_from(series.join(version, version.c.parent_id == series.c.entity_id))
+            .where(
+                series.c.kind == "artifact_series",
+                series.c.project_id == str(project_id),
+                series.c.layer_id == str(layer_id),
+                series.c.frame_id.is_not(None),
+                series.c.archived.is_(False),
+                series.c.payload["representation_id"].as_string().in_(tuple(map(str, representation_ids))),
+                version.c.kind == "artifact_version",
+                version.c.project_id == str(project_id),
+                version.c.layer_id == str(layer_id),
+                version.c.active.is_(True),
+            )
+            .order_by(series.c.sort_order, series.c.entity_id)
+        )
+        return statement, series, version
+
+    def matrix_tile_index(self, project_id, layer_id, representations, width, height):
+        """Only pixels and their revision are required by the background pyramid."""
+        statement, series, version = self._matrix_artifact_query(project_id, layer_id, representations)
+        statement = statement.with_only_columns(
+            series.c.payload["representation_id"].as_string(),
+            version.c.payload[("parameters", "x")], version.c.payload[("parameters", "y")],
+            version.c.payload["parent_version_id"].as_string(), version.c.payload["created_at"].as_string(),
+            version.c.payload[("blob", "sha256")].as_string(),
+        )
+        ranks = {str(key): i for i, key in enumerate(representations) if representations[key].kind.value == "image"}
+        images = {}
+        newest = ""
+        with self._scope() as connection:
+            for rep, x, y, parent, stamp, digest in connection.execute(statement):
+                if type(x) is not int or type(y) is not int:
+                    if parent is not None:
+                        # Legacy derived versions can inherit their position.
+                        # Use the viewport's cycle-safe ancestry resolver.
+                        return None
+                    continue
+                if not (1 <= x <= width and 1 <= y <= height):
+                    continue
+                newest = max(newest, stamp)
+                rank = ranks.get(rep)
+                if rank is not None and digest and ((x, y) not in images or images[x, y][0] <= rank):
+                    images[x, y] = (rank, digest)
+        cells = tuple({"x": x, "y": y, "asset_sha256": digest} for (x, y), (_, digest) in images.items())
+        return newest, cells
+
+    def matrix_artifacts(self, project_id, layer_id, representation_ids, bounds):
+        """Current frame series and active versions needed for one matrix viewport."""
+        sa, _ = _sqlalchemy()
+        statement, _, version = self._matrix_artifact_query(project_id, layer_id, representation_ids)
+        if bounds is not None:
+            x1, y1, x2, y2 = bounds
+            if self.engine.dialect.name == "postgresql":
+                # Matches the two viewport expression indexes. JSON strings,
+                # floats and booleans must retain the legacy parent lookup.
+                x, y = (
+                    sa.literal_column(
+                        f"substring((version.payload #> '{{parameters,{axis}}}')::text from '^-?[0-9]{{1,18}}$')::bigint"
+                    )
+                    for axis in ("x", "y")
+                )
+                statement = statement.where(sa.or_(
+                    sa.and_(x.between(x1, x2), y.between(y1, y2)),
+                    sa.and_(sa.or_(x.is_(None), y.is_(None)), version.c.payload["parent_version_id"].as_string().is_not(None)),
+                ))
+            # Other test dialects leave exact bounds and ancestry to the caller.
+        series_type = self._class("artifact_series")
+        version_type = self._class("artifact_version")
+        with self._scope() as connection:
+            return tuple(
+                (decode_model(series_type, series_data), decode_model(version_type, version_data))
+                for series_data, version_data in connection.execute(statement)
+            )
+
+    def matrix_read_snapshot(self) -> str:
+        with self._scope() as connection:
+            return connection.exec_driver_sql("SELECT pg_current_snapshot()::text").scalar_one()
+
+    def matrix_raster_revision(self, project_id, layer_id):
+        stamp = self.matrix_raster_stamp(project_id, layer_id)
+        return stamp[-1] if isinstance(stamp, tuple) else stamp
+
+    def matrix_raster_stamp(self, project_id, layer_id, *, representations=None):
+        if self.engine.dialect.name != "postgresql":
+            return NotImplemented if representations is not None else object()
+        with self._scope() as connection:
+            sql = ("SELECT to_regclass('matrix_raster_revisions')::oid, current_database(), "
+                   "extract(epoch from pg_postmaster_start_time())::text, pg_relation_filenode('projections_current')")
+            parameters = ()
+            if representations is not None:
+                sql += """ WHERE EXISTS (SELECT 1 FROM projections_current
+                    WHERE kind='layer' AND project_id=%s AND entity_id=%s)
+                    AND (SELECT count(*) FROM projections_current WHERE kind='representation'
+                         AND project_id=%s AND layer_id=%s AND entity_id=ANY(%s::uuid[]))=%s"""
+                parameters = (project_id, layer_id, project_id, layer_id, list(representations), len(representations))
+            epoch = connection.exec_driver_sql(sql, parameters).one_or_none()
+            if epoch is None:
+                return None
+            if epoch[0] is None:
+                return connection.exec_driver_sql("SELECT pg_current_snapshot()::text").scalar_one()
+            rows = connection.exec_driver_sql(
+                "SELECT scope_id::text, revision FROM matrix_raster_revisions "
+                "WHERE project_id = %s AND scope_id IN (%s, %s) ORDER BY scope_id",
+                (str(project_id), str(project_id), str(layer_id)),
+            )
+            return "raster-db-v1", tuple(epoch), tuple((scope, revision) for scope, revision in rows)
+
     def representation_frame_count(self, project_id, layer_id, representation_id):
         project = self.get_project(project_id)
         if project is None:

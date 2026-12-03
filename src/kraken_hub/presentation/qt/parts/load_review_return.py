@@ -4,38 +4,69 @@ from uuid import uuid4
 
 
 class LoadReviewReturnMixin:
-    def load_review_return(self, source: str | None = None) -> None:
+    def _run_review_return_step(self, label, function, on_success) -> None:
+        from PyQt6.QtWidgets import QMessageBox, QProgressDialog
+
+        from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+
+        if getattr(self, "_review_return_worker", None) is not None:
+            return
+        dialog = QProgressDialog(label, "", 0, 0, self.shell)
+        dialog.setWindowTitle("Возврат проверки")
+        dialog.setCancelButton(None)
+        worker = _BackgroundCallThread(function, parent=self.shell)
+        self._review_return_worker = worker
+        workers = self.__dict__.setdefault("_background_workers", set())
+        workers.add(worker)
+
+        def finished() -> None:
+            workers.discard(worker)
+            if self._review_return_worker is worker:
+                self._review_return_worker = None
+
+        def succeeded(result) -> None:
+            self._review_return_worker = None
+            dialog.close()
+            on_success(result)
+
+        def failed(message: str) -> None:
+            dialog.close()
+            QMessageBox.warning(self.shell, "Не удалось вернуть проверку", message)
+
+        worker.succeeded.connect(succeeded)
+        worker.failed.connect(failed)
+        worker.finished.connect(finished)
+        worker.finished.connect(worker.deleteLater)
+        dialog.show()
+        worker.start()
+
+    def load_review_return(self, source: str | None = None, *, discard_after_commit: bool = False) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+
+        if source is None:
+            source = QFileDialog.getExistingDirectory(
+                self.shell, "Выберите папку с проверенными файлами", "", QFileDialog.Option.DontUseNativeDialog,
+            )
+        if source:
+            self._run_review_return_step(
+                "Проверка возвращаемых файлов…",
+                lambda: self.service.review_return_preflight(
+                    principal=self.session.principal, source=source, idempotency_key=str(uuid4()),
+                ),
+                lambda result: self._preview_review_return(source, *result, discard_after_commit=discard_after_commit),
+            )
+
+    def _preview_review_return(self, source, batch, plan, *, discard_after_commit: bool) -> None:
         from PyQt6.QtCore import Qt
         from PyQt6.QtWidgets import (
             QDialog,
             QDialogButtonBox,
-            QFileDialog,
             QHeaderView,
             QLabel,
-            QMessageBox,
             QTableWidget,
             QTableWidgetItem,
             QVBoxLayout,
         )
-
-        if source is None:
-            source = QFileDialog.getExistingDirectory(
-                self.shell,
-                "Выберите папку с проверенными файлами",
-                "",
-                QFileDialog.Option.DontUseNativeDialog,
-            )
-        if not source:
-            return
-        try:
-            batch, plan = self.service.review_return_preflight(
-                principal=self.session.principal,
-                source=source,
-                idempotency_key=str(uuid4()),
-            )
-        except Exception as exc:
-            QMessageBox.warning(self.shell, "Импорт заблокирован", str(exc))
-            return
 
         labels = {
             "changed": "Изменён",
@@ -90,16 +121,28 @@ class LoadReviewReturnMixin:
         preview_layout.addWidget(buttons)
         if preview.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
+        def commit():
             result = self.service.commit_review_return(
                 principal=self.session.principal,
                 batch=batch,
                 source=source,
                 idempotency_key=str(uuid4()),
             )
-        except Exception as exc:
-            QMessageBox.warning(self.shell, "Не удалось загрузить результат", str(exc))
-            return
+            if discard_after_commit and result.batch.state.value in {"completed", "awaiting_acceptance"}:
+                import logging
+                import shutil
+
+                try:
+                    shutil.rmtree(source)
+                except OSError:
+                    logging.getLogger(__name__).warning("Could not remove submitted review cache", exc_info=True)
+            return result
+
+        self._run_review_return_step("Возврат файлов на сервер…", commit, self._review_return_committed)
+
+    def _review_return_committed(self, result) -> None:
+        from PyQt6.QtWidgets import QMessageBox
+
         if not result.candidate_versions:
             QMessageBox.information(
                 self.shell,

@@ -3,7 +3,7 @@ from __future__ import annotations
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 from kraken_hub.infrastructure.remote.parts.extract_review_archive import RemoteServerError
 
@@ -13,15 +13,16 @@ class IterBytesMixin:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-    def iter_bytes(self, path: str, *, token: str) -> Iterator[bytes]:
+    def iter_bytes(self, path: str, *, token: str, headers: Mapping[str, str] | None = None) -> Iterator[bytes]:
         """Read a server asset incrementally without creating a local file."""
         request = urllib.request.Request(
             f"{self.base_url}{path}",
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/octet-stream"},
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/octet-stream", **(headers or {})},
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                while chunk := response.read(1024 * 1024):
+                read = getattr(response, "read1", response.read)
+                while chunk := read(1024 * 1024):
                     yield chunk
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")

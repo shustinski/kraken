@@ -76,6 +76,24 @@ def _ldap_principal_id(username: str) -> PrincipalId:
     return PrincipalId(str(uuid5(NAMESPACE_URL, f"kraken:ldap:{username.casefold()}")))
 
 
+def _local_directory_current(engine, account) -> bool:
+    """Check the local principal, roles and performer in one read-only snapshot."""
+    with engine.connect() as connection:
+        return connection.exec_driver_sql("""
+            SELECT EXISTS (
+                SELECT 1 FROM principals p JOIN performers f ON f.principal_id=p.principal_id
+                WHERE p.principal_id=%s AND p.provider='local' AND p.external_key=%s
+                    AND p.subject=%s AND p.login=%s AND p.login_key=%s
+                    AND p.display_name=%s AND f.name=p.display_name AND p.enabled=%s
+                    AND p.issuer IS NULL AND p.email IS NULL
+                    AND p.system_roles::jsonb = (
+                        SELECT coalesce(jsonb_agg(role ORDER BY role), '[]'::jsonb)
+                        FROM server_global_roles WHERE account_id=p.principal_id
+                    )
+            )""", (account.account_id, f"local:{account.username}", account.username,
+                   account.username, account.username.casefold(), account.display_name, account.enabled)).scalar_one()
+
+
 class HybridSessionResolver:
     """Resolve server-local opaque sessions and GitLab access tokens.
 
@@ -92,6 +110,7 @@ class HybridSessionResolver:
         federated_cache: PostgresFederatedSessionCache | None = None,
         performers: PostgresPerformerStore | None = None,
         ldap_issuer: str | None = None,
+        local_directory_current=None,
     ) -> None:
         self.accounts = accounts
         self.identities = identities
@@ -99,6 +118,7 @@ class HybridSessionResolver:
         self.federated_cache = federated_cache
         self.performers = performers
         self.ldap_issuer = ldap_issuer
+        self._local_directory_current = local_directory_current
 
     @staticmethod
     def _gitlab_principal_id(issuer: str, subject: str) -> PrincipalId:
@@ -114,7 +134,8 @@ class HybridSessionResolver:
                 if principal is None:
                     return None
                 return SessionPrincipal(str(principal.id), "ldap", token)
-            self.provision_local_account(local)
+            if self._local_directory_current is None or not self._local_directory_current(local):
+                self.provision_local_account(local)
             return SessionPrincipal(local.account_id, "local", token)
         if self.oidc is None:
             return None
@@ -199,6 +220,7 @@ class HybridSessionResolver:
 
         login = account.username
         holder = self.identities.find_by_login(account.username.casefold())
+        existing = holder if holder is not None and str(holder.id) == str(account.account_id) else None
         if holder is not None and str(holder.id) != str(account.account_id) and holder.provider is PrincipalProvider.LDAP:
             # The domain user already owns this login: the local principal keeps
             # working but does not claim it (no lockout, no IntegrityError).
@@ -222,7 +244,12 @@ class HybridSessionResolver:
             system_roles=frozenset(SystemRole(role) for role in self.accounts.global_roles_for(account.account_id)),
             login=login,
         )
-        self.identities.save(principal)
+        # A no-op PostgreSQL upsert still locks the principal and assigns an
+        # XID. Every thumbnail read would invalidate the viewport snapshot.
+        if existing is None or principal != replace(
+            existing, avatar_url=None, avatar_source=None, status_text=None
+        ):
+            self.identities.save(principal)
         if self.performers is not None:
             ensure_linked_performer(principal, self.performers)
 
@@ -462,7 +489,10 @@ def postgresql_composition() -> dict[str, Any]:
     federated_cache = PostgresFederatedSessionCache(engine)
     # The issuer (KRAKEN_LDAP_URL) enables the resolver's repair branch for the
     # data anomaly "LDAP account row without principal" (Task 6 design).
-    resolver = HybridSessionResolver(accounts, identities, oidc, federated_cache, performers, ldap_issuer=ldap_url or None)
+    resolver = HybridSessionResolver(
+        accounts, identities, oidc, federated_cache, performers, ldap_issuer=ldap_url or None,
+        local_directory_current=lambda account: _local_directory_current(engine, account),
+    )
     from .outbox import ConnectionHub, OutboxPublisher
 
     hub = ConnectionHub()

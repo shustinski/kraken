@@ -164,8 +164,10 @@ class StartBatchProcessingMixin:
                 resume.finish()
             return
         if resume is not None:
+            self._confirmed_batch_cifs = 0
             self._show_batch_progress(resume.total)
             self._apply_batch_progress_bar(*resume.overall_progress(0))
+            self.batchProgress.emit(*resume.overall_progress(0))
         else:
             self._show_batch_progress(len(paths))
         self._set_progress_status("batch_started_status")

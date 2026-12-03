@@ -51,14 +51,17 @@ def test_server_review_uses_http_package_cache_without_server_path():
 
 
 def test_server_review_return_uses_local_cache(tmp_path):
-    package = tmp_path / "package"
-    package.mkdir()
-
     class Controller(SendSelectionReviewMixin):
-        def load_review_return(self, source):
-            self.returned_source = source
+        service = SimpleNamespace(data_dir=tmp_path)
 
-    controller = Controller()
-    controller._review_package_caches = {"review-order": SimpleNamespace(name=str(tmp_path))}
-    controller.return_issued_work(SimpleNamespace(id="review-order"))
-    assert controller.returned_source == str(package)
+        def load_review_return(self, source, *, discard_after_commit):
+            self.returned_source = source, discard_after_commit
+
+    order = SimpleNamespace(id="review-order", project_id="project", assignee_id="reviewer")
+    package = Controller()._review_package_path(order)
+    package.mkdir(parents=True)
+    (package / "edited.cif").write_text("edited")
+    reopened = Controller()
+    reopened.return_issued_work(order)
+    assert reopened.returned_source == (str(package), True)
+    assert (package / "edited.cif").read_text() == "edited"

@@ -6,7 +6,7 @@ import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +97,7 @@ class DownloadMixin:
         destination: Path,
         method: str = "GET",
         headers: Mapping[str, str] | None = None,
+        progress: Callable[[int, int | None], None] | None = None,
     ) -> Path:
         request_headers = {
             "Authorization": f"Bearer {token}",
@@ -117,7 +118,17 @@ class DownloadMixin:
             ):
                 created = os.fstat(output.fileno())
                 created_identity = (created.st_dev, created.st_ino)
-                shutil.copyfileobj(response, output, length=1024 * 1024)
+                if progress is None:
+                    shutil.copyfileobj(response, output, length=1024 * 1024)
+                else:
+                    total = response.headers.get("Content-Length")
+                    expected = int(total) if total and total.isdecimal() else None
+                    received = 0
+                    progress(received, expected)
+                    while chunk := response.read(1024 * 1024):
+                        output.write(chunk)
+                        received += len(chunk)
+                        progress(received, expected)
         except urllib.error.HTTPError as exc:
             _cleanup_partial_download(destination, created_identity)
             detail = exc.read().decode("utf-8", errors="replace")

@@ -14,8 +14,31 @@ import pytest
 
 from kraken_core.plugin_protocol import PluginResultManifest
 from neuralimage.kraken_bridge import KrakenBridgeError
-from neuralimage.managed_training import training_configuration, validate_external_partition
+from neuralimage.managed_training import (
+    _training_progress_observer,
+    training_configuration,
+    validate_external_partition,
+)
 from tests.test_plugin_app_v1_bridges import _manifest, _workspace
+
+
+def test_managed_training_reports_batches_without_finishing_epoch_early(tmp_path, monkeypatch):
+    from neuralimage import managed_training
+
+    ticks = iter((1.0, 2.0, 3.0, 4.0, 5.0))
+    monkeypatch.setattr(managed_training, "monotonic", lambda: next(ticks))
+    written = []
+    observe = _training_progress_observer(
+        tmp_path / "progress.json", "job", 2,
+        lambda _path, payload: written.append(json.loads(payload)),
+    )
+    observe({"type": "train_epoch_progress", "current": 0, "total": 2})
+    observe({"type": "train_batch_progress", "current": 5, "total": 10})
+    observe({"type": "train_epoch_progress", "current": 1, "total": 2})
+    observe({"type": "train_batch_progress", "current": 0, "total": 10})
+    observe({"type": "train_epoch_progress", "current": 2, "total": 2})
+    assert [item["fraction"] for item in written] == [0.0, 0.225, 0.5, 0.5, 0.99]
+    assert all(item["job_id"] == "job" for item in written)
 
 
 @pytest.mark.parametrize(

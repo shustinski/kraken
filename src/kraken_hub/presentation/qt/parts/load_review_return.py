@@ -4,7 +4,7 @@ from uuid import uuid4
 
 
 class LoadReviewReturnMixin:
-    def load_review_return(self) -> None:
+    def load_review_return(self, source: str | None = None) -> None:
         from PyQt6.QtCore import Qt
         from PyQt6.QtWidgets import (
             QDialog,
@@ -18,12 +18,13 @@ class LoadReviewReturnMixin:
             QVBoxLayout,
         )
 
-        source = QFileDialog.getExistingDirectory(
-            self.shell,
-            "Выберите папку с проверенными файлами",
-            "",
-            QFileDialog.Option.DontUseNativeDialog,
-        )
+        if source is None:
+            source = QFileDialog.getExistingDirectory(
+                self.shell,
+                "Выберите папку с проверенными файлами",
+                "",
+                QFileDialog.Option.DontUseNativeDialog,
+            )
         if not source:
             return
         try:

@@ -133,9 +133,14 @@ class FrameQueryService:
             "awaiting_acceptance": "returned_changed",
             "changes_requested": "changes_requested",
         }
-        for batch in projection.list_active_review_batches(project.id, LayerId(str(layer_id)), as_of=as_of):
+        base_status = {frame_id: cell.status for frame_id, cell in cells.items()}
+        batches = sorted(
+            projection.list_review_batches(project.id, layer_id=LayerId(str(layer_id)), as_of=as_of),
+            key=lambda batch: (batch.created_at, str(batch.id)),
+        )
+        for batch in batches:
             status = review_status.get(batch.state.value)
-            if status is None:
+            if status is None and batch.state.value != "completed":
                 continue
             for item in batch.items:
                 previous = cells.get(str(item.frame_id))
@@ -143,14 +148,14 @@ class FrameQueryService:
                     cells[str(item.frame_id)] = FrameCellSnapshot(
                         previous.x,
                         previous.y,
-                        status,
+                        status or base_status[str(item.frame_id)],
                         previous.frame_id,
                         previous.artifact_version_id,
                         previous.sha256,
                         previous.modified_at,
                         previous.performer_color,
                         previous.performer_initials,
-                        "in_review",
+                        "checked" if batch.state.value == "completed" else "in_review",
                         previous.quality,
                     )
         return tuple(

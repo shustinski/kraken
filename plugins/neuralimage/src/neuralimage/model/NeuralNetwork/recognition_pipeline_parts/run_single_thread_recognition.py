@@ -2,6 +2,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 import torch
 import torch.nn as nn
@@ -11,17 +12,11 @@ from neuralimage.preprocessing.config import PreprocessingConfig
 from neuralimage.uncertainty.config import UncertaintyConfig
 from neuralimage.infrastructure import profiling
 
-from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.cut_image_prepare import cut_image_prepare
-
 from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.cut_image_process import _publish_memory_metrics
-
-from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.gpu_predict import gpu_predict
 
 from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.load_preview_array import _publish_recognition_preview
 
 from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.recognition_workload import ProgressReporter
-
-from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.sew import sew
 
 def run_single_thread_recognition(
     *,
@@ -81,6 +76,7 @@ def run_single_thread_recognition(
             extra=f"frame={index}/{len(source_files)} name={Path(image_path).name}",
             enabled=profiling.recognition_profiling_enabled(),
         ):
+            frame_started = perf_counter()
             prepared = cut_image_prepare(
                 image_path,
                 shape,
@@ -94,6 +90,7 @@ def run_single_thread_recognition(
                 preprocessing=preprocessing,
                 asset_source=asset_source,
             )
+            prepared_at = perf_counter()
             predicted = gpu_predict(
                 prepared,
                 model,
@@ -148,6 +145,7 @@ def run_single_thread_recognition(
                                 f'(max prob {compiled_max:.6f} -> {fallback_max:.6f}).'
                             ),
                         )
+            predicted_at = perf_counter()
             stats = predicted.get('_prediction_stats')
             if isinstance(stats, dict):
                 prob_min = float(stats.get('min', 0.0))
@@ -184,6 +182,7 @@ def run_single_thread_recognition(
                 active_learning=active_learning,
                 active_learning_metadata=active_learning_metadata,
             )
+            saved_at = perf_counter()
             _publish_recognition_preview(
                 publish=publish,
                 source_path=image_path,
@@ -196,6 +195,11 @@ def run_single_thread_recognition(
                 'type': 'recognition_completed',
                 'source_path': str(image_path),
                 'output_path': str(output_path),
+                'timings_ms': {
+                    'prepare': (prepared_at - frame_started) * 1000.0,
+                    'predict': (predicted_at - prepared_at) * 1000.0,
+                    'save': (saved_at - predicted_at) * 1000.0,
+                },
             })
             _publish_memory_metrics(publish=publish, collect_memory_metrics=collect_memory_metrics)
 

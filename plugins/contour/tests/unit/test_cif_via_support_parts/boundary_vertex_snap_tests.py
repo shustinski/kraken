@@ -1,8 +1,39 @@
 """test_cif_via_support: boundary vertex snap tests."""
 from __future__ import annotations
+
 import unittest
 
+
 class BoundaryVertexSnapTests(unittest.TestCase):
+    def test_vectorized_boundary_crossings_match_scalar_predicate(self) -> None:
+        from math import cos, pi, sin
+        from random import Random
+
+        from shapely.geometry import Polygon
+
+        from contour.serializers_parts.select_vertex_slit_hole import (
+            _BoundaryEdgeIndex,
+            _segments_properly_cross,
+        )
+
+        ring = [(100.0 * cos(2.0 * pi * i / 128), 100.0 * sin(2.0 * pi * i / 128)) for i in range(128)]
+        index = _BoundaryEdgeIndex(Polygon(ring))
+        candidates = list(range(len(index._edges)))
+        for start, end in (
+            ((-120.0, -120.0), (120.0, 120.0)),
+            ((0.0, 0.0), (10.0, 10.0)),
+            ((-100.0, 0.0), (100.0, 0.0)),
+            ((120.0, 120.0), (140.0, 140.0)),
+        ):
+            expected = any(_segments_properly_cross(start, end, edge) for edge in index._edges)
+            self.assertEqual(index._crosses_many(start, end, candidates), expected)
+        random = Random(2217)
+        for _ in range(500):
+            start = (random.uniform(-150, 150), random.uniform(-150, 150))
+            end = (random.uniform(-150, 150), random.uniform(-150, 150))
+            expected = any(_segments_properly_cross(start, end, edge) for edge in index._edges)
+            self.assertEqual(index._crosses_many(start, end, candidates), expected)
+
     def test_snap_picks_nearest_boundary_vertex_by_x_window(self) -> None:
         from contour.serializers import _snap_hole_to_boundary_vertex
 

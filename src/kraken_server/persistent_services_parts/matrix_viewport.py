@@ -215,17 +215,20 @@ class MatrixViewportMixin:
         cells_by_frame = {
             str(cell["frame_id"]): cell for cell in merged.values()
         }
-        for batch in self.projections.list_active_review_batches(
-            project_model.id, layer_identifier
-        ):
+        base_status = {frame_id: cell["status"] for frame_id, cell in cells_by_frame.items()}
+        batches = sorted(
+            self.projections.list_review_batches(project_model.id, layer_id=layer_identifier),
+            key=lambda batch: (batch.created_at, str(batch.id)),
+        )
+        for batch in batches:
             status = review_status.get(batch.state.value)
-            if status is None:
+            if status is None and batch.state.value != "completed":
                 continue
             for item in batch.items:
                 cell = cells_by_frame.get(str(item.frame_id))
                 if cell is not None:
-                    cell["status"] = status
-                    cell["review_status"] = "in_review"
+                    cell["status"] = status or base_status[str(item.frame_id)]
+                    cell["review_status"] = "checked" if batch.state.value == "completed" else "in_review"
         managed = {
             str(identifier)
             for identifier, representation in representations.items()

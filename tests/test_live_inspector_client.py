@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
+from types import SimpleNamespace
 
 import pytest
 from PyQt6.QtTest import QTest
@@ -12,6 +13,7 @@ from PyQt6.QtWidgets import QApplication, QMainWindow
 
 from kraken_inspector.bridge import InspectorBridge
 from kraken_inspector.live_client import LiveClient
+from kraken_inspector import live_client
 from kraken_inspector.live_registry import LiveRegistry
 
 
@@ -70,3 +72,30 @@ def test_client_rejects_wrong_capability_without_falling_back(tmp_path, qtbot) -
     finally:
         bridge.close()
         registry.close()
+
+
+def test_retry_only_when_socket_never_connected(monkeypatch) -> None:
+    calls = []
+
+    def transient(*args):
+        calls.append(args)
+        if len(calls) < 3:
+            raise live_client.EndpointUnavailable('busy')
+        return {'ok': True}
+
+    monkeypatch.setattr(live_client, '_send', transient)
+    monkeypatch.setattr(live_client.time, 'sleep', lambda _seconds: None)
+    process = SimpleNamespace(kind='hub')
+    assert live_client._connect_with_retry(process, 'token', {'op': 'click'}, 50) == {'ok': True}
+    assert len(calls) == 3
+
+    calls.clear()
+
+    def already_dispatched(*args):
+        calls.append(args)
+        raise TimeoutError('response lost')
+
+    monkeypatch.setattr(live_client, '_send', already_dispatched)
+    with pytest.raises(TimeoutError):
+        live_client._connect_with_retry(process, 'token', {'op': 'click'}, 50)
+    assert len(calls) == 1

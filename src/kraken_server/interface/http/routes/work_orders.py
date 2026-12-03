@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import shutil
+import tempfile
+import zipfile
+from pathlib import Path
 from typing import Any
 
 from kraken_server.interface.http.context import HttpContext
 from kraken_server.interface.http.prefix import API_PREFIX
 from kraken_server.interface.session import SessionPrincipal
-from kraken_server.services import ValidationError
+from kraken_server.services import ForbiddenError, NotFoundError, ValidationError
 
 
 def register(ctx: HttpContext) -> None:
@@ -18,6 +22,7 @@ def register(ctx: HttpContext) -> None:
     Header = ctx.Header
     Query = ctx.Query
     run_in_threadpool = ctx.run_in_threadpool
+    StreamingResponse = ctx.StreamingResponse
     shared_mutation_actor = ctx.shared_mutation_actor
     project_reader = ctx.project_reader
     command_context = ctx.command_context
@@ -33,6 +38,71 @@ def register(ctx: HttpContext) -> None:
                 project_id, assignee_ids=None if not assignee_id else tuple(assignee_id)
             )
         }
+
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/work-orders/{{order_id}}/package")
+    async def download_work_order_package(
+        project_id: str,
+        order_id: str,
+        actor: SessionPrincipal = Depends(project_reader),
+    ) -> Any:
+        order = next(
+            (item for item in backend.list_work_orders(project_id) if str(item["id"]) == order_id),
+            None,
+        )
+        if order is None or order.get("placement") != "server" or order.get("kind") != "vector_review":
+            raise NotFoundError("Server review package was not found")
+        assignee = next(
+            (item for item in backend.list_performers(include_archived=True)
+             if str(item["id"]) == str(order["assignee_id"])),
+            None,
+        )
+        if assignee is None or str(assignee.get("principal_id")) != actor.principal_id:
+            raise ForbiddenError("Only the assigned reviewer may download this package")
+        directory_for = getattr(backend, "_server_work_directory", None)
+        if not callable(directory_for):
+            raise ValidationError("Server review package storage is unavailable")
+        package = Path(directory_for(project_id, str(order.get("related_batch_id"))))
+        if (package.is_symlink() or package.is_junction() or not package.is_dir()
+                or package.resolve() != Path(order["destination"]).resolve()):
+            raise NotFoundError("Server review package is unavailable")
+
+        def build_archive() -> tuple[Path, Path]:
+            staging = Path(tempfile.mkdtemp(prefix="kraken-issued-review-"))
+            archive = staging / "review.zip"
+            try:
+                total = 0
+                count = 0
+                with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_STORED, allowZip64=True) as output:
+                    for source in package.rglob("*"):
+                        if source.is_symlink() or source.is_junction():
+                            raise ValidationError("Review package contains a symbolic link")
+                        if not source.is_file():
+                            continue
+                        count += 1
+                        total += source.stat().st_size
+                        if count > 250_000 or total > 16 * 1024**3:
+                            raise ValidationError("Review package exceeds the size limit")
+                        output.write(source, source.relative_to(package).as_posix())
+            except Exception:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
+            return staging, archive
+
+        async with heavy_operations:
+            staging, archive = await run_in_threadpool(build_archive)
+
+        def chunks() -> Any:
+            try:
+                with archive.open("rb") as stream:
+                    while chunk := stream.read(1024 * 1024):
+                        yield chunk
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+
+        return StreamingResponse(
+            chunks(), media_type="application/zip",
+            headers={"Content-Length": str(archive.stat().st_size)},
+        )
 
     @app.post(f"{API_PREFIX}/projects/{{project_id}}/work-orders", status_code=201)
     def issue_work_order(

@@ -111,47 +111,72 @@ class IssueWorkMixin:
                 assignee_id=assignee_id, instructions=instructions, due_at=due_at,
                 idempotency_key=f"{idempotency_key}:review",
             )
-            now = datetime.now(UTC)
-            destination = external_package_directory(
-                Path(destination_parent), project_name=project.name, kind=WorkKind.VECTOR_REVIEW, now=now,
-            )
-            destination.rmdir()  # The signed-package exporter owns destination creation.
-            issued = self.export_review_batch(
-                principal=principal, batch=batch, destination=destination,
-                idempotency_key=f"{idempotency_key}:export",
-            )
-            if companions:
-                from kraken_manager.infrastructure.work_package import write_companion_images
-
-                def read_bytes(version_id: str) -> bytes:
-                    version = self.artifact_version(project.id, version_id)
-                    if version is None or version.blob is None:
-                        raise ValueError("Файл не сохранён в проекте")
-                    return self.read_project_blob(project.id, version.sha256)
-
-                write_companion_images(
-                    destination,
-                    project=project,
-                    companions=companions,
-                    selection=issued.selection,
-                    active_version=lambda series_id: self.active_artifact_version(project.id, series_id),
-                    read_bytes=read_bytes,
+            registering = False
+            issued = batch
+            try:
+                now = datetime.now(UTC)
+                destination = external_package_directory(
+                    Path(destination_parent), project_name=project.name, kind=WorkKind.VECTOR_REVIEW, now=now,
                 )
-            order = WorkOrder.create(
-                order_id=str(issued.id), project_id=project.id, layer_id=layer.id,
-                kind=WorkKind.VECTOR_REVIEW, placement=WorkPlacement.EXTERNAL,
-                assignee_id=str(assignee_id), created_by=self.auth.principal.id, destination=str(destination),
-                frame_count=len(issued.items), selection=issued.selection, instructions=instructions,
-                due_at=due_at, transport="files", image_representation_id=image_representation_id,
-                vector_representation_id=vector_representation_id, capability="frames.vectorize.v1",
-                launch_mode="review-package", related_batch_id=str(issued.id),
-                idempotency_key=idempotency_key, created_at=now,
-            )
-            payload = self._call(
-                "POST", f"/api/v1/projects/{project_id}/work-orders",
-                payload={"record": encode_model(order)}, idempotency_key=idempotency_key,
-            )
-            return decode_model(WorkOrder, payload)
+                destination.rmdir()  # The signed-package exporter owns destination creation.
+                issued = self.export_review_batch(
+                    principal=principal, batch=batch, destination=destination,
+                    idempotency_key=f"{idempotency_key}:export",
+                )
+                if companions:
+                    from kraken_manager.infrastructure.work_package import write_companion_images
+
+                    def read_bytes(version_id: str) -> bytes:
+                        version = self.artifact_version(project.id, version_id)
+                        if version is None or version.blob is None:
+                            raise ValueError("Файл не сохранён в проекте")
+                        return self.read_project_blob(project.id, version.sha256)
+
+                    write_companion_images(
+                        destination,
+                        project=project,
+                        companions=companions,
+                        selection=issued.selection,
+                        active_version=lambda series_id: self.active_artifact_version(project.id, series_id),
+                        read_bytes=read_bytes,
+                    )
+                order = WorkOrder.create(
+                    order_id=str(issued.id), project_id=project.id, layer_id=layer.id,
+                    kind=WorkKind.VECTOR_REVIEW, placement=WorkPlacement.EXTERNAL,
+                    assignee_id=str(assignee_id), created_by=self.auth.principal.id, destination=str(destination),
+                    frame_count=len(issued.items), selection=issued.selection, instructions=instructions,
+                    due_at=due_at, transport="files", image_representation_id=image_representation_id,
+                    vector_representation_id=vector_representation_id, capability="frames.vectorize.v1",
+                    launch_mode="review-package", related_batch_id=str(issued.id),
+                    idempotency_key=idempotency_key, created_at=now,
+                )
+                registering = True
+                payload = self._call(
+                    "POST", f"/api/v1/projects/{project_id}/work-orders",
+                    payload={"record": encode_model(order)}, idempotency_key=idempotency_key,
+                )
+                return decode_model(WorkOrder, payload)
+            except Exception as error:
+                if registering:
+                    try:
+                        recorded = next(
+                            (item for item in self.work_orders(projects=(project,)) if str(item.id) == str(batch.id)),
+                            None,
+                        )
+                    except Exception as check_error:
+                        raise RuntimeError(
+                            "Регистрация заказа не подтверждена; пакет сохранён. Проверьте список заданий перед повтором."
+                        ) from ExceptionGroup("Registration and status check failed", [error, check_error])
+                    if recorded is not None:
+                        return recorded
+                try:
+                    self.cancel_review_batch(
+                        principal=principal, batch=issued,
+                        idempotency_key=f"{idempotency_key}:rollback",
+                    )
+                except Exception as cancel_error:
+                    raise ExceptionGroup("Work issue and review cancellation failed", [error, cancel_error]) from None
+                raise
 
         def active_version(series_id):
             return self.active_artifact_version(project.id, series_id)

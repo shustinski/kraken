@@ -105,7 +105,7 @@ class ContourBridgeV1Tests(unittest.TestCase):
             self.assertEqual(_canonical_path(str(root / "inputs" / "staged-frame.png")), _canonical_path(argv[-1]))
             self.assertEqual(_canonical_path(str(root / "outputs")), _canonical_path(argv[-2]))
 
-            cif_payload = b"DS 1 1 1;\nDF;\nE\n"
+            cif_payload = b"DS 1 1 1;\n( S 1 1 );\nDF;\nE\n"
             (root / "outputs" / "staged-frame.cif").write_bytes(cif_payload)
             written = session.write_result()
             restored = PluginResultManifest.from_json(result_path.read_text(encoding="utf-8"))

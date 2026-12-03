@@ -23,6 +23,33 @@ from kraken_hub.infrastructure.remote.parts.extract_review_archive import (
 
 
 class ExportReviewBatchMixin:
+    def download_issued_review_package(
+        self, order, destination: Path | str, *, progress=None,
+    ) -> Path:
+        """Stage a server work order through HTTP without opening its server path."""
+        target = Path(destination).resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, name = tempfile.mkstemp(prefix="kraken-issued-review-", suffix=".zip", dir=target.parent)
+        os.close(descriptor)
+        archive = Path(name)
+        archive.unlink()
+        try:
+            self._http.download(
+                f"/api/v1/projects/{order.project_id}/work-orders/{order.id}/package",
+                token=self.auth.access_token,
+                destination=archive,
+                progress=progress,
+            )
+            if progress is not None:
+                progress(0, None)
+            _extract_review_archive(
+                archive, target,
+                check_cancelled=(None if progress is None else lambda: progress(0, None)),
+            )
+        finally:
+            archive.unlink(missing_ok=True)
+        return target
+
     def accept_review(
         self,
         *,

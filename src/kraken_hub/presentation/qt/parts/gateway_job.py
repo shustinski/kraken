@@ -138,7 +138,7 @@ class GatewayJobMixin:
         if self.my_work_refresh is not None:
             self.my_work_refresh()
 
-    def import_partial_agent_job(self, job) -> None:
+    def import_partial_agent_job(self, job, *, refresh_ui: bool = True) -> None:
         if self.service.is_remote_project(job.project_id):
             _require_agent_job(self.service, job)
             self.service.confirm_partial_plugin_job(
@@ -160,6 +160,7 @@ class GatewayJobMixin:
                 )
             if not imported.requires_partial_confirmation and not imported.awaiting_authorization:
                 gateway.complete_import(job.id)
-        self._refresh_current_matrix()
-        if self.my_work_refresh is not None:
-            self.my_work_refresh()
+        if refresh_ui:
+            self._refresh_current_matrix()
+            if self.my_work_refresh is not None:
+                self.my_work_refresh()

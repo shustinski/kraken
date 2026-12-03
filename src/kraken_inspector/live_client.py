@@ -13,12 +13,16 @@ from .live_registry import LiveSession, ProcessRegistration, read_live_session
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 
 
+class EndpointUnavailable(ConnectionError):
+    """The request was not dispatched because the local socket did not connect."""
+
+
 def _send(process: ProcessRegistration, token: str, payload: dict, timeout_ms: int) -> dict:
     socket = QLocalSocket()
     try:
         socket.connectToServer(process.socket_name)
         if not socket.waitForConnected(timeout_ms):
-            raise ConnectionError(f"{process.kind} endpoint unavailable: {socket.errorString()}")
+            raise EndpointUnavailable(f"{process.kind} endpoint unavailable: {socket.errorString()}")
         socket.write(json.dumps({**payload, "token": token}, ensure_ascii=False).encode("utf-8") + b"\n")
         if not socket.waitForBytesWritten(timeout_ms):
             raise TimeoutError(f"{process.kind} request was not sent")
@@ -42,6 +46,17 @@ def _send(process: ProcessRegistration, token: str, payload: dict, timeout_ms: i
         socket.close()
 
 
+def _connect_with_retry(process: ProcessRegistration, token: str, payload: dict, timeout_ms: int) -> dict:
+    for attempt in range(3):
+        try:
+            return _send(process, token, payload, timeout_ms)
+        except EndpointUnavailable:
+            if attempt == 2:
+                raise
+            time.sleep(0.15)
+    raise AssertionError("Unreachable")
+
+
 class LiveClient:
     def __init__(self, root: Path | None = None, *, timeout_ms: int = 700) -> None:
         self.root = root
@@ -58,7 +73,7 @@ class LiveClient:
         if hub is None:
             raise ConnectionError("Hub registration is missing")
         try:
-            _send(hub, session.token, {"op": "inspect"}, self.timeout_ms)
+            _connect_with_retry(hub, session.token, {"op": "inspect"}, self.timeout_ms)
         except (ConnectionError, TimeoutError, ValueError) as exc:
             raise ConnectionError("Hub live control is unavailable") from exc
         return hub
@@ -69,7 +84,7 @@ class LiveClient:
         targets = []
         for process in session.processes:
             try:
-                result = _send(process, session.token, {"op": "inspect"}, self.timeout_ms)
+                result = _connect_with_retry(process, session.token, {"op": "inspect"}, self.timeout_ms)
             except ConnectionError, TimeoutError, ValueError:
                 if process == hub:
                     raise ConnectionError("Hub live control is unavailable") from None
@@ -93,4 +108,4 @@ class LiveClient:
         process = next((item for item in session.processes if item.process_id == process_id), None)
         if process is None:
             raise ValueError("Unknown or stale process ID")
-        return _send(process, session.token, payload, self.timeout_ms)
+        return _connect_with_retry(process, session.token, payload, self.timeout_ms)

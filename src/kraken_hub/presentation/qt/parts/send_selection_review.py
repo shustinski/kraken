@@ -29,6 +29,92 @@ _PLACEMENT_CHOICES = (
 
 
 class SendSelectionReviewMixin:
+    def return_issued_work(self, order) -> None:
+        caches = getattr(self, "_review_package_caches", {})
+        cache = caches.get(str(order.id))
+        if cache is None or not (Path(cache.name) / "package").is_dir():
+            self._error("Сначала откройте пакет проверки на этом компьютере")
+            return
+        self.load_review_return(str(Path(cache.name) / "package"))
+
+    def _open_server_review_package(self, order) -> None:
+        import tempfile
+        from threading import Event
+
+        from PyQt6.QtWidgets import QProgressDialog
+
+        from kraken_hub.presentation.qt.parts.layer_create_thread import _LayerCreateThread
+
+        caches = getattr(self, "_review_package_caches", None)
+        if caches is None:
+            caches = self._review_package_caches = {}
+        existing = caches.get(str(order.id))
+        if existing is not None and (Path(existing.name) / "package" / "images").is_dir():
+            self._launch_review_package(Path(existing.name) / "package")
+            return
+        cache = tempfile.TemporaryDirectory(prefix="kraken-review-cache-")
+        destination = Path(cache.name) / "package"
+        cancelled = Event()
+        dialog = QProgressDialog("Загрузка пакета проверки…", "Отмена", 0, 100, self.shell)
+        dialog.setWindowTitle("Загрузка проверки")
+        dialog.setAutoClose(False)
+        dialog.canceled.connect(cancelled.set)
+
+        def perform(*, progress, cancelled):
+            def transfer(done: int, total: int | None) -> None:
+                if cancelled.is_set():
+                    raise RuntimeError("Загрузка отменена")
+                progress(done, total or 0, "Загрузка пакета проверки")
+
+            package = self.service.download_issued_review_package(order, destination, progress=transfer)
+            if cancelled.is_set():
+                raise RuntimeError("Загрузка отменена")
+            return package
+
+        worker = _LayerCreateThread(perform, cancelled=cancelled, parent=self.shell)
+        workers = getattr(self, "_background_workers", None)
+        if workers is not None:
+            workers.add(worker)
+
+        def update_progress(done: int, total: int, _label: str) -> None:
+            dialog.setRange(0, 100 if total else 0)
+            if total:
+                dialog.setValue(min(100, done * 100 // total))
+
+        def succeeded(package: Path) -> None:
+            dialog.close()
+            caches[str(order.id)] = cache
+            self._launch_review_package(package)
+
+        def failed(message: str) -> None:
+            dialog.close()
+            cache.cleanup()
+            if not cancelled.is_set():
+                self._error(message)
+
+        worker.progress.connect(update_progress)
+        worker.succeeded.connect(succeeded)
+        worker.failed.connect(failed)
+        worker.finished.connect(lambda: workers.discard(worker) if workers is not None else None)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+        dialog.show()
+
+    def _launch_review_package(self, destination: Path) -> None:
+        images = destination / "images"
+        vectors = destination / "vectors"
+        if not images.is_dir() or not vectors.is_dir():
+            self._error(f"Папка проверки неполная или недоступна: {destination}")
+            return
+        self._launch_managed_plugin(
+            "contour",
+            arguments=(
+                "--input-dir", str(images),
+                "--cif-dir", str(vectors),
+                "--output-dir", str(vectors),
+            ),
+        )
+
     def send_selection_for_review(self) -> None:
         self.issue_work_dialog(preset_kind="vector_review")
 
@@ -189,6 +275,9 @@ class SendSelectionReviewMixin:
     def open_issued_work(self, order) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
+        if order.launch_mode == "review-package" and order.placement.value == "server":
+            self._open_server_review_package(order)
+            return
         destination = Path(order.destination)
         if order.transport == "http" and order.kind.value in {"vectorize", "train"}:
             if str(self._project_id) != str(order.project_id):
@@ -231,19 +320,7 @@ class SendSelectionReviewMixin:
             )
             return
         if order.launch_mode == "review-package":
-            images = destination / "images"
-            vectors = destination / "vectors"
-            if not images.is_dir() or not vectors.is_dir():
-                self._error(f"Папка проверки неполная или недоступна: {destination}")
-                return
-            self._launch_managed_plugin(
-                "contour",
-                arguments=(
-                    "--input-dir", str(images),
-                    "--cif-dir", str(vectors),
-                    "--output-dir", str(vectors),
-                ),
-            )
+            self._launch_review_package(destination)
             return
         if order.launch_mode == "neural-dir":
             self._launch_managed_plugin("neuralimage")

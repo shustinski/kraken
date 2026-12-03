@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from datetime import UTC, datetime
 
 import pytest
 
@@ -16,7 +17,7 @@ from kraken_hub.presentation.qt.parts.poll_agent_jobs import PollAgentJobsMixin 
 
 
 def _job(state: str, job_id: str = "job") -> SimpleNamespace:
-    return SimpleNamespace(id=job_id, state=SimpleNamespace(value=state), project_id="project")
+    return SimpleNamespace(id=job_id, state=SimpleNamespace(value=state), project_id="project", progress=0.0)
 
 
 class _Service:
@@ -52,7 +53,7 @@ class _Controller(PollAgentJobsMixin):
         self.my_work_refresh = refresh
 
 
-@pytest.mark.parametrize("state", ["succeeded", "failed", "cancelled", "waiting_for_user", "partial"])
+@pytest.mark.parametrize("state", ["succeeded", "failed", "cancelled", "partial"])
 def test_poll_stops_when_no_job_progresses_on_its_own(qtbot, state):
     controller = _Controller(_Service([_job(state)]))
     controller._agent_timer.start()
@@ -72,6 +73,19 @@ def test_poll_keeps_running_while_a_job_progresses(qtbot, state):
     controller._poll_agent_jobs()
 
     assert controller._agent_timer.isActive()
+
+
+def test_interactive_job_progress_refreshes_my_work(qtbot):
+    service = _Service([_job("waiting_for_user")])
+    controller = _Controller(service)
+    controller._agent_timer.start()
+    controller._poll_agent_jobs()
+    assert controller._agent_timer.isActive()
+    assert controller._agent_timer.interval() == 10000
+    assert controller.refreshes == 1
+    service.jobs[0].progress = 0.125
+    controller._poll_agent_jobs()
+    assert controller.refreshes == 2
 
 
 def test_poll_without_a_local_gateway_stops(qtbot):
@@ -309,3 +323,54 @@ def test_my_work_signal_reads_only_changed_project(qtbot):
     assert calls
     assert all(project_id == "a" for _kind, project_id in calls)
     assert ("jobs", "a") in calls and ("orders", "a") in calls
+
+
+def test_visible_my_work_refreshes_interactive_server_progress(qtbot):
+    class Service:
+        progress = 0.0
+        reads = 0
+
+        def is_remote_project(self, project_id):
+            return True
+
+        def list_projects(self, *, include_archived):
+            return (SimpleNamespace(id="project", name="Project"),)
+
+        def project_permissions(self, project_id, principal):
+            return frozenset()
+
+        def list_layers(self, project_id, *, include_archived):
+            return ()
+
+        def list_performers(self, *, include_archived):
+            return ()
+
+        def review_batches(self, *, projects=None):
+            return ()
+
+        def plugin_jobs(self, *, projects=None):
+            self.reads += 1
+            return (SimpleNamespace(
+                id="job", project_id="project", layer_id="layer",
+                state=SimpleNamespace(value="waiting_for_user"),
+                updated_at=datetime.now(UTC), progress=self.progress, error="",
+            ),)
+
+        def work_orders(self, *, projects=None, assignee_ids=None):
+            return ()
+
+    service = Service()
+    host = QWidget()
+    qtbot.addWidget(host)
+    panel = _my_work_panel(service, SimpleNamespace(principal=None), SimpleNamespace())
+    panel.setParent(host)
+    host.show()
+    panel.show()
+    assert service.reads == 1
+    service.progress = 0.25
+    panel._progress_timer.timeout.emit()
+    qtbot.waitUntil(lambda: service.reads == 2 and panel._progress_worker is None)
+    from PyQt6.QtWidgets import QProgressBar
+
+    bars = panel.findChildren(QProgressBar)
+    assert len(bars) == 1 and bars[0].value() == 25

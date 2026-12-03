@@ -13,9 +13,10 @@ from kraken_hub.presentation.qt.parts.my_work_panel import _call_with_projects, 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 from kraken_hub.presentation.qt.remote_change_bus import topics_for_event
 
-# Job states that advance without anyone acting. Waiting, partial, authorization
-# and recovery states need a person, so polling them only repeats the same reads.
+# Interactive jobs can process a batch while waiting for the user to return it.
+# Poll those less often; a state-only signature would hide their frame progress.
 _PROGRESSING_JOB_STATES = frozenset({"queued", "staging", "running", "importing"})
+_INTERACTIVE_JOB_STATE = "waiting_for_user"
 
 
 def _live_agent_timer(controller):
@@ -301,16 +302,23 @@ class PollAgentJobsMixin:
                 self._import_agent_job_in_background(job.id, gateway)
                 started_import = True
                 break
-            signature = tuple(sorted((str(job.id), job.state.value) for job in jobs))
+            signature = tuple(sorted(
+                (str(job.id), job.state.value, round(job.progress * 1000))
+                for job in jobs
+            ))
             if self.my_work_refresh is not None and signature != getattr(self, "_last_local_job_signature", None):
                 self.my_work_refresh()
             self._last_local_job_signature = signature
             if not started_import:
                 self._agent_poll_error = ""
+            advancing = any(job.state.value in _PROGRESSING_JOB_STATES for job in jobs)
+            interactive = any(job.state.value == _INTERACTIVE_JOB_STATE for job in jobs)
+            timer = _live_agent_timer(self)
+            if timer is not None:
+                timer.setInterval(2000 if advancing else 10000)
             settle_agent_followup(
                 self,
-                progressing=started_import
-                or any(job.state.value in _PROGRESSING_JOB_STATES for job in jobs)
+                progressing=started_import or advancing or interactive,
             )
         except Exception as exc:
             message = str(exc)

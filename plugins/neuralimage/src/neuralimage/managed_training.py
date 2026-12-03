@@ -8,6 +8,9 @@ import json
 import os
 from pathlib import Path
 import random
+from threading import Lock
+from time import monotonic
+from typing import Callable
 
 
 # Explicitly supported UI settings. Paths and external/custom generators are
@@ -43,6 +46,46 @@ local_crop_size context_crop_size context_input_size context_branch_channels fus
 use_context_branch deep_supervision
 """.split()
 )
+
+
+def _training_progress_observer(
+    path: Path, job_id: str, epochs: int, write_text: Callable[[Path, str], None],
+) -> Callable[[object], None]:
+    lock = Lock()
+    epoch_completed = 0
+    last_fraction = 0.0
+    last_write = 0.0
+
+    def observe(value: object) -> None:
+        nonlocal epoch_completed, last_fraction, last_write
+        if not isinstance(value, dict):
+            return
+        kind = value.get("type")
+        if kind not in {"train_epoch_progress", "train_batch_progress"}:
+            return
+        with lock:
+            current = max(0, int(value.get("current", 0)))
+            total = max(0, int(value.get("total", 0)))
+            if kind == "train_epoch_progress":
+                epoch_completed = min(epochs, current)
+                fraction = epoch_completed / epochs
+            elif total:
+                fraction = (epoch_completed + 0.9 * min(1.0, current / total)) / epochs
+            else:
+                return
+            # Model hashing and result publication still follow the final epoch.
+            fraction = max(last_fraction, min(0.99, fraction))
+            now = monotonic()
+            if fraction < 0.99 and now - last_write < 0.5:
+                return
+            write_text(path, json.dumps({
+                "job_id": job_id, "fraction": fraction,
+                "completed": epoch_completed, "total": epochs,
+            }))
+            last_fraction = fraction
+            last_write = now
+
+    return observe
 
 
 def validate_external_partition(images, validation_images, *, recursive=False):
@@ -182,6 +225,9 @@ def run_training(session):
     errors, completed = [], []
     log_path = session.output_directory / "training-run.log"
     bus = MessageBus()
+    publish_progress = _training_progress_observer(
+        session.staging_root / "progress.json", session.manifest.job_id, epochs, _atomic_text,
+    )
 
     def log(message):
         with log_path.open("a", encoding="utf-8") as output:
@@ -198,6 +244,7 @@ def run_training(session):
     def metrics(value):
         if isinstance(value, dict) and value.get("type") == "training_completed":
             completed.append(dict(value))
+        publish_progress(value)
 
     bus.subscribe("metrics", metrics)
 
@@ -226,4 +273,8 @@ def run_training(session):
         **partition,
     )
     _atomic_text(snapshot_path, json.dumps(snapshot, ensure_ascii=False, allow_nan=False))
-    return session.publish_model(model_path)
+    result = session.publish_model(model_path)
+    _atomic_text(session.staging_root / "progress.json", json.dumps({
+        "job_id": session.manifest.job_id, "fraction": 1.0,
+    }))
+    return result

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from itertools import pairwise
 from math import floor
 from typing import TYPE_CHECKING
 
@@ -18,7 +19,7 @@ from contour.serializers_parts.module_state import _BOUNDARY_SNAP_NEIGHBOR_WINDO
 _BOUNDARY_CELL_PX = 32.0
 _BOUNDARY_ORIENTATION_EPS = 1e-9
 _CACHED_BOUNDARY_GEOMETRY: object | None = None
-_CACHED_BOUNDARY_INDEX: "_BoundaryEdgeIndex | None" = None
+_CACHED_BOUNDARY_INDEX: _BoundaryEdgeIndex | None = None
 
 
 class _BoundaryEdgeIndex:
@@ -26,6 +27,7 @@ class _BoundaryEdgeIndex:
 
     def __init__(self, geometry: object) -> None:
         self._edges: list[tuple[float, float, float, float]] = []
+        self._edge_array: np.ndarray | None = None
         self._overflow: list[int] = []
         self._cells: dict[tuple[int, int], list[int]] = {}
         boundary = getattr(geometry, "boundary", None)
@@ -33,7 +35,7 @@ class _BoundaryEdgeIndex:
             return
         for line in _boundary_lines(boundary):
             coordinates = list(line.coords)
-            for start, end in zip(coordinates, coordinates[1:], strict=False):
+            for start, end in pairwise(coordinates):
                 self._add_edge(float(start[0]), float(start[1]), float(end[0]), float(end[1]))
 
     def crosses(self, start: tuple[float, float], end: tuple[float, float]) -> bool:
@@ -44,14 +46,41 @@ class _BoundaryEdgeIndex:
         """
         if not self._edges:
             return False
+        candidates = self._candidate_edges(start, end)
+        if len(candidates) >= 32:
+            return self._crosses_many(start, end, candidates)
         seen: set[int] = set()
-        for edge_index in self._candidate_edges(start, end):
+        for edge_index in candidates:
             if edge_index in seen:
                 continue
             seen.add(edge_index)
             if _segments_properly_cross(start, end, self._edges[edge_index]):
                 return True
         return False
+
+    def _crosses_many(
+        self,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        candidates: list[int],
+    ) -> bool:
+        if self._edge_array is None:
+            self._edge_array = np.asarray(self._edges, dtype=np.float64)
+        edges = self._edge_array[np.fromiter(dict.fromkeys(candidates), dtype=np.intp)]
+        x1, y1, x2, y2 = edges.T
+        ax, ay = start
+        bx, by = end
+        first = (bx - ax) * (y1 - ay) - (by - ay) * (x1 - ax)
+        second = (bx - ax) * (y2 - ay) - (by - ay) * (x2 - ax)
+        third = (x2 - x1) * (ay - y1) - (y2 - y1) * (ax - x1)
+        fourth = (x2 - x1) * (by - y1) - (y2 - y1) * (bx - x1)
+        clear = (
+            (np.abs(first) > _BOUNDARY_ORIENTATION_EPS)
+            & (np.abs(second) > _BOUNDARY_ORIENTATION_EPS)
+            & (np.abs(third) > _BOUNDARY_ORIENTATION_EPS)
+            & (np.abs(fourth) > _BOUNDARY_ORIENTATION_EPS)
+        )
+        return bool(np.any(clear & ((first > 0) != (second > 0)) & ((third > 0) != (fourth > 0))))
 
     def _add_edge(self, x1: float, y1: float, x2: float, y2: float) -> None:
         edge_index = len(self._edges)

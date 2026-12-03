@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -18,6 +19,7 @@ def remote(tmp_path):
     service = _service(tmp_path)
     owner, performer, project, layer, images, vectors = _project_with_frames(service, tmp_path / 'source')
     client = IssueWorkMixin()
+    client.auth = SimpleNamespace(principal=owner.principal)
     client.get_project = lambda _id: service.get_project(project.id)
     client.list_layers = lambda _id: service.list_layers(project.id)
     client.list_performers = lambda: service.list_performers()
@@ -34,6 +36,8 @@ def remote(tmp_path):
     client.read_project_blob = read
     client.create_review_batch = service.create_review_batch
     client.export_review_batch = service.export_review_batch
+    client.cancel_review_batch = service.cancel_review_batch
+    client.work_orders = lambda **_kwargs: ()
     client._call = lambda _method, _path, *, payload, **_kwargs: payload['record']
     parent = tmp_path / 'usb'
     parent.mkdir()
@@ -69,3 +73,41 @@ def test_external_remote_review_is_signed_and_links_issued_review_batch(remote):
     expected = {item['relative_path'] for item in manifest['files']}
     actual = {path.relative_to(package).as_posix() for path in package.rglob('*') if path.is_file()}
     assert actual == expected | {'kraken-review.json', 'kraken-review.sig'}
+
+
+def test_external_review_registration_failure_cancels_batch(remote):
+    client, service, project, arguments, _requested = remote
+    created = []
+    original = client.create_review_batch
+
+    def record_batch(**kwargs):
+        batch = original(**kwargs)
+        created.append(batch.id)
+        return batch
+
+    client.create_review_batch = record_batch
+    client._call = lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError('HTTP 422'))
+    with pytest.raises(ValueError, match='HTTP 422'):
+        client.issue_work(kind='vector_review', **arguments)
+    batch = service._projection(project.id).get_review_batch(created[0])
+    assert batch is not None and batch.state.value == 'cancelled'
+
+
+def test_external_review_response_loss_preserves_recorded_order(remote):
+    client, service, project, arguments, _requested = remote
+    created = []
+    original = client.create_review_batch
+
+    def record_batch(**kwargs):
+        batch = original(**kwargs)
+        created.append(batch.id)
+        return batch
+
+    client.create_review_batch = record_batch
+    client._call = lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeoutError('response lost'))
+    client.work_orders = lambda **_kwargs: (SimpleNamespace(id=created[0]),)
+    client.cancel_review_batch = lambda **_kwargs: pytest.fail('A recorded order must not be cancelled')
+    recovered = client.issue_work(kind='vector_review', **arguments)
+    assert recovered.id == created[0]
+    batch = service._projection(project.id).get_review_batch(created[0])
+    assert batch is not None and batch.state.value == 'issued'

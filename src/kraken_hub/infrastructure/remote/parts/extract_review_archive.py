@@ -1,6 +1,6 @@
 """remote_client: extract review archive."""
 from __future__ import annotations
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 import shutil
 import stat
 import tempfile
@@ -11,7 +11,7 @@ from pathlib import Path
 from kraken_manager.domain.identity import (
     Principal,
 )
-from kraken_hub.application.remote_error import RemoteServerError
+from kraken_hub.application.remote_error import RemoteServerError as RemoteServerError
 
 def _layer_file_binding(payload: Mapping[str, object]):
     from kraken_manager.workspace import ImageConversionSettings, LayerFileBinding
@@ -61,7 +61,9 @@ def _review_archive(source: Path, destination: Path) -> None:
             if stat.S_ISREG(metadata.st_mode):
                 archive.write(path, path.relative_to(source).as_posix())
 
-def _extract_review_archive(archive: Path, destination: Path) -> None:
+def _extract_review_archive(
+    archive: Path, destination: Path, *, check_cancelled: Callable[[], None] | None = None,
+) -> None:
     staging = Path(
         tempfile.mkdtemp(prefix=f".{destination.name}-", dir=destination.parent)
     )
@@ -72,6 +74,8 @@ def _extract_review_archive(archive: Path, destination: Path) -> None:
             if len(entries) > 250_000:
                 raise ValueError("Review package has too many entries")
             for entry in entries:
+                if check_cancelled is not None:
+                    check_cancelled()
                 parts = tuple(part for part in entry.filename.split("/") if part)
                 if (
                     not parts
@@ -97,6 +101,8 @@ def _extract_review_archive(archive: Path, destination: Path) -> None:
                 observed = 0
                 with package.open(entry) as input_stream, target.open("xb") as output:
                     while chunk := input_stream.read(1024 * 1024):
+                        if check_cancelled is not None:
+                            check_cancelled()
                         observed += len(chunk)
                         if observed > entry.file_size:
                             raise ValueError(

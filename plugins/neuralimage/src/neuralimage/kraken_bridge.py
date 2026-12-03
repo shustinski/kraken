@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 from collections.abc import Mapping
@@ -487,9 +488,30 @@ def _run_recognition(
         raise KrakenBridgeError("Native output directory escapes staging")
 
     completed: dict[Path, Path] = {}
+    phase_totals = {"prepare": 0.0, "predict": 0.0, "save": 0.0}
+    timed_frames = 0
     bus = MessageBus()
+    progress_path = session.staging_root / "progress.json"
+    total_frames = len(session.frame_inputs)
+
+    def publish_progress() -> None:
+        payload = {
+            "job_id": session.manifest.job_id,
+            "completed": len(completed),
+            "total": total_frames,
+            "fraction": min(0.99, len(completed) / total_frames),
+        }
+        if timed_frames:
+            payload["average_phase_ms"] = {
+                phase: round(duration / timed_frames, 2)
+                for phase, duration in phase_totals.items()
+            }
+        _atomic_text(progress_path, json.dumps(payload))
+
+    publish_progress()
 
     def capture_metrics(payload: object) -> None:
+        nonlocal timed_frames
         if not isinstance(payload, dict) or payload.get("type") != "recognition_completed":
             return
         try:
@@ -498,6 +520,18 @@ def _run_recognition(
         except (KeyError, OSError):
             return
         completed[source] = output
+        timings = payload.get("timings_ms")
+        if isinstance(timings, Mapping) and all(
+            isinstance(timings.get(phase), (int, float))
+            and not isinstance(timings.get(phase), bool)
+            and math.isfinite(float(timings[phase]))
+            and float(timings[phase]) >= 0
+            for phase in phase_totals
+        ):
+            timed_frames += 1
+            for phase in phase_totals:
+                phase_totals[phase] += float(timings[phase])
+        publish_progress()
 
     bus.subscribe("metrics", capture_metrics)
     parameters = RecognitionParameters(

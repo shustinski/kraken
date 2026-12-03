@@ -409,6 +409,9 @@ class DualCatalogService(ProjectApplication):
     def list_project_performers(self, project_id, *, include_archived: bool = False):
         return self._backend(project_id).list_performers(include_archived=include_archived)
 
+    def download_issued_review_package(self, order, destination, *, progress=None):
+        return self._backend(order.project_id).download_issued_review_package(order, destination, progress=progress)
+
     def run_interactive_job(self, project_id, job_id, *, registry, live_environment=None):
         options = {"live_environment": live_environment} if live_environment else {}
         return self._backend(project_id).run_interactive_job(project_id, job_id, registry=registry, **options)

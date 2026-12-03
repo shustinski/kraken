@@ -104,7 +104,7 @@ def _my_work_panel(
     session: DesktopSession,
     controller: DesktopController,
 ):
-    from PyQt6.QtCore import Qt
+    from PyQt6.QtCore import Qt, QTimer
     from PyQt6.QtWidgets import (
         QAbstractItemView,
         QFileDialog,
@@ -114,6 +114,7 @@ def _my_work_panel(
         QLabel,
         QMessageBox,
         QPushButton,
+        QProgressBar,
         QTableWidget,
         QTableWidgetItem,
         QVBoxLayout,
@@ -317,15 +318,36 @@ def _my_work_panel(
             "Импортировать доступные результаты задания?",
         ) != QMessageBox.StandardButton.Yes:
             return
-        try:
-            controller.import_partial_agent_job(job)
-        except Exception as exc:
-            QMessageBox.warning(
-                host,
-                "Не удалось импортировать результат",
-                str(exc),
-            )
-        refresh()
+        from PyQt6.QtWidgets import QProgressDialog
+
+        from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+
+        active = getattr(host, "_partial_import_workers", None)
+        if active is None:
+            active = host._partial_import_workers = set()
+        if active:
+            return
+        dialog = QProgressDialog("Импорт результатов на сервере…", "", 0, 0, host)
+        dialog.setWindowTitle("Импорт результатов")
+        dialog.setCancelButton(None)
+        worker = _BackgroundCallThread(lambda: controller.import_partial_agent_job(job, refresh_ui=False), parent=host)
+        active.add(worker)
+
+        def done(_result=None) -> None:
+            dialog.close()
+            controller._refresh_current_matrix()
+            refresh()
+
+        def failed(message: str) -> None:
+            QMessageBox.warning(host, "Не удалось импортировать результат", message)
+            done()
+
+        worker.succeeded.connect(done)
+        worker.failed.connect(failed)
+        worker.finished.connect(lambda: active.discard(worker))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+        dialog.show()
 
     def launch_selected() -> None:
         row = table.currentRow()
@@ -518,6 +540,11 @@ def _my_work_panel(
                 item = QTableWidgetItem(value)
                 item.setToolTip(bounded_popup_text(value))
                 table.setItem(offset, column, item)
+            progress = QProgressBar(table)
+            progress.setRange(0, 100)
+            progress.setValue(max(0, min(100, round(job.progress * 100))))
+            progress.setFormat("%p%")
+            table.setCellWidget(offset, 6, progress)
             action_host = QWidget(table)
             action_layout = QHBoxLayout(action_host)
             action_layout.setContentsMargins(0, 0, 0, 0)
@@ -577,6 +604,10 @@ def _my_work_panel(
                 open_button = QPushButton("Открыть", action_host)
                 open_button.clicked.connect(lambda _checked=False, value=order: controller.open_issued_work(value))
                 action_layout.addWidget(open_button)
+                if order.launch_mode == "review-package" and order.placement.value == "server":
+                    return_button = QPushButton("Вернуть", action_host)
+                    return_button.clicked.connect(lambda _checked=False, value=order: controller.return_issued_work(value))
+                    action_layout.addWidget(return_button)
                 if order.kind.value != "vector_review" and order.transport != "http":
                     finish_button = QPushButton("Завершить", action_host)
                     finish_button.clicked.connect(
@@ -591,6 +622,53 @@ def _my_work_panel(
 
     refresh_button.clicked.connect(lambda: refresh())
     launch_button.clicked.connect(launch_selected)
+    progress_timer = QTimer(host)
+    progress_timer.setInterval(10000)
+
+    def refresh_active_progress() -> None:
+        if not host.isVisible() or getattr(host, "_progress_worker", None) is not None:
+            return
+        active_projects = tuple(
+            project_cache[project_id]
+            for project_id, rows in jobs_cache.items()
+            if project_id in project_cache
+            and getattr(service, "is_remote_project", lambda _project_id: False)(project_id)
+            and any(
+                job.state.value in {"queued", "staging", "running", "waiting_for_user", "importing"}
+                for job in rows
+            )
+        )
+        if not active_projects:
+            return
+        from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+
+        worker = _BackgroundCallThread(
+            lambda: tuple(_call_with_projects(service.plugin_jobs, active_projects)), parent=host,
+        )
+        host._progress_worker = worker
+
+        def apply_progress(jobs) -> None:
+            grouped = {str(project.id): [] for project in active_projects}
+            for job in jobs:
+                grouped.setdefault(str(job.project_id), []).append(job)
+            jobs_cache.update({project_id: tuple(items) for project_id, items in grouped.items()})
+            populate(())
+            load_error.clear()
+            load_error.hide()
+
+        worker.succeeded.connect(apply_progress)
+        def failed_progress(message: str) -> None:
+            load_error.setText(f"Не удалось обновить ход задания: {message}")
+            load_error.show()
+
+        worker.failed.connect(failed_progress)
+        worker.finished.connect(lambda: setattr(host, "_progress_worker", None))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    progress_timer.timeout.connect(refresh_active_progress)
+    progress_timer.start()
+    host._progress_timer = progress_timer
     controller.my_work_refresh = _refresh_while_visible(host, refresh)
     return host
 

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import logging
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from time import monotonic
 
 from kraken_core.asset_source import ServerAssetSource
 from kraken_core.plugin_protocol import (
@@ -356,6 +358,28 @@ class ContourKrakenSession:
             raise TypeError("Contour Kraken bridge requires a QMainWindow")
         window._kraken_session = self
         window._pending_persisted_session_restore = False
+        batch_progress = getattr(window._widget, "batchProgress", None)
+        if self.manifest.operation == PluginOperation.VECTORIZE_FRAMES.value and batch_progress is not None:
+            progress_path = self.staging_root / "progress.json"
+            last_progress_write = 0.0
+
+            def publish_batch_progress(completed: int, total: int) -> None:
+                nonlocal last_progress_write
+                now = monotonic()
+                if completed < total and now - last_progress_write < 0.5:
+                    return
+                last_progress_write = now
+                _atomic_write(
+                    progress_path,
+                    json.dumps({
+                        "job_id": self.manifest.job_id,
+                        "completed": completed,
+                        "total": total,
+                        "fraction": completed / total if total else 0.0,
+                    }),
+                )
+
+            batch_progress.connect(publish_batch_progress)
         # Staging names contain coordinates, not unique numeric frame suffixes.
         # Always use the manifest identity, including for local Agent jobs.
         if self.input_paths:

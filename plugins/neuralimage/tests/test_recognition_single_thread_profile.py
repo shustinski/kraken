@@ -4,9 +4,6 @@ import torch
 from PIL import Image
 from multiprocessing import Event
 
-import pytest
-
-
 def _one_frame(tmp_path) -> str:
     p = tmp_path / "a.png"
     Image.new("RGB", (16, 16), (10, 200, 10)).save(p)
@@ -38,6 +35,7 @@ class _FakeModel:
 def test_single_thread_writes_frame_report_when_enabled(monkeypatch, tmp_path):
     from neuralimage.model.NeuralNetwork.recognition_pipeline import run_single_thread_recognition
     calls = []
+    events = []
     _patched(monkeypatch, enabled=True, calls=calls)
     run_single_thread_recognition(
         source_files=[tmp_path / "a.png"],
@@ -49,12 +47,15 @@ def test_single_thread_writes_frame_report_when_enabled(monkeypatch, tmp_path):
         model=_FakeModel(),
         device=torch.device("cpu"),
         stop_event=Event(),
-        publish=lambda *a, **k: None,
+        publish=lambda *a, **k: events.append(a),
         collect_memory_metrics=lambda: None,
     )
     output = "\n".join(str(m) for c in calls for m in c)
     assert "[neuralimage recognition frame]" in output
     assert "name=a.png" in output
+    completed = next(payload for topic, payload in events if topic == "metrics" and payload.get("type") == "recognition_completed")
+    assert set(completed["timings_ms"]) == {"prepare", "predict", "save"}
+    assert all(value >= 0 for value in completed["timings_ms"].values())
 
 
 def test_single_thread_no_report_when_disabled(monkeypatch, tmp_path):

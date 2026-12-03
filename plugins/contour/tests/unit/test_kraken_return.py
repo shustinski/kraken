@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -184,6 +185,20 @@ def test_closing_the_window_publishes_saved_cifs(tmp_path):
     result = PluginResultManifest.from_json(session.result_manifest_path.read_text(encoding="utf-8"))
     assert result.outcome == "succeeded"
     assert result.outputs[0].sha256 == hashlib.sha256(OLD_CIF).hexdigest()
+
+
+def test_managed_batch_publishes_agent_progress(tmp_path):
+    session = _session(tmp_path)
+    editor = _Editor(session.output_directory / "a.cif", TransitionPromptChoice.DISCARD)
+    callbacks = []
+    editor.batchProgress = SimpleNamespace(connect=callbacks.append)
+    window = _ReturnWindow(editor)
+    session.attach_return_action(window)
+
+    callbacks[0](3, 10)
+    progress = json.loads((tmp_path / "progress.json").read_text(encoding="utf-8"))
+    assert progress == {"job_id": "return-job", "completed": 3, "total": 10, "fraction": 0.3}
+    window.close()
 
 
 def test_closing_without_cifs_leaves_the_result_missing(tmp_path):

@@ -144,6 +144,31 @@ def test_shell_session_and_sync_labels_live_in_status_bar(qapp):
     assert not sync_label.isVisible()
 
 
+def test_shell_shows_active_file_imports_beside_network_status(qapp):
+    from PyQt6.QtWidgets import QProgressBar
+
+    shell = ProjectManagerShell()
+    shell.show()
+    shell.begin_file_import("first", "Исходные изображения", 12)
+    label = shell.findChild(QLabel, "fileImportStatus")
+    progress = shell.findChild(QProgressBar, "fileImportProgress")
+    assert label is not None and label.isVisible()
+    assert "Исходные изображения" in label.text()
+    assert "12" in label.text()
+    assert progress is not None and progress.isVisible()
+    assert (progress.minimum(), progress.maximum()) == (0, 0)
+    shell.statusBar().showMessage("Другое уведомление")
+    assert label.isVisible() and progress.isVisible()
+
+    shell.begin_file_import("second", "Векторы", 5)
+    assert "2" in label.text()
+    shell.end_file_import("first")
+    assert "Векторы" in label.text()
+    shell.end_file_import("second")
+    assert not label.isVisible()
+    assert not progress.isVisible()
+
+
 def test_selected_projects_navigation_can_return_from_workspace(qtbot):
     shell = ProjectManagerShell()
     qtbot.addWidget(shell)

@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QTabBar,
@@ -128,6 +129,18 @@ class ProjectManagerShell(QMainWindow):
         self.statusBar().addWidget(self._sync_status_label)
 
         self._build_workspace_menus()
+        self._file_imports: dict[str, tuple[str, int]] = {}
+        self._file_import_label = QLabel()
+        self._file_import_label.setObjectName("fileImportStatus")
+        self._file_import_label.setMaximumWidth(400)
+        self._file_import_progress = QProgressBar()
+        self._file_import_progress.setObjectName("fileImportProgress")
+        self._file_import_progress.setRange(0, 0)
+        self._file_import_progress.setTextVisible(False)
+        self._file_import_progress.setMaximumWidth(100)
+        self.statusBar().addPermanentWidget(self._file_import_label)
+        self.statusBar().addPermanentWidget(self._file_import_progress)
+        self._refresh_file_import_status()
 
         self._register_default_pages()
         self.projectTabs.currentChanged.connect(self._on_project_tab_changed)
@@ -624,6 +637,30 @@ class ProjectManagerShell(QMainWindow):
         if self.close_guard is not None and not self.close_guard():
             event.ignore()
             return
+    def begin_file_import(self, operation_id: str, name: str, file_count: int) -> None:
+        self._file_imports[operation_id] = (name, file_count)
+        self._refresh_file_import_status()
+
+    def end_file_import(self, operation_id: str) -> None:
+        self._file_imports.pop(operation_id, None)
+        self._refresh_file_import_status()
+
+    def active_file_import_description(self) -> str:
+        if not self._file_imports:
+            return ""
+        name, file_count = next(iter(self._file_imports.values()))
+        description = f"Сохранение «{name}» · файлов: {file_count:n}"
+        if len(self._file_imports) > 1:
+            description += f" (задач: {len(self._file_imports):n})"
+        return description
+
+    def _refresh_file_import_status(self) -> None:
+        description = self.active_file_import_description()
+        self._file_import_label.setText(description)
+        self._file_import_label.setToolTip(description)
+        self._file_import_label.setVisible(bool(description))
+        self._file_import_progress.setVisible(bool(description))
+
         super().closeEvent(event)
 
 

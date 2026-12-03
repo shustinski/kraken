@@ -19,23 +19,7 @@ class StartRepresentationImportMixin:
         import_plan,
         kind: RepresentationKind,
     ) -> None:
-        from PyQt6.QtCore import Qt
-        from PyQt6.QtWidgets import QMessageBox, QProgressDialog
-
-        progress_dialog = QProgressDialog(
-            "Файлы сохраняются в проекте в фоновом режиме…",
-            "",
-            0,
-            0,
-            self.shell,
-        )
-        progress_dialog.setObjectName("representationImportProgress")
-        progress_dialog.setWindowTitle("Сохранение файлов")
-        progress_dialog.setWindowModality(Qt.WindowModality.NonModal)
-        progress_dialog.setCancelButton(None)
-        progress_dialog.setMinimumDuration(0)
-        progress_dialog.setAutoClose(False)
-        progress_dialog.setAutoReset(False)
+        from PyQt6.QtWidgets import QMessageBox
         operation_id = str(uuid4())
 
         def perform_import():
@@ -54,6 +38,7 @@ class StartRepresentationImportMixin:
             workers = set()
             self._background_workers = workers
         workers.add(worker)
+        self.shell.begin_file_import(operation_id, representation.name, len(import_plan.items))
 
         def refresh_created_representation() -> None:
             if (
@@ -75,7 +60,6 @@ class StartRepresentationImportMixin:
                 )
 
         def import_succeeded(result: object) -> None:
-            progress_dialog.close()
             refresh_created_representation()
             saved_count = len(result.versions)
             message = f"Сохранено файлов: {saved_count:n}."
@@ -87,7 +71,6 @@ class StartRepresentationImportMixin:
             self.shell.statusBar().showMessage(message, 15000)
 
         def import_failed(message: str) -> None:
-            progress_dialog.close()
             refresh_created_representation()
             QMessageBox.warning(
                 self.shell,
@@ -100,10 +83,10 @@ class StartRepresentationImportMixin:
 
         def release_worker() -> None:
             workers.discard(worker)
+            self.shell.end_file_import(operation_id)
 
         worker.succeeded.connect(import_succeeded)
         worker.failed.connect(import_failed)
         worker.finished.connect(release_worker)
         worker.finished.connect(worker.deleteLater)
         worker.start()
-        progress_dialog.show()

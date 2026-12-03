@@ -27,10 +27,17 @@ class GatewayJobMixin:
             worker.isRunning()
             for worker in getattr(self, "_background_workers", ())
         ):
+            active_import = self.shell.active_file_import_description()
+            if active_import:
+                title = "Сохранение файлов ещё не завершено"
+                message = f"{active_import}. Дождитесь завершения. Выход отменён, чтобы данные не были повреждены."
+            else:
+                title = "Фоновые задачи ещё не завершены"
+                message = "Дождитесь завершения фоновых задач. Выход отменён, чтобы данные не были повреждены."
             QMessageBox.information(
                 self.shell,
-                "Сохранение файлов ещё не завершено",
-                "Дождитесь окончания сохранения файлов. Выход отменён, чтобы данные не были повреждены.",
+                title,
+                message,
             )
             return False
         # Jobs and results are durable. Reopening Hub reconnects to this Agent.

@@ -8,14 +8,15 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
-    QMainWindow,
     QMessageBox,
+    QProgressBar,
     QWidget,
 )
 from kraken_hub.presentation.qt import manager_app
 from kraken_hub.presentation.qt.manager_app import (
     DesktopController,
 )
+from kraken_manager.presentation.qt.shell import ProjectManagerShell
 from kraken_manager.domain.project import RepresentationKind
 
 def test_representation_files_are_saved_without_blocking_qt(qapp, monkeypatch) -> None:
@@ -24,7 +25,7 @@ def test_representation_files_are_saved_without_blocking_qt(qapp, monkeypatch) -
     commit_thread_ids = []
     project = SimpleNamespace(id="project-1")
     layer = SimpleNamespace(id="layer-1")
-    representation = SimpleNamespace(id="representation-1")
+    representation = SimpleNamespace(id="representation-1", name="Исходные изображения")
     import_result = SimpleNamespace(versions=(object(), object()))
     plan = SimpleNamespace(
         ready=True,
@@ -84,7 +85,7 @@ def test_representation_files_are_saved_without_blocking_qt(qapp, monkeypatch) -
         def exec():
             return QDialog.DialogCode.Accepted
 
-    shell = QMainWindow()
+    shell = ProjectManagerShell()
     workspace = QWidget()
     workspace._selected_layer_id = "layer-1"
     workspace.image_representation_combo = QComboBox(workspace)
@@ -131,6 +132,9 @@ def test_representation_files_are_saved_without_blocking_qt(qapp, monkeypatch) -
         assert controller._background_workers
         assert controller._allow_close() is False
         assert close_messages[0][0] == "Сохранение файлов ещё не завершено"
+        assert "Исходные изображения" in close_messages[0][1]
+        progress = shell.findChild(QProgressBar, "fileImportProgress")
+        assert progress is not None and not progress.isHidden()
 
         qt_callback_ran = []
         QTimer.singleShot(0, lambda: qt_callback_ran.append(True))
@@ -144,4 +148,22 @@ def test_representation_files_are_saved_without_blocking_qt(qapp, monkeypatch) -
             sleep(0.01)
 
     assert not controller._background_workers
+    assert progress.isHidden()
     assert shell.statusBar().currentMessage() == "Сохранено файлов: 2."
+
+
+def test_close_warning_names_other_background_work(qapp, monkeypatch) -> None:
+    shell = ProjectManagerShell()
+    controller = object.__new__(DesktopController)
+    controller.shell = shell
+    controller._background_workers = [SimpleNamespace(isRunning=lambda: True)]
+    messages = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        lambda _parent, title, message: messages.append((title, message)),
+    )
+
+    assert controller._allow_close() is False
+    assert messages[0][0] == "Фоновые задачи ещё не завершены"
+    assert "сохранения файлов" not in messages[0][1]

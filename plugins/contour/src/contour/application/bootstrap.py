@@ -67,6 +67,7 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="pipeline_json",
         help="Path to pipeline JSON config.",
     )
+    parser.add_argument("--topology", action="store_true", help="Open the topology inspection workspace.")
     parser.add_argument(
         "--frames-per-row",
         dest="frames_per_row",
@@ -205,6 +206,8 @@ def assemble_application(argv: Sequence[str] | None = None) -> ContourApplicatio
     presenter = ContourPresenter(model=model, view=view)
     view.set_presenter(presenter)
     presenter.initialize()
+    if args.topology:
+        view.inspection_tools.setCurrentText("Аномалии топологии")
     return ContourApplicationComponents(
         app=app,
         model=model,

@@ -21,6 +21,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.add_argument("--output-dir", help="Output directory for exported results.")
         parser.add_argument("--dataset-dir", help="Directory for the prepared training dataset.")
         parser.add_argument("--cif-dir", help="Directory with CIF overlays.")
+        parser.add_argument("--topology", action="store_true", help="Open the topology inspection workspace.")
         parser.add_argument("--pipeline-json", help="Path to pipeline JSON config.")
         parser.add_argument(
             "--frames-per-row",

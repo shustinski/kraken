@@ -147,6 +147,7 @@ class PolygonEditorView(
     QGraphicsView,
 ):
     polygonsEdited = pyqtSignal()
+    geometryReplaced = pyqtSignal()
     activePolygonChanged = pyqtSignal(object)
     logRequested = pyqtSignal(str)
     imageClicked = pyqtSignal(float, float)

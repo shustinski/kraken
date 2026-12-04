@@ -44,8 +44,8 @@ from contour.graphics.editor_view_parts.module_state import (
 
 
 class ConstructionMixin:
-    def __init__(self, parent=None) -> None:
-        self._editor_scene = PolygonEditorScene()
+    def __init__(self, parent=None, *, scene: PolygonEditorScene | None = None) -> None:
+        self._editor_scene = scene if scene is not None else PolygonEditorScene()
         super().__init__(self._editor_scene, parent)
         self._opengl_viewport_enabled = self._configure_opengl_viewport()
         self._steady_render_hints = QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform

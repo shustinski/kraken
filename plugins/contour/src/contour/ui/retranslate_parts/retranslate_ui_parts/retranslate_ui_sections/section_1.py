@@ -37,10 +37,12 @@ def _retranslate_ui_section_1(self):
         if index >= 0:
             self.control_tabs.setTabText(index, self._tr(key))
     if hasattr(self, "right_tabs"):
-        if self.right_tabs.count() > 0:
-            self.right_tabs.setTabText(0, self._tr("tab_files"))
-        if self.right_tabs.count() > 1:
-            self.right_tabs.setTabText(1, "Питомец" if self._ui_language == "ru" else "Pet")
+        for widget_name, label in (("files_tab", self._tr("tab_files")),
+                                   ("gamification_panel", "Питомец" if self._ui_language == "ru" else "Pet")):
+            page = getattr(self, widget_name, None)
+            index = self.right_tabs.indexOf(page) if page is not None else -1
+            if index >= 0:
+                self.right_tabs.setTabText(index, label)
 
     if hasattr(self, "thumbnail_grid_label"):
         self.thumbnail_grid_label.setText("Матрица кадров" if self._ui_language == "ru" else "Frame thumbnails")

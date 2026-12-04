@@ -220,4 +220,5 @@ class PolygonsMixin:
             defer_hit_paths=defer_hit_paths,
             defer_object_colors=defer_object_colors,
         )
+        self.geometryReplaced.emit()
         self._refresh_available_tools_from_scene()

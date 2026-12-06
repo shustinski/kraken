@@ -163,6 +163,10 @@ class WorkPlanningDialog(QDialog):
         self.duplicate_work = self._button(reference_row, "Дублировать задачу", "Duplicate work", self._duplicate_work)
         self.edit_work = self._button(reference_row, "Редактировать…", "Edit…", self._edit_work)
         self.archive_work = self._button(reference_row, "В архив", "Archive", self._set_archive)
+        self.transfer_work = self._button(
+            reference_row, "Перенести в другой план…", "Move to another plan…", self._transfer_work,
+        )
+        self.transfer_work.setVisible(callable(getattr(service, "transfer_work_item", None)))
         reference_row.addStretch()
         layout.addLayout(reference_row)
         form = QFormLayout()
@@ -302,8 +306,18 @@ class WorkPlanningDialog(QDialog):
     def refresh(self, initial_work: tuple[str, str] | None = None):
         selected = initial_work[0] if initial_work else self.plan.id if self.plan else None
 
+        def read_plans():
+            plans = tuple(self.service.list_work_plans(self.project_id))
+            chosen = selected
+            if initial_work:
+                source = next((plan for plan in plans if plan.id == selected), None)
+                resolver = getattr(self.service, "resolve_work_item_reference", None)
+                if source and callable(resolver) and any(r.item_id == initial_work[1] for r in source.item_redirects):
+                    chosen = resolver(self.project_id, *initial_work).plan_id
+            return plans, chosen
+
         def loaded(result):
-            plans, templates, performers, layers, project = result
+            (plans, chosen), templates, performers, layers, project = result
             self._show_catalog(performers, layers, project)
             self._show_templates(templates)
             self.plans.blockSignals(True)
@@ -311,7 +325,7 @@ class WorkPlanningDialog(QDialog):
             for plan in plans:
                 self.plans.addItem(plan.title, plan)
             index = next(
-                (i for i in range(self.plans.count()) if self.plans.itemData(i).id == selected),
+                (i for i in range(self.plans.count()) if self.plans.itemData(i).id == chosen),
                 -1 if initial_work else 0,
             )
             self.plans.setCurrentIndex(index if self.plans.count() else -1)
@@ -322,12 +336,12 @@ class WorkPlanningDialog(QDialog):
                 self._show_plan(None)
                 raise ValueError(self._t("Задача по ссылке недоступна", "This work link is unavailable"))
             self._show_plan(self.plans.currentData())
-            if initial_work and self.plan and self.plan.id == selected:
+            if initial_work and self.plan and self.plan.id == chosen:
                 self._select_work_item(initial_work[1])
 
         self._run(
             lambda: (
-                self.service.list_work_plans(self.project_id),
+                read_plans(),
                 self.service.list_work_templates(self.project_id)
                 if hasattr(self.service, "list_work_templates")
                 else (),
@@ -391,12 +405,22 @@ class WorkPlanningDialog(QDialog):
 
     def open_work_item(self, plan_id, item_id):
         def loaded(plan):
+            if plan is None or all(item.id != item_id for item in plan.items):
+                raise ValueError(self._t("Задача по ссылке недоступна", "This work link is unavailable"))
             self._show_plan(plan)
             self._select_work_item(item_id)
             self.show()
             self.raise_()
 
-        self._run(lambda: self.service.get_work_plan(self.project_id, plan_id), loaded)
+        def read():
+            plan = self.service.get_work_plan(self.project_id, plan_id)
+            resolver = getattr(self.service, "resolve_work_item_reference", None)
+            if plan and callable(resolver) and any(entry.item_id == item_id for entry in plan.item_redirects):
+                reference = resolver(self.project_id, plan_id, item_id)
+                return self.service.get_work_plan(self.project_id, reference.plan_id)
+            return plan
+
+        self._run(read, loaded)
 
     def _select_work_item(self, item_id):
         for row in range(self.items.rowCount()):
@@ -615,6 +639,10 @@ class WorkPlanningDialog(QDialog):
         self.copy_work_link.setEnabled(reference is not None)
         plan_open = bool(self.plan and self.plan.state in {WorkPlanState.DRAFT, WorkPlanState.ACTIVE})
         self.duplicate_work.setEnabled(plan_open and item is not None)
+        self.transfer_work.setEnabled(bool(
+            plan_open and item and item.state in {WorkItemState.PLANNED, WorkItemState.BLOCKED}
+            and item.progress.started_at is None and self._transfer_targets()
+        ))
         self.archive_work.setEnabled(bool(item and item.state in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}))
         self.archive_work.setText(
             self._t("Восстановить из архива", "Restore from archive") if item and item.archived
@@ -687,6 +715,45 @@ class WorkPlanningDialog(QDialog):
         item = self.selected_item()
         if item is not None:
             self._mutate("set_item_archive", {"item_id": item.id, "archived": not item.archived})
+
+    def _transfer_targets(self):
+        return [
+            plan for index in range(self.plans.count())
+            if (plan := self.plans.itemData(index)).id != self.plan.id
+            and plan.state in {WorkPlanState.DRAFT, WorkPlanState.ACTIVE}
+        ] if self.plan else []
+
+    def _transfer_work(self):
+        item = self.selected_item()
+        if item is None:
+            return
+        editor, form, buttons = self._structure_editor("Перенести задачу", "Move work")
+        targets = QComboBox()
+        for plan in self._transfer_targets():
+            targets.addItem(plan.title, plan)
+        form.addRow(self._t("План назначения", "Destination plan"), targets)
+        form.addRow(buttons)
+        if targets.count() and editor.exec() == QDialog.DialogCode.Accepted:
+            source, target = self.plan, targets.currentData()
+            args = {
+                "source_plan_id": source.id, "target_plan_id": target.id, "item_id": item.id,
+                "expected_revision": source.revision, "target_expected_revision": target.revision,
+            }
+            key = self._key("transfer_item", args)
+
+            def saved(plans):
+                previous, moved = plans
+                for index in range(self.plans.count()):
+                    if self.plans.itemData(index).id == previous.id:
+                        self.plans.setItemData(index, previous)
+                        break
+                self._saved(moved)
+                self._select_work_item(item.id)
+
+            self._run(lambda: self.service.transfer_work_item(
+                project_id=self.project_id, principal=self.principal, idempotency_key=key, **args,
+            ), saved)
+        editor.deleteLater()
 
     def _select_new_item(self, plan, source_id):
         existing_ids = {item.id for item in self.plan.items}

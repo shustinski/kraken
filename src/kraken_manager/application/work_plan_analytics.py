@@ -140,6 +140,7 @@ class WorkPlanAnalytics:
         capacity_by_performer=None,
         baseline_ids=None,
         assume_sorted=False,
+        transfer_history=None,
     ):
         project_id = validate_uuid(str(project_id))
         as_of = timestamp(as_of)
@@ -208,6 +209,28 @@ class WorkPlanAnalytics:
                 source_event_ids.append(event_id)
                 for item in plan.items:
                     key = (identifier, item.id)
+                    transfer = payload.get("transfer_source")
+                    if transfer and transfer["item_id"] == item.id:
+                        inherited = timelines.get((transfer["plan_id"], item.id))
+                        if inherited is None and transfer_history is not None:
+                            related = cls.report(
+                                transfer_history(transfer), project_id=project_id, as_of=at,
+                                assume_sorted=True, transfer_history=transfer_history,
+                            )
+                            task = next((row for row in related["items"] if row["item_id"] == item.id), None)
+                            if task is not None:
+                                inherited = {
+                                    "created": timestamp(task["first_observed_at"]) if task["first_observed_at"] else None,
+                                    "started": None,
+                                    "accepted": [],
+                                    "changes": task["changes"],
+                                    "event_ids": task["event_ids"],
+                                }
+                        if inherited is not None:
+                            timelines[key] = {
+                                **inherited, "changes": list(inherited["changes"]), "event_ids": list(inherited["event_ids"]),
+                            }
+                            source_event_ids.extend(inherited["event_ids"])
                     facts = timelines.setdefault(
                         key,
                         {
@@ -600,5 +623,5 @@ class WorkPlanAnalytics:
             "compute_workload": compute,
             "items": rows,
             "forecast": forecast,
-            "source_event_ids": source_event_ids,
+            "source_event_ids": list(dict.fromkeys(source_event_ids)),
         }

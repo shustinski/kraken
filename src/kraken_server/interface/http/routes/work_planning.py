@@ -29,6 +29,23 @@ def register_work_planning_routes(app, backend, project_reader, shared_mutation_
         capability()
         return backend.get_work_plan(project_id, plan_id)
 
+    @app.get("/api/v1/projects/{project_id}/work-plans/{plan_id}/items/{item_id}/reference")
+    def resolve_item(project_id: str, plan_id: str, item_id: str, _=Depends(project_reader)) -> dict[str, Any]:
+        capability()
+        return backend.resolve_work_item_reference(project_id, plan_id, item_id)
+
+    @app.post("/api/v1/projects/{project_id}/work-plans/{plan_id}/items/{item_id}/transfer")
+    def transfer_item(
+        project_id: str, plan_id: str, item_id: str, payload: dict[str, Any],
+        actor=Depends(shared_mutation_actor),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        if_match: str | None = Header(default=None, alias="If-Match"),
+    ) -> dict[str, Any]:
+        capability()
+        return backend.transport_transfer_work_item(
+            project_id, plan_id, item_id, payload, command_context(actor, idempotency_key, if_match, revision_required=True),
+        )
+
     @app.post("/api/v1/projects/{project_id}/work-plans", status_code=201)
     def create_work_plan(
         project_id: str,

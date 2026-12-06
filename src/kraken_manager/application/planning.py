@@ -47,6 +47,8 @@ PLAN_EVENT_TYPES = (
     "work_plan.created",
     "work_plan.redistribute",
     "work_plan.record_comment",
+    "work_plan.transfer_out",
+    "work_plan.transfer_in",
     *(f"work_plan.{op}" for op in PLAN_COMMAND_PERMISSIONS),
 )
 
@@ -100,6 +102,7 @@ class WorkPlanningService:
             or plan.template_applications
             or plan.dependencies
             or plan.milestones
+            or plan.item_redirects
             or plan.state is not WorkPlanState.DRAFT
         ):
             raise DomainValidationError("create requires a newly created empty plan")

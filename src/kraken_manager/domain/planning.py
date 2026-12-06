@@ -383,6 +383,16 @@ class AppliedPlanTemplate:
 
 
 @dataclass(frozen=True, slots=True)
+class WorkItemRedirect:
+    item_id: str
+    target_plan_id: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "item_id", _uuid(self.item_id))
+        object.__setattr__(self, "target_plan_id", _uuid(self.target_plan_id))
+
+
+@dataclass(frozen=True, slots=True)
 class WorkPlan:
     id: str
     project_id: str
@@ -397,6 +407,7 @@ class WorkPlan:
     baselines: tuple[PlanBaseline, ...] = ()
     template_applications: tuple[AppliedPlanTemplate, ...] = ()
     workflow: WorkTransitionPolicy = WorkTransitionPolicy()
+    item_redirects: tuple[WorkItemRedirect, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _uuid(self.id))
@@ -415,6 +426,13 @@ class WorkPlan:
         items = {i.id: i for i in self.items}
         if len(items) != len(self.items):
             raise DomainValidationError("work item identities must be unique")
+        redirects = tuple(self.item_redirects)
+        object.__setattr__(self, "item_redirects", redirects)
+        if any(not isinstance(entry, WorkItemRedirect) or entry.target_plan_id == self.id for entry in redirects):
+            raise DomainValidationError("Некорректная ссылка на перенесённую задачу")
+        redirected = {entry.item_id for entry in redirects}
+        if len(redirected) != len(redirects) or redirected.intersection(items):
+            raise DomainValidationError("Перенесённая задача уже имеет постоянную ссылку в этом плане")
         application_ids = [a.application_id for a in self.template_applications]
         if len(application_ids) != len(set(application_ids)):
             raise DomainValidationError("template application identities must be unique")
@@ -535,6 +553,36 @@ class WorkPlan:
             raise InvalidStateTransition("В архив можно отправить только принятую или отменённую задачу")
         items = tuple(replace(work, archived=archived) if work.id == item_id else work for work in self.items)
         return self._change(expected_revision, at, allow_terminal=True, items=items)
+
+    def transfer_item(
+        self, item_id: str, target: WorkPlan, *, expected_revision: int,
+        target_expected_revision: int, at: datetime | None = None,
+    ) -> tuple[WorkPlan, WorkPlan]:
+        item = self.item(item_id)
+        if target.id == self.id or target.project_id != self.project_id:
+            raise DomainValidationError("Выберите другой план того же проекта")
+        if (
+            item.archived or item.state not in {WorkItemState.PLANNED, WorkItemState.BLOCKED}
+            or item.progress.started_at is not None
+            or item.attempt or item.progress.fraction or item.progress.actual_effort_hours
+        ):
+            raise InvalidStateTransition("Перенос доступен до начала выполнения задачи")
+        if (
+            item.parent_id or any(child.parent_id == item_id for child in self.items)
+            or item.work_order_ids or item.plugin_job_ids
+            or any(item_id in {edge.predecessor_id, edge.successor_id} for edge in self.dependencies)
+            or any(item_id in milestone.item_ids for milestone in self.milestones)
+            or any(item_id in application.item_ids for application in self.template_applications)
+        ):
+            raise DomainValidationError("Задача связана со структурой текущего плана")
+        if any(entry.item_id == item_id for entry in target.item_redirects) or any(work.id == item_id for work in target.items):
+            raise DomainValidationError("Эта задача уже была в выбранном плане")
+        now = as_utc(at or utc_now())
+        source = self._change(
+            expected_revision, now, items=tuple(work for work in self.items if work.id != item_id),
+            item_redirects=(*self.item_redirects, WorkItemRedirect(item_id, target.id)),
+        )
+        return source, target._change(target_expected_revision, now, items=(*target.items, item))
 
     def escalate_items(self, item_ids: tuple[str, ...], *, expected_revision: int, at: datetime) -> WorkPlan:
         identifiers = frozenset(item_ids)
@@ -877,4 +925,5 @@ class WorkPlan:
         )
         values["baselines"] = tuple(PlanBaseline(**collection(dates(v, ("captured_at",)))) for v in values["baselines"])
         values["workflow"] = WorkTransitionPolicy(**values.get("workflow", {}))
+        values["item_redirects"] = tuple(WorkItemRedirect(**entry) for entry in values.get("item_redirects", ()))
         return cls(**values)

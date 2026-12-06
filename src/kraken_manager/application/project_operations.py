@@ -494,6 +494,13 @@ class WorkOperations(Protocol):
 
     def list_work_plans(self, project_id: object) -> object: ...
 
+    def resolve_work_item_reference(self, project_id: object, plan_id: object, item_id: object) -> object: ...
+
+    def transfer_work_item(
+        self, *, project_id: object, source_plan_id: object, target_plan_id: object, item_id: object,
+        principal: object, expected_revision: int, target_expected_revision: int, idempotency_key: str,
+    ) -> object: ...
+
     def list_work_templates(self, project_id: object) -> object: ...
 
     def mark_work_running(

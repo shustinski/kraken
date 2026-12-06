@@ -7,6 +7,7 @@ from kraken_manager.application.planning import WorkPlanningService
 from kraken_manager.domain.common import validate_uuid
 from kraken_manager.domain.planning import WorkPlan
 from kraken_manager.domain.project import ProjectState
+from kraken_manager.domain.work_reference import WorkReference
 from kraken_manager.infrastructure.filesystem import FilesystemEventStore
 from kraken_manager.infrastructure.planning_commands import command_id, decode_arguments, list_plans, work_plan_choices
 
@@ -42,6 +43,31 @@ class WorkPlanningMixin:
         if plan.project_id != str(project_id):
             raise NotFoundError("Plan does not belong to the project")
         return plan
+
+    def resolve_work_item_reference(self, project_id, plan_id, item_id):
+        from kraken_manager.application.work_plan_transfer import WorkPlanTransferService
+
+        self._planning_project(self._projection(project_id), project_id)
+        events = FilesystemEventStore(self.catalog_root, str(project_id))
+        plan, item = WorkPlanTransferService.resolve(events, str(project_id), str(plan_id), str(item_id))
+        return WorkReference(str(project_id), plan.id, item.id)
+
+    def transfer_work_item(
+        self, *, project_id, source_plan_id, target_plan_id, item_id, principal,
+        expected_revision, target_expected_revision, idempotency_key,
+    ):
+        from kraken_manager.application.work_plan_transfer import WorkPlanTransferService
+
+        with self._uow(str(project_id))() as unit:
+            project = self._planning_project(unit.projections, project_id, mutate=True)
+            result = WorkPlanTransferService(unit).transfer(
+                source_plan_id, target_plan_id, item_id, project_id=project.id, principal=principal,
+                expected_revision=expected_revision, target_expected_revision=target_expected_revision,
+                storage=self.profiles.get(project.storage_profile), roles=unit.acl.roles_for(project.id, principal.id),
+                idempotency_key=idempotency_key, at=self.clock.now(),
+            )
+            unit.commit()
+            return result
 
     def mutate_work_plan(
         self, *, project_id, plan_id, principal, expected_revision, operation, arguments, idempotency_key

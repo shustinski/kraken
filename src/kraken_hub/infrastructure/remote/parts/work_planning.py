@@ -5,6 +5,7 @@ from __future__ import annotations
 from urllib.parse import urlencode
 
 from kraken_manager.domain.planning import WorkPlan
+from kraken_manager.domain.work_reference import WorkReference
 
 
 def _plan(payload):
@@ -78,6 +79,21 @@ class WorkPlanningMixin:
 
     def get_work_plan(self, project_id, plan_id):
         return _plan(self._call("GET", f"/api/v1/projects/{project_id}/work-plans/{plan_id}"))
+
+    def resolve_work_item_reference(self, project_id, plan_id, item_id):
+        result = self._call("GET", f"/api/v1/projects/{project_id}/work-plans/{plan_id}/items/{item_id}/reference")
+        return WorkReference(**result)
+
+    def transfer_work_item(
+        self, *, project_id, source_plan_id, target_plan_id, item_id, principal,
+        expected_revision, target_expected_revision, idempotency_key,
+    ):
+        result = self._call(
+            "POST", f"/api/v1/projects/{project_id}/work-plans/{source_plan_id}/items/{item_id}/transfer",
+            payload={"target_plan_id": target_plan_id, "target_expected_revision": target_expected_revision},
+            idempotency_key=idempotency_key, if_match=expected_revision,
+        )
+        return _plan(result["source"]), _plan(result["target"])
 
     def create_work_plan(self, *, project_id, title, principal, idempotency_key):
         return _plan(

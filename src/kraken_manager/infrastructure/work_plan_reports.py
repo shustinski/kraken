@@ -59,10 +59,19 @@ def planning_report(unit, project, *, principal, profile, request, performers=No
     )
     options = dict(request)
     options.setdefault("as_of", utc_now())
+
+    def transfer_history(reference):
+        identifier = validate_uuid(reference["plan_id"])
+        stream = f"work-plan:{identifier}"
+        return [
+            event for event in unit.event_store.load_stream(stream)
+            if event.project_id == project.id and event.revision <= reference["through_revision"]
+        ]
+
     report = WorkPlanAnalytics.report(
         project_events(unit.event_store, project.id, as_of=options["as_of"],
                        plan_ids=options.get("plan_ids", ()), layer_ids=options.get("layer_ids", ())),
-        project_id=project.id, assume_sorted=True, **options
+        project_id=project.id, assume_sorted=True, transfer_history=transfer_history, **options
     )
     performer_ids = {item["performer_id"] for item in report["items"] if item["performer_id"]}
     layer_ids = {identifier for item in report["items"] for identifier in item["layer_ids"]}

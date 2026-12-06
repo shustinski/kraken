@@ -39,6 +39,7 @@ from html import escape
 from math import isfinite
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+from kraken_hub.presentation.qt.work_kind_labels import work_kind_label
 from kraken_manager.application.errors import NotFoundError
 from kraken_manager.domain.work_reference import WorkReference
 from kraken_manager.infrastructure.reports import ReportService
@@ -181,7 +182,7 @@ class WorkPlanBoardWidget(QWidget):
         workload_layout.addLayout(row)
         self.search = QLineEdit()
         self.search.setPlaceholderText(
-            self._t("Поиск: номер, название, причина блокировки", "Search by number, title, or blocking reason")
+            self._t("Поиск по номеру или содержимому карточки", "Search number or card content")
         )
         self.search.textChanged.connect(self._render_board)
         filters_layout.addWidget(self.search)
@@ -759,7 +760,7 @@ class WorkPlanBoardWidget(QWidget):
                 and search
                 not in (
                     " ".join((self._reference(row).short_label, row["title"], row["blocking_reason"] or "",
-                              " / ".join(row["hierarchy"])))
+                              " / ".join(row["hierarchy"]), row.get("description", "")))
                 ).casefold()
             ):
                 continue
@@ -844,6 +845,7 @@ class WorkPlanBoardWidget(QWidget):
         performer = self._performer_names.get(row["performer_id"], self._t("Не назначен", "Unassigned"))
         values = (
             (self._t("Номер", "Number"), self._reference(row).short_label),
+            (self._t("Тип", "Type"), work_kind_label(row.get("kind"), self._t)),
             (self._t("Состояние", "State"), self._state(row["state"])),
             (self._t("Причина блокировки", "Blocking reason"), row["blocking_reason"]),
             (self._t("Исполнитель", "Performer"), performer),
@@ -864,6 +866,9 @@ class WorkPlanBoardWidget(QWidget):
         )
         for criterion in row["criteria"]:
             html += f"<p>{'✓' if criterion['satisfied'] else '○'} {escape(criterion['description'])}</p>"
+        if row.get("description"):
+            description = escape(row["description"]).replace("\n", "<br>")
+            html += f"<p>{description}</p>"
         comments = [change for change in row["changes"] if change["operation"] == "record_comment"]
         if comments:
             html += f"<h4>{self._t('Комментарии', 'Comments')}</h4>"

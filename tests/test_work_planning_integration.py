@@ -5,9 +5,11 @@ from uuid import uuid4
 import pytest
 
 from kraken_hub.composition import EmbeddedProjectService
+from kraken_manager.application.planning import WorkPlanningService
 from kraken_hub.composition.parts.work_planning import WorkPlanningMixin as LocalPlanning
 from kraken_manager.domain.common import DomainValidationError
 from kraken_manager.domain.project import GridOrientation, LayerType
+from kraken_manager.domain.planning import WorkItem
 from kraken_manager.infrastructure.filesystem import FilesystemEventStore
 from kraken_server.persistent_services import PostgresServerServices
 from kraken_server.persistent_services_parts.work_planning import WorkPlanningMixin as ServerPlanning
@@ -50,6 +52,15 @@ def setup_project(tmp_path):
     )
     performer = local.create_manual_performer(name="Engineer", color="#123456")
     return local, session.principal, project, layer, performer
+
+
+def test_default_metadata_preserves_legacy_add_item_signature():
+    work = WorkItem.create("Restore M1")
+    encoded = WorkPlanningService._command("add_item", {"item": work})["arguments"]["item"]
+    assert "kind" not in encoded and "description" not in encoded
+    defect = WorkItem.create("Restore M1", kind="defect", description="Interrupted conductor")
+    encoded = WorkPlanningService._command("add_item", {"item": defect})["arguments"]["item"]
+    assert (encoded["kind"], encoded["description"]) == ("defect", "Interrupted conductor")
 
 
 def test_hub_plan_create_replay_add_item_reopen_and_scope_validation(tmp_path):

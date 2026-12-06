@@ -167,6 +167,8 @@ class DepartmentWork:
     ) -> dict[str, str | None]:
         if set(request) - {
             "title",
+            "kind",
+            "description",
             "performer_id",
             "planned_start",
             "planned_finish",
@@ -268,6 +270,8 @@ class DepartmentWork:
         work = WorkItem(
             id=item_id,
             title=title,
+            kind=request.get("kind", "task"),
+            description=request.get("description", ""),
             priority=_priority(request.get("priority", 0)),
             estimate=estimate,
             assignment=WorkAssignment(performer.id, performer.principal_id) if performer else None,
@@ -603,6 +607,8 @@ class DepartmentWork:
                 "plan_id": item["plan_id"],
                 "revision": item["plan_revision"],
                 "title": item["title"],
+                "kind": item["kind"],
+                "description": item["description"],
                 "project_id": project_id,
                 "project_name": project_name,
                 "state": "recorded_completed" if administrative_completion else item["state"],

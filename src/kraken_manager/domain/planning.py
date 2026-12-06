@@ -10,6 +10,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from math import isfinite
+from uuid import UUID, uuid5
 
 from .common import (
     DomainValidationError,
@@ -33,6 +34,13 @@ class WorkItemState(StrEnum):
     IN_REVIEW = "in_review"
     ACCEPTED = "accepted"
     CANCELLED = "cancelled"
+
+
+class WorkItemKind(StrEnum):
+    TASK = "task"
+    DEFECT = "defect"
+    REVIEW = "review"
+    RESEARCH = "research"
 
 
 class WorkPlanState(StrEnum):
@@ -208,10 +216,19 @@ class WorkItem:
     attempt: int = 0
     work_order_ids: tuple[str, ...] = ()
     plugin_job_ids: tuple[str, ...] = ()
+    kind: WorkItemKind = WorkItemKind.TASK
+    description: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _uuid(self.id))
         object.__setattr__(self, "title", require_non_empty(self.title, field="item.title"))
+        try:
+            object.__setattr__(self, "kind", WorkItemKind(self.kind))
+        except ValueError as exc:
+            raise DomainValidationError("Неизвестный тип задачи") from exc
+        if not isinstance(self.description, str) or len(self.description) > 4000:
+            raise DomainValidationError("Описание задачи должно содержать до 4000 символов")
+        object.__setattr__(self, "description", self.description.strip())
         object.__setattr__(self, "state", WorkItemState(self.state))
         if self.parent_id is not None:
             object.__setattr__(self, "parent_id", _uuid(self.parent_id))
@@ -452,6 +469,28 @@ class WorkPlan:
         self.item(item_id)
         return self._change(expected_revision, at)
 
+    def duplicate_item(
+        self, item_id: str, new_item_id: str, title: str, *, expected_revision: int, at: datetime | None = None,
+    ) -> WorkPlan:
+        original = self.item(item_id)
+        namespace = UUID(_uuid(new_item_id))
+        criteria = tuple(
+            AcceptanceCriterion(str(uuid5(namespace, criterion.id)), criterion.description, criterion.required)
+            for criterion in original.criteria
+        )
+        copy = WorkItem(
+            id=new_item_id,
+            title=title,
+            parent_id=original.parent_id,
+            scope=original.scope,
+            priority=original.priority,
+            estimate=WorkEstimate(effort_hours=original.estimate.effort_hours),
+            criteria=criteria,
+            kind=original.kind,
+            description=original.description,
+        )
+        return self.add_item(copy, expected_revision=expected_revision, at=at)
+
     def apply_template(self, materialization, *, expected_revision: int, at: datetime | None = None) -> WorkPlan:
         from .planning_templates import TemplateMaterialization
 
@@ -530,6 +569,8 @@ class WorkPlan:
         estimate: WorkEstimate | None = None,
         priority: int | None = None,
         criteria: tuple[AcceptanceCriterion, ...] | None = None,
+        kind: WorkItemKind | None = None,
+        description: str | None = None,
         at: datetime | None = None,
     ) -> WorkPlan:
         """Revise planned work without rewriting completed execution history."""
@@ -544,6 +585,8 @@ class WorkPlan:
                 ("estimate", estimate),
                 ("priority", priority),
                 ("criteria", criteria),
+                ("kind", kind),
+                ("description", description),
             )
             if value is not None
         }

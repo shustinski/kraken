@@ -5,7 +5,7 @@ from uuid import uuid4
 from datetime import UTC, datetime
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QApplication, QDialogButtonBox
+from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QLineEdit, QTextEdit
 
 from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
 from kraken_manager.domain.planning import (
@@ -121,17 +121,46 @@ def test_matrix_task_saves_exact_frames_and_reopens_by_link(qtbot, tmp_path):
     wait_done(qtbot, dialog)
     assert not dialog.layer_ids.isEnabled()
     dialog.item_title.setText("Trace selected frames")
+    dialog.item_type.setCurrentIndex(dialog.item_type.findData("defect"))
+    dialog.item_description.setText("Check for interrupted conductors")
     click(qtbot, dialog, dialog.add_button)
     item = dialog.selected_item()
     assert item == service.get_work_plan(project.id, plan.id).items[0]
     assert item.scope.layer_ids == (layer.id,)
     assert item.scope.frame_ids == (project.frame_id_at(1, 1), project.frame_id_at(2, 1))
     assert item.criteria[0].required
+    assert (item.kind, item.description) == ("defect", "Check for interrupted conductors")
     assert not dialog.matrix_scope_hint.isVisible()
     click(qtbot, dialog, dialog.copy_work_link)
     reference = WorkReference.parse(QApplication.clipboard().text())
     assert reference == WorkReference(project.id, plan.id, item.id)
     assert dialog.work_number.text() == reference.short_label
+    click(qtbot, dialog, dialog.duplicate_work)
+    copy = dialog.selected_item()
+    assert copy.id != item.id
+    assert copy.scope == item.scope
+    assert copy.description == item.description
+    assert copy.criteria[0].id != item.criteria[0].id
+    assert copy.progress.actual_effort_hours == 0
+
+    def edit_copy():
+        editor = QApplication.activeModalWidget()
+        editor.findChild(QLineEdit).setText("Follow-up")
+        editor.findChild(QTextEdit).setPlainText("Record the review result")
+        editor.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+
+    QTimer.singleShot(0, edit_copy)
+    click(qtbot, dialog, dialog.edit_work)
+    assert dialog.selected_item().id == copy.id
+    assert dialog.selected_item().title == "Follow-up"
+    assert dialog.selected_item().description == "Record the review result"
+
+    older_payload = dialog.plan.to_dict()
+    for data in older_payload["plan"]["items"]:
+        del data["kind"]
+        del data["description"]
+    legacy = WorkPlan.from_dict(older_payload)
+    assert [(work.kind.value, work.description) for work in legacy.items] == [("task", ""), ("task", "")]
 
     for item_id in (reference.item_id, uid()):
         opened = WorkPlanningDialog(

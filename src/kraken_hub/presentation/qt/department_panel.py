@@ -41,6 +41,7 @@ from kraken_hub.presentation.qt.department_dialogs import (
     dialog_buttons,
 )
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+from kraken_hub.presentation.qt.work_kind_labels import work_kind_label
 
 _STATES = {
     "planned": "Запланировано",
@@ -488,6 +489,7 @@ class DepartmentPanel(QWidget):
             and (
                 not search
                 or search in task["title"].casefold()
+                or search in task.get("description", "").casefold()
                 or search in names.get(task["current_performer_id"], "").casefold()
             )
         ]
@@ -635,6 +637,10 @@ class DepartmentPanel(QWidget):
         self.project_button.setVisible(bool(task["project_id"]) and not self.personal)
         self._fill_actions(task)
         details = [task["title"], task["project_name"], _STATES[task["state"]]]
+        if task.get("kind") and task["kind"] != "task":
+            details.append(work_kind_label(task["kind"], lambda ru, _en: ru))
+        if task.get("description"):
+            details += ["", task["description"]]
         if task["note"]:
             details += ["", task["note"]]
         for key, label in (("planned_start", "Плановое начало"), ("planned_finish", "Плановый срок")):

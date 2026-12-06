@@ -312,6 +312,8 @@ class WorkPlanAnalytics:
                         "plan_state": str(plan.state),
                         "item_id": item.id,
                         "title": item.title,
+                        "kind": item.kind.value,
+                        "description": item.description,
                         "parent_id": item.parent_id,
                         "hierarchy": list(reversed(breadcrumb)),
                         "is_leaf": item.id not in parents,

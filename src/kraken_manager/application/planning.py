@@ -16,7 +16,7 @@ from kraken_manager.application.errors import ConcurrencyError, ConflictError, N
 from kraken_manager.application.ports import EventStore, StorageProfile
 from kraken_manager.domain.events import ActorSnapshot, EventEnvelope
 from kraken_manager.domain.identity import Permission, Principal, ProjectRole
-from kraken_manager.domain.planning import PlanRevisionConflict, WorkPlan
+from kraken_manager.domain.planning import PlanRevisionConflict, WorkItem, WorkItemKind, WorkPlan
 from kraken_manager.domain.work_orders import WorkOrder
 from kraken_manager.domain.workflows import PluginJob
 from kraken_manager.domain.common import DomainValidationError
@@ -26,6 +26,7 @@ from kraken_manager.domain.common import DomainValidationError
 # caller-supplied metadata. Acceptance cannot be disguised as assignment.
 PLAN_COMMAND_PERMISSIONS = {
     "add_item": Permission.ASSIGN_WORK,
+    "duplicate_item": Permission.ASSIGN_WORK,
     "apply_template": Permission.ASSIGN_WORK,
     "revise_item": Permission.ASSIGN_WORK,
     "assign": Permission.ASSIGN_WORK,
@@ -114,7 +115,14 @@ class WorkPlanningService:
             if isinstance(value, Enum):
                 return value.value
             if is_dataclass(value):
-                return {f.name: encode(getattr(value, f.name)) for f in fields(value)}
+                data = {f.name: encode(getattr(value, f.name)) for f in fields(value)}
+                if isinstance(value, WorkItem):
+                    # Keep the command signature used by writes made before these fields existed.
+                    if value.kind is WorkItemKind.TASK:
+                        del data["kind"]
+                    if not value.description:
+                        del data["description"]
+                return data
             if isinstance(value, Mapping):
                 return {k: encode(v) for k, v in value.items()}
             if isinstance(value, (list, tuple)):

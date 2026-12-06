@@ -41,8 +41,9 @@ def decode_arguments(operation, args, projections, project, performers, idempote
     """Resolve project-owned references; never trust client runtime snapshots."""
     allowed = {
         "add_item": {"item"},
+        "duplicate_item": {"item_id", "title"},
         "apply_template": {"template_id", "version", "scope", "assignments"},
-        "revise_item": {"item_id", "title", "scope", "estimate", "priority", "criteria"},
+        "revise_item": {"item_id", "title", "scope", "estimate", "priority", "criteria", "kind", "description"},
         "assign": {"item_id", "assignment"},
         "add_dependency": {"dependency"},
         "add_milestone": {"milestone"},
@@ -56,7 +57,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
     if operation not in allowed:
         raise DomainValidationError("Unknown planning command")
     required = {
-        "add_item": {"item"}, "apply_template": {"template_id", "version"},
+        "add_item": {"item"}, "duplicate_item": {"item_id", "title"}, "apply_template": {"template_id", "version"},
         "revise_item": {"item_id"}, "assign": {"item_id", "assignment"},
         "add_dependency": {"dependency"}, "add_milestone": {"milestone"},
         "capture_baseline": set(), "transition": {"state"}, "move_item": {"item_id", "state"},
@@ -131,7 +132,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         data = (
             _mapping(
                 result["item"],
-                {"title", "parent_id", "scope", "assignment", "priority", "estimate", "criteria"},
+                {"title", "parent_id", "scope", "assignment", "priority", "estimate", "criteria", "kind", "description"},
                 "work item",
                 required={"title"},
             )
@@ -150,6 +151,8 @@ def decode_arguments(operation, args, projections, project, performers, idempote
             result = {"item": WorkItem(id=command_id(project.id, idempotency_key, "item"), **data)}
         else:
             result = data
+    elif operation == "duplicate_item":
+        result["new_item_id"] = command_id(project.id, idempotency_key, "duplicate")
     elif operation == "assign":
         result["assignment"] = assignment(result["assignment"])
     elif operation == "add_dependency":

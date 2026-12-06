@@ -21,9 +21,13 @@ def test_department_dispatch_from_queue_to_employee_to_acceptance(tmp_path):
     department = DepartmentWork(FilesystemEventStore(tmp_path, DepartmentWork.scope_id))
     now = datetime(2026, 12, 6, 10, tzinfo=UTC)
     department.set_member(person.id, True, actor=admin, at=now)
-    created = department.add_task({"title": "Подготовить стенд", "priority": 2}, None, actor=admin, at=now, key="new")
+    created = department.add_task(
+        {"title": "Подготовить стенд", "priority": 2, "kind": "research", "description": "Нужны измерения"},
+        None, actor=admin, at=now, key="new",
+    )
     queued = department.timeline((person,), (), start=now, end=now, now=now)["queue"][0]
     assert (queued["item_id"], queued["priority"]) == (created["item_id"], 2)
+    assert (queued["kind"], queued["description"]) == ("research", "Нужны измерения")
     task = created
 
     def command(operation, actor, lead=False, **fields):

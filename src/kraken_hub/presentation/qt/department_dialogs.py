@@ -16,6 +16,8 @@ from PyQt6.QtWidgets import (
     QTextEdit,
 )
 
+from kraken_hub.presentation.qt.work_kind_labels import work_kind_selector
+
 TASK_ACTIONS = {
     "schedule": "Назначение и сроки",
     "start": "Взять в работу",
@@ -74,6 +76,8 @@ class NewDepartmentTaskDialog(QDialog):
         self.title.setObjectName("departmentTaskTitle")
         self.title.setMaxLength(255)
         form.addRow("Название", self.title)
+        self.kind = work_kind_selector(lambda ru, _en: ru)
+        form.addRow("Тип задачи", self.kind)
         self.priority = _priority_editor()
         form.addRow("Приоритет", self.priority)
         self.person = QComboBox()
@@ -121,7 +125,7 @@ class NewDepartmentTaskDialog(QDialog):
         form.addRow(self.review)
         self.note = QTextEdit()
         self.note.setMaximumHeight(86)
-        form.addRow("Комментарий", self.note)
+        form.addRow("Описание", self.note)
         self.message = QLabel()
         self.message.setWordWrap(True)
         form.addRow(self.message)
@@ -181,7 +185,8 @@ class NewDepartmentTaskDialog(QDialog):
             "title": self.title.text(),
             "priority": self.priority.currentData(),
             "performer_id": self.person.currentData(),
-            "note": self.note.toPlainText(),
+            "kind": self.kind.currentData(),
+            "description": self.note.toPlainText(),
             "project_id": self.project.currentData(),
             "plan_id": self.plan.currentData(),
             "estimated_hours": self.estimate.value(),

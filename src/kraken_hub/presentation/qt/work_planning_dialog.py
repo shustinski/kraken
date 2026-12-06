@@ -22,12 +22,14 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+from kraken_hub.presentation.qt.work_kind_labels import work_kind_selector
 from kraken_manager.domain.planning import (
     WORK_ITEM_TRANSITIONS,
     WorkItemState,
@@ -141,10 +143,15 @@ class WorkPlanningDialog(QDialog):
         self.work_number.setObjectName("workReferenceLabel")
         reference_row.addWidget(self.work_number)
         self.copy_work_link = self._button(reference_row, "Копировать ссылку", "Copy work link", self._copy_work_link)
+        self.duplicate_work = self._button(reference_row, "Дублировать задачу", "Duplicate work", self._duplicate_work)
+        self.edit_work = self._button(reference_row, "Редактировать…", "Edit…", self._edit_work)
         reference_row.addStretch()
         layout.addLayout(reference_row)
         form = QFormLayout()
         self.item_title = QLineEdit()
+        self.item_type = work_kind_selector(self._t)
+        self.item_description = QTextEdit()
+        self.item_description.setMaximumHeight(62)
         self.performer = QComboBox()
         self.performer.setObjectName("planningPerformer")
         self.layer_ids = QListWidget()
@@ -167,6 +174,8 @@ class WorkPlanningDialog(QDialog):
         self.template_frames = QLineEdit()
         self.template_frames.setPlaceholderText("1,1; 2,1")
         form.addRow(self._t("Новая работа", "New work"), self.item_title)
+        form.addRow(self._t("Тип задачи", "Work type"), self.item_type)
+        form.addRow(self._t("Описание", "Description"), self.item_description)
         form.addRow(self._t("Исполнитель", "Performer"), self.performer)
         form.addRow(self._t("Слои (без выбора — весь проект)", "Layers (none means whole project)"), self.layer_ids)
         form.addRow(self.matrix_scope_hint)
@@ -455,6 +464,12 @@ class WorkPlanningDialog(QDialog):
         reference = self._work_reference()
         self.work_number.setText(reference.short_label if reference else "")
         self.copy_work_link.setEnabled(reference is not None)
+        plan_open = bool(self.plan and self.plan.state in {WorkPlanState.DRAFT, WorkPlanState.ACTIVE})
+        self.duplicate_work.setEnabled(plan_open and item is not None)
+        self.edit_work.setEnabled(
+            plan_open and item is not None and item.state in {WorkItemState.PLANNED, WorkItemState.BLOCKED}
+            and item.progress.started_at is None
+        )
         previous_criterion = self.criteria.currentData()
         self.target_state.clear()
         self.criteria.blockSignals(True)
@@ -491,6 +506,50 @@ class WorkPlanningDialog(QDialog):
         reference = self._work_reference()
         if reference is not None:
             QApplication.clipboard().setText(str(reference))
+
+    def _duplicate_work(self):
+        item = self.selected_item()
+        if item is None:
+            return
+        self._mutate(
+            "duplicate_item",
+            {"item_id": item.id, "title": self._t(f"Копия · {item.title}", f"Copy · {item.title}")},
+            on_saved=lambda plan: self._select_new_item(plan, item.id),
+        )
+
+    def _select_new_item(self, plan, source_id):
+        existing_ids = {item.id for item in self.plan.items}
+        self._saved(plan)
+        item = next((item for item in plan.items if item.id not in existing_ids), None)
+        self._select_work_item(item.id if item else source_id)
+
+    def _edit_work(self):
+        item = self.selected_item()
+        if item is None:
+            return
+        editor = QDialog(self)
+        editor.setWindowTitle(self._t("Редактирование задачи", "Edit work"))
+        form = QFormLayout(editor)
+        title = QLineEdit(item.title)
+        kind = work_kind_selector(self._t)
+        kind.setCurrentIndex(kind.findData(item.kind.value))
+        description = QTextEdit()
+        description.setPlainText(item.description)
+        form.addRow(self._t("Название", "Title"), title)
+        form.addRow(self._t("Тип задачи", "Work type"), kind)
+        form.addRow(self._t("Описание", "Description"), description)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(editor.accept)
+        buttons.rejected.connect(editor.reject)
+        form.addRow(buttons)
+        if editor.exec() == QDialog.DialogCode.Accepted:
+            self._mutate("revise_item", {
+                "item_id": item.id,
+                "title": title.text().strip(),
+                "kind": kind.currentData(),
+                "description": description.toPlainText(),
+            })
+        editor.deleteLater()
 
     def _assignment_changed(self):
         self.assign_button.setEnabled(bool(self.selected_item() and self.plan.state not in
@@ -591,7 +650,12 @@ class WorkPlanningDialog(QDialog):
                 ))
                 return
             scope["frame_coordinates"] = coordinates
-        item = {"title": self.item_title.text().strip(), "scope": scope}
+        item = {
+            "title": self.item_title.text().strip(),
+            "scope": scope,
+            "kind": self.item_type.currentData(),
+            "description": self.item_description.toPlainText(),
+        }
         if self.performer.currentData():
             item["assignment"] = {"performer_id": self.performer.currentData()}
         if description:
@@ -609,6 +673,7 @@ class WorkPlanningDialog(QDialog):
                 self.matrix_scope_hint.hide()
                 self.layer_ids.setEnabled(True)
                 self.item_title.clear()
+                self.item_description.clear()
                 self.criterion_description.clear()
 
         self._mutate("add_item", {"item": item}, on_saved=added)

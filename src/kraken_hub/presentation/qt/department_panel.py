@@ -6,6 +6,7 @@ import json
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from pathlib import Path
 from uuid import uuid4
 
 from PyQt6.QtCore import QDate, QDateTime, QTime, Qt, pyqtSignal
@@ -18,6 +19,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QHeaderView,
     QHBoxLayout,
@@ -25,6 +27,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QSplitter,
     QTabWidget,
@@ -175,6 +178,14 @@ class DepartmentPanel(QWidget):
         self.escalation_button.setVisible(not personal and hasattr(server, "department_preview_overdue"))
         self.escalation_button.clicked.connect(self._preview_overdue)
         controls.addWidget(self.escalation_button)
+        self.export_timeline = QPushButton("Экспорт таймлайна")
+        export_menu = QMenu(self.export_timeline)
+        for extension in ("csv", "xlsx"):
+            export_menu.addAction(extension.upper()).triggered.connect(
+                lambda _, kind=extension: self._export_timeline(kind),
+            )
+        self.export_timeline.setMenu(export_menu)
+        controls.addWidget(self.export_timeline)
         self.status = QLabel("Загрузка состава отдела…")
         self.status.setWordWrap(True)
         root.addWidget(self.status)
@@ -320,6 +331,7 @@ class DepartmentPanel(QWidget):
         self.add_button.setEnabled(ready)
         self.capacity_button.setEnabled(ready and bool(self.report["members"]))
         self.escalation_button.setEnabled(ready)
+        self.export_timeline.setEnabled(ready and self._period is not None)
         self.action_button.setEnabled(ready and self.action.count() > 0)
         self.bulk_assignment_button.setEnabled(
             ready and bool(self.report["members"]) and bool(self._selected_unassigned()),
@@ -383,12 +395,39 @@ class DepartmentPanel(QWidget):
         if not 0 <= first.daysTo(last) <= 61:
             self.status.setText("Выберите период от 1 до 62 дней.")
             return
-        start = datetime.fromtimestamp(QDateTime(first, QTime(0, 0)).toMSecsSinceEpoch() / 1000, UTC)
-        end = datetime.fromtimestamp(QDateTime(last.addDays(1), QTime(0, 0)).toMSecsSinceEpoch() / 1000, UTC)
+        start, end = self._period_bounds(first, last)
         self.status.setText("Загрузка таймлайна…")
         self._run(
-            lambda: self.server.department_timeline(start, end - timedelta(microseconds=1)),
+            lambda: self.server.department_timeline(start, end),
             lambda report: self._display(report, first, last),
+        )
+
+    @staticmethod
+    def _period_bounds(first, last):
+        start = datetime.fromtimestamp(QDateTime(first, QTime(0, 0)).toMSecsSinceEpoch() / 1000, UTC)
+        next_day = datetime.fromtimestamp(QDateTime(last.addDays(1), QTime(0, 0)).toMSecsSinceEpoch() / 1000, UTC)
+        return start, next_day - timedelta(microseconds=1)
+
+    def _export_timeline(self, extension):
+        from kraken_manager.infrastructure.reports.department_timeline_export import write_csv, write_xlsx
+
+        if self._period is None or self.report is None:
+            return
+        start, end = self._period_bounds(*self._period)
+        report = self.report
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Экспорт таймлайна отдела", f"Таймлайн.{extension}", f"{extension.upper()} (*.{extension})",
+        )
+        if not path:
+            return
+        destination = Path(path)
+        if destination.suffix.lower() != f".{extension}":
+            destination = destination.with_suffix(f".{extension}")
+        writer = write_csv if extension == "csv" else write_xlsx
+        self._run(
+            lambda: writer(destination, report, start=start.astimezone(), end=end.astimezone()),
+            lambda _: self.status.setText("Таймлайн сохранён."),
+            lambda error: self.status.setText(f"Не удалось сохранить таймлайн. {error}"),
         )
 
     def _display(self, report, first, last):

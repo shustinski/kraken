@@ -754,6 +754,7 @@ class DepartmentWork:
             comments = []
             automation = []
             reported = defaultdict(float)
+            backdated_hours = defaultdict(float)
             for change in item["changes"]:
                 at = _date(change.get("effective_at") or change["at"])
                 if change.get("department_note"):
@@ -787,7 +788,11 @@ class DepartmentWork:
                     continue
                 reported[performer_id] += change["effort_delta"]
                 if change.get("department_setup"):
+                    backdated_hours[performer_id] += change["effort_delta"]
                     continue
+                hours = change["effort_delta"]
+                if change.get("department_completed"):
+                    hours += backdated_hours.pop(performer_id, 0)
                 by_employee[performer_id].append(
                     {
                         "at": at.isoformat(),
@@ -797,7 +802,7 @@ class DepartmentWork:
                         if change.get("department_completed")
                         else (change.get("department_action") or change["operation"]),
                         "state": change["state"],
-                        "hours": change["effort_delta"],
+                        "hours": hours,
                         "comment": change.get("department_comment"),
                     }
                 )

@@ -12,6 +12,24 @@ def _plan(payload):
 
 
 class WorkPlanningMixin:
+    def supports_shared_work_views(self, project_id):
+        return bool(project_id)
+
+    def list_shared_work_views(self, project_id):
+        return self._call("GET", f"/api/v1/projects/{project_id}/work-views")
+
+    def save_shared_work_view(self, project_id, view_id, payload, *, expected_revision, idempotency_key):
+        return self._call(
+            "PUT", f"/api/v1/projects/{project_id}/work-views/{view_id}",
+            payload=payload, if_match=expected_revision, idempotency_key=idempotency_key,
+        )
+
+    def delete_shared_work_view(self, project_id, view_id, *, expected_revision, idempotency_key):
+        return self._call(
+            "DELETE", f"/api/v1/projects/{project_id}/work-views/{view_id}",
+            if_match=expected_revision, idempotency_key=idempotency_key,
+        )
+
     def department_timeline(self, start, end):
         query = urlencode({"start": start.isoformat(), "end": end.isoformat()})
         return self._call("GET", f"/api/v1/department/timeline?{query}")

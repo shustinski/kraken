@@ -34,6 +34,18 @@ class DualCatalogService(ProjectApplication):
     def local_administration(self):
         return self.local
 
+    def supports_shared_work_views(self, project_id):
+        return bool(project_id and self.remote is not None and self.is_remote_project(project_id))
+
+    def list_shared_work_views(self, project_id):
+        return self._project_operations(project_id).list_shared_work_views(project_id)
+
+    def save_shared_work_view(self, project_id, view_id, payload, **command):
+        return self._project_operations(project_id).save_shared_work_view(project_id, view_id, payload, **command)
+
+    def delete_shared_work_view(self, project_id, view_id, **command):
+        return self._project_operations(project_id).delete_shared_work_view(project_id, view_id, **command)
+
     @property
     def supports_server_connection(self) -> bool:
         return True

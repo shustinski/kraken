@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
 )
 from html import escape
 from math import isfinite
+from uuid import uuid4
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 from kraken_hub.presentation.qt.work_kind_labels import work_kind_label
@@ -139,6 +140,17 @@ class WorkPlanBoardWidget(QWidget):
         self.save_view = QPushButton(self._t("Сохранить вид…", "Save view…"))
         self.save_view.clicked.connect(self._save_named_view)
         row.addWidget(self.save_view)
+        self.shared_views = QPushButton(self._t("Общие виды", "Shared views"))
+        self.shared_views.hide()
+        shared_menu = QMenu(self.shared_views)
+        self.shared_views.setMenu(shared_menu)
+        for mode, label in (
+            ("open", self._t("Открыть общий вид…", "Open shared view…")),
+            ("save", self._t("Сохранить общий вид…", "Save shared view…")),
+            ("delete", self._t("Удалить общий вид…", "Delete shared view…")),
+        ):
+            shared_menu.addAction(label).triggered.connect(lambda _, operation=mode: self._shared_view(operation))
+        row.addWidget(self.shared_views)
         row.addStretch()
         layout.addLayout(row)
         self.filters = QWidget()
@@ -506,7 +518,7 @@ class WorkPlanBoardWidget(QWidget):
                 request[key] = [selected]
         return request
 
-    def _run(self, call, callback, *, disable_controls=True):
+    def _run(self, call, callback, *, disable_controls=True, after_success=None):
         if self._worker is not None:
             return
         if disable_controls:
@@ -515,10 +527,13 @@ class WorkPlanBoardWidget(QWidget):
         self._worker = worker
         if self._background_workers is not None:
             self._background_workers.add(worker)
+        completed = False
 
         def succeeded(value):
+            nonlocal completed
             try:
                 callback(value)
+                completed = True
             except Exception as exc:
                 self.status.setText(str(exc))
 
@@ -533,6 +548,8 @@ class WorkPlanBoardWidget(QWidget):
             if self._refresh_pending:
                 self._refresh_pending = False
                 self.refresh()
+            elif completed and after_success is not None:
+                after_success()
 
         worker.finished.connect(finished)
         worker.finished.connect(worker.deleteLater)
@@ -659,6 +676,8 @@ class WorkPlanBoardWidget(QWidget):
         self.project.blockSignals(False)
         self.project.setEnabled(self._fixed_project is None)
         self.report = report
+        supports = getattr(self.service, "supports_shared_work_views", None)
+        self.shared_views.setVisible(bool(report and callable(supports) and supports(chosen)))
         self.scenario.hide()
         if report is None:
             self._matching_rows.clear()
@@ -975,7 +994,9 @@ class WorkPlanBoardWidget(QWidget):
         )
         if not confirmed:
             return
-        value = views[name]
+        self._apply_view(views[name])
+
+    def _apply_view(self, value):
         self._initial_filters = value
         project = value.get("project_id")
         if not self._fixed_project and project != self.project.currentData():
@@ -999,6 +1020,58 @@ class WorkPlanBoardWidget(QWidget):
         tab = value.get("view")
         self.tabs.setCurrentIndex(self._tab_keys.index(tab) if tab in self._tab_keys else 0)
         self.refresh()
+
+    def _shared_view(self, operation):
+        project_id = self.project.currentData()
+        if not project_id or self.report is None:
+            return
+        catalog = {}
+        state = self._view_state()
+
+        def use_catalog():
+            if project_id != self.project.currentData():
+                return
+            entries = {entry["name"]: entry for entry in catalog["items"]}
+            if operation == "save":
+                name, confirmed = QInputDialog.getText(
+                    self, self._t("Общий вид", "Shared view"), self._t("Название вида", "View name"),
+                )
+            elif entries:
+                title = self._t("Открыть общий вид", "Open shared view") if operation == "open" else self._t(
+                    "Удалить общий вид", "Delete shared view",
+                )
+                name, confirmed = QInputDialog.getItem(
+                    self, title, self._t("Выберите вид", "Choose a view"), sorted(entries), editable=False,
+                )
+            else:
+                self.status.setText(self._t("Общих видов пока нет", "No shared views yet"))
+                return
+            name = name.strip()
+            if not confirmed or not name:
+                return
+            current = next((entry for label, entry in entries.items() if label.casefold() == name.casefold()), None)
+            if operation == "open":
+                self._apply_view(current["filters"])
+                return
+            command = {"expected_revision": catalog["revision"], "idempotency_key": str(uuid4())}
+            if operation == "save":
+                identifier = current["id"] if current else str(uuid4())
+                self._run(
+                    lambda: self.service.save_shared_work_view(
+                        project_id, identifier, {"name": name, "filters": state}, **command,
+                    ),
+                    lambda _: self.status.setText(self._t(f"Общий вид «{name}» сохранён", f"Shared view {name} saved")),
+                )
+            else:
+                self._run(
+                    lambda: self.service.delete_shared_work_view(project_id, current["id"], **command),
+                    lambda _: self.status.setText(self._t(f"Общий вид «{name}» удалён", f"Shared view {name} deleted")),
+                )
+
+        self._run(
+            lambda: self.service.list_shared_work_views(project_id), catalog.update,
+            after_success=use_catalog,
+        )
 
     def show_task(self, item):
         row = item.data(Qt.ItemDataRole.UserRole)

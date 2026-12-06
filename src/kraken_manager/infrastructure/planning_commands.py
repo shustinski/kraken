@@ -104,8 +104,8 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         return WorkAssignment(performer.id, performer.principal_id)
 
     def estimate(value):
-        data = _mapping(value, {"effort_hours", "planned_start", "planned_finish"}, "estimate")
-        for name in ("planned_start", "planned_finish"):
+        data = _mapping(value, {"effort_hours", "planned_start", "planned_finish", "response_due_at"}, "estimate")
+        for name in ("planned_start", "planned_finish", "response_due_at"):
             if data.get(name) is not None:
                 data[name] = datetime.fromisoformat(data[name])
         return WorkEstimate(**data)

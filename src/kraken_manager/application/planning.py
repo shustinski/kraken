@@ -17,7 +17,7 @@ from kraken_manager.application.errors import ConcurrencyError, ConflictError, N
 from kraken_manager.application.ports import EventStore, StorageProfile
 from kraken_manager.domain.events import ActorSnapshot, EventEnvelope
 from kraken_manager.domain.identity import Permission, Principal, ProjectRole
-from kraken_manager.domain.planning import PlanRevisionConflict, WorkItem, WorkItemKind, WorkPlan, WorkScope
+from kraken_manager.domain.planning import PlanRevisionConflict, WorkEstimate, WorkItem, WorkItemKind, WorkPlan, WorkScope
 from kraken_manager.domain.work_orders import WorkOrder
 from kraken_manager.domain.workflows import PluginJob, PluginJobState
 from kraken_manager.domain.common import DomainValidationError, validate_uuid
@@ -131,6 +131,8 @@ class WorkPlanningService:
                         del data["description"]
                     if not value.archived:
                         del data["archived"]
+                if isinstance(value, WorkEstimate) and value.response_due_at is None:
+                    del data["response_due_at"]
                 return data
             if isinstance(value, Mapping):
                 return {k: encode(v) for k, v in value.items()}

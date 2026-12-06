@@ -557,11 +557,14 @@ def test_postgres_employee_can_submit_only_own_department_task(database):
         f"{path}/tasks", json={"title": "Распределить измерения"}, headers=headers("viewer"),
     ).status_code == 201
     late = client.post(f"{path}/tasks", json={
-        "title": "Просроченная", "planned_finish": (now - timedelta(hours=2)).isoformat(),
+        "title": "Просроченная", "response_due_at": (now - timedelta(hours=2)).isoformat(),
+        "planned_finish": (now + timedelta(days=1)).isoformat(),
     }, headers=headers("viewer")).json()
     automation = f"{path}/automation/overdue"
     assert client.get(automation, headers=headers("irina")).status_code == 403
     preview = client.get(automation, headers=headers("viewer")).json()
+    row = next(entry for entry in preview["tasks"] if entry["item_id"] == late["item_id"])
+    assert (row["status"], row["reason"]) == ("overdue", "assignment")
     escalation = {"revision": preview["revision"], "as_of": preview["as_of"]}
     request_headers = headers("viewer")
     applied = client.post(automation, json=escalation, headers=request_headers)

@@ -233,6 +233,7 @@ class DepartmentPanel(QWidget):
         for title, key in (
             ("Без назначения", "queue"),
             ("Просрочено", "overdue"),
+            ("Просрочено назначение", "response_overdue"),
             ("Заблокировано", "blocked"),
             ("На приёмке", "in_review"),
             ("Без срока", "no_due"),
@@ -529,6 +530,8 @@ class DepartmentPanel(QWidget):
             )
         elif key == "overdue":
             tasks = [task for task in current if task["overdue"]]
+        elif key == "response_overdue":
+            tasks = [task for task in current if task.get("response_overdue")]
         elif key == "archive":
             tasks = [task for task in current if task.get("archived")]
         elif key in {"no_due", "open"}:
@@ -555,7 +558,7 @@ class DepartmentPanel(QWidget):
         ]
         tasks.sort(
             key=lambda task: (
-                not task["overdue"],
+                not (task["overdue"] or task.get("response_overdue")),
                 -task.get("priority", 0),
                 task["planned_finish"] is None,
                 task["planned_finish"] or "",
@@ -564,7 +567,8 @@ class DepartmentPanel(QWidget):
         )
         self.queue.setRowCount(len(tasks))
         for row, task in enumerate(tasks):
-            finish = task["planned_finish"]
+            response_due = task.get("response_due_at") if task["current_performer_id"] is None else None
+            finish = response_due or task["planned_finish"]
             priority = task.get("priority", 0)
             assignee = names.get(
                 task["current_performer_id"], "Вне состава" if task["current_performer_id"] else "Не назначен"
@@ -574,7 +578,7 @@ class DepartmentPanel(QWidget):
                 task["project_name"],
                 assignee,
                 _STATES[task["state"]],
-                _stamp(datetime.fromisoformat(finish)) if finish else "—",
+                (("Назначить до " if response_due else "") + _stamp(datetime.fromisoformat(finish))) if finish else "—",
                 PRIORITIES[priority] if priority < len(PRIORITIES) else str(priority),
             )
             for col, value in enumerate(values):
@@ -718,6 +722,9 @@ class DepartmentPanel(QWidget):
             details.append(f"Учтено за период: {hours} ч")
         if task.get("blocking_reason"):
             details.append(f"Причина блокировки: {task['blocking_reason']}")
+        if task.get("response_due_at") and task["current_performer_id"] is None:
+            due = _stamp(datetime.fromisoformat(task["response_due_at"]))
+            details.append(f"Назначить до {due}")
         if task.get("linked"):
             details += ["", "Связанные работы Kraken"]
             for entry in task["linked"]:
@@ -736,7 +743,11 @@ class DepartmentPanel(QWidget):
             details += ["", "Автоматизация"]
             for entry in task["automation"]:
                 at = _stamp(datetime.fromisoformat(entry["at"]))
-                details.append(f"{at} · {entry['actor']} · Повышен приоритет просроченной задачи")
+                action = (
+                    "Повышен приоритет за просрочку назначения" if entry.get("reason") == "assignment"
+                    else "Повышен приоритет за просрочку выполнения"
+                )
+                details.append(f"{at} · {entry['actor']} · {action}")
         day = self._key[1] if self._key else None
         for event in sorted(task["events"], key=lambda data: data["at"]):
             if day and _local_day(event["at"]) != day:
@@ -986,7 +997,10 @@ class DepartmentPanel(QWidget):
                   "not_due": "Срок не наступил", "already_urgent": "Уже срочная"}
         ordered = sorted(preview["tasks"], key=lambda row: row["status"] != "overdue")
         for row in ordered:
-            tasks.addItem(f"{row['title']} · {labels[row['status']]}")
+            detail = labels[row["status"]]
+            if row["status"] == "overdue" and row.get("reason") == "assignment":
+                detail += " за просрочку назначения"
+            tasks.addItem(f"{row['title']} · {detail}")
         form.addRow(tasks)
         changed = sum(row["status"] == "overdue" for row in ordered)
         form.addRow(QLabel(f"Станут срочными {changed} из {len(ordered)} задач"))

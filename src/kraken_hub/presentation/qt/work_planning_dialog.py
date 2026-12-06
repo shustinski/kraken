@@ -833,6 +833,7 @@ class WorkPlanningDialog(QDialog):
         for key, label in (
             ("planned_start", self._t("Плановое начало", "Planned start")),
             ("planned_finish", self._t("Плановый срок", "Due date")),
+            ("response_due_at", self._t("Назначить до", "Assign by")),
         ):
             stored = getattr(item.estimate, key)
             date = QDateTimeEdit(

@@ -136,14 +136,19 @@ class DepartmentWork:
         for item in plan.items:
             if item.state in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}:
                 continue
-            due = item.estimate.planned_finish
+            candidates = []
+            if item.assignment is None and item.estimate.response_due_at is not None:
+                candidates.append((item.estimate.response_due_at, "assignment"))
+            if item.estimate.planned_finish is not None:
+                candidates.append((item.estimate.planned_finish, "delivery"))
+            due, reason = min(candidates) if candidates else (None, None)
             if due is None:
                 status = "no_due"
             elif due >= at:
                 status = "not_due"
             else:
                 status = "already_urgent" if item.priority >= 2 else "overdue"
-            rows.append({"item_id": item.id, "title": item.title, "status": status})
+            rows.append({"item_id": item.id, "title": item.title, "status": status, "reason": reason})
         return rows
 
     def preview_overdue(self, *, at):
@@ -205,11 +210,15 @@ class DepartmentWork:
         plan = WorkPlanningService(self.events).load(_PLAN_ID)
         if plan.revision != revision:
             raise ConflictError("Задачи изменились. Повторите предварительный просмотр.")
-        changed = tuple(row["item_id"] for row in self._overdue_preview(plan, until or at) if row["status"] == "overdue")
+        reasons = {row["item_id"]: row["reason"] for row in self._overdue_preview(plan, until or at)
+                   if row["status"] == "overdue"}
+        changed = tuple(reasons)
         if not changed:
             return {"revision": revision, "changed": []}
         updated = plan.escalate_items(changed, expected_revision=revision, at=at)
-        payload = updated.to_dict() | {"command": command, "escalated": changed, "department_action": "escalate"}
+        payload = updated.to_dict() | {
+            "command": command, "escalated": changed, "department_action": "escalate", "escalation_reasons": reasons,
+        }
         event = EventEnvelope.create(
             stream_id=WorkPlanningService.stream_id(plan.id), project_id=self.scope_id, revision=updated.revision + 1,
             event_type=_ESCALATION, payload=payload, actor=ActorSnapshot.from_principal(actor), recorded_at=at,
@@ -344,6 +353,7 @@ class DepartmentWork:
             "performer_id",
             "planned_start",
             "planned_finish",
+            "response_due_at",
             "completed_at",
             "hours",
             "note",
@@ -384,6 +394,7 @@ class DepartmentWork:
             effort_hours=_hours(request.get("estimated_hours", 0)),
             planned_start=_date(request.get("planned_start")),
             planned_finish=_date(request.get("planned_finish")),
+            response_due_at=_date(request.get("response_due_at")),
         )
         project_id = project_plan.project_id if project_plan else None
         plan_id = project_plan.id if project_plan else _PLAN_ID
@@ -521,6 +532,7 @@ class DepartmentWork:
             "performer_id",
             "planned_start",
             "planned_finish",
+            "response_due_at",
             "estimated_hours",
             "priority",
             "comment",
@@ -636,6 +648,9 @@ class DepartmentWork:
                 planned_finish=_date(request["planned_finish"])
                 if "planned_finish" in request
                 else item.estimate.planned_finish,
+                response_due_at=_date(request["response_due_at"])
+                if "response_due_at" in request
+                else item.estimate.response_due_at,
             )
             priority = _priority(request["priority"]) if "priority" in request else None
             plan = plan.redistribute(item_id, assignment, estimate, expected_revision=plan.revision, at=at, priority=priority)
@@ -754,7 +769,9 @@ class DepartmentWork:
                     comments.append(entry)
                     continue
                 if change["operation"] == "escalate_overdue":
-                    automation.append({"at": change["at"], "actor": change["actor_name"]})
+                    automation.append({
+                        "at": change["at"], "actor": change["actor_name"], "reason": change.get("escalation_reason"),
+                    })
                     continue
                 performer_id = change["performer_id"]
                 if not performer_id or not start <= at <= end:
@@ -815,6 +832,8 @@ class DepartmentWork:
                 "priority": item["priority"],
                 "is_leaf": item["is_leaf"],
                 "overdue": item["overdue"] and not administrative_completion,
+                "response_overdue": item["response_overdue"],
+                "response_due_at": item["response_due_at"],
                 "note": note,
                 "comments": comments,
                 "automation": automation,

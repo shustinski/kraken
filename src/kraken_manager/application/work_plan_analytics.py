@@ -270,6 +270,7 @@ class WorkPlanAnalytics:
                                 "department_setup": bool(payload.get("department_setup")),
                                 "department_completed": bool(payload.get("department_completed")),
                                 "department_action": payload.get("department_action"),
+                                "escalation_reason": payload.get("escalation_reasons", {}).get(item.id),
                                 "department_comment": payload.get("department_comment"),
                                 "transition_reason": command_args.get("reason") if command.get("operation") == "move_item"
                                 else None,
@@ -389,6 +390,11 @@ class WorkPlanAnalytics:
                         "remaining_estimated_hours": remaining,
                         "planned_start": iso(item.estimate.planned_start),
                         "planned_finish": iso(item.estimate.planned_finish),
+                        "response_due_at": iso(item.estimate.response_due_at),
+                        "response_overdue": bool(
+                            item.estimate.response_due_at and item.estimate.response_due_at < as_of
+                            and item.assignment is None and item.state not in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}
+                        ),
                         "first_observed_at": iso(facts["created"]),
                         "first_started_at": iso(facts["started"]),
                         "accepted_at": iso(accepted_at),

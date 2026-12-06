@@ -59,3 +59,22 @@ def test_scheduled_escalation_is_opt_in_and_audits_the_system_actor(tmp_path):
     assert task["automation"][0]["actor"] == "Автоматизация отдела"
     department.set_overdue_automatic(False, actor=actor, at=check)
     assert not department.preview_overdue(at=check)["automatic"]
+
+
+def test_response_deadline_escalates_unassigned_work_before_delivery_is_due(tmp_path):
+    actor = Principal.local(subject="manager", display_name="Руководитель")
+    department = DepartmentWork(FilesystemEventStore(tmp_path, DepartmentWork.scope_id))
+    now = datetime(2026, 12, 6, 10, tzinfo=UTC)
+    delivery = now + timedelta(days=1)
+    department.add_task({
+        "title": "Подготовить стенд", "response_due_at": now.isoformat(),
+        "planned_finish": delivery.isoformat(),
+    }, None, actor=actor, at=now, key="response-task")
+    check = now + timedelta(minutes=1)
+    task, = department.timeline((), (), start=now, end=check, now=check)["queue"]
+    assert task["response_overdue"]
+    assert not task["overdue"]
+    assert task["response_due_at"] == now.isoformat()
+    preview = department.preview_overdue(at=check)
+    assert preview["tasks"][0]["status"] == "overdue"
+    assert preview["tasks"][0]["reason"] == "assignment"

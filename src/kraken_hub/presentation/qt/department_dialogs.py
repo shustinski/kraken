@@ -103,6 +103,7 @@ class NewDepartmentTaskDialog(QDialog):
         for key, label in (
             ("planned_start", "Плановое начало"),
             ("planned_finish", "Плановый срок"),
+            ("response_due_at", "Назначить до"),
             ("completed_at", "Выполнено"),
         ):
             enabled = QCheckBox(label)
@@ -224,12 +225,16 @@ class DepartmentTaskActionDialog(QDialog):
             if index >= 0:
                 self.person.setCurrentIndex(index)
             form.addRow("Исполнитель", self.person)
-            for key, label in (("planned_start", "Начало"), ("planned_finish", "Срок")):
+            for key, label, task_field in (
+                ("planned_start", "Начало", "schedule_start"),
+                ("planned_finish", "Срок", "schedule_finish"),
+                ("response_due_at", "Назначить до", "response_due_at"),
+            ):
                 enabled = QCheckBox(label)
                 edit = QDateTimeEdit(QDateTime.currentDateTime())
                 edit.setCalendarPopup(True)
                 edit.setDisplayFormat("dd.MM.yyyy HH:mm")
-                value = task["schedule_start" if key == "planned_start" else "schedule_finish"]
+                value = task.get(task_field)
                 if value:
                     edit.setDateTime(
                         QDateTime.fromMSecsSinceEpoch(int(datetime.fromisoformat(value).timestamp() * 1000))

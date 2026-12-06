@@ -173,10 +173,11 @@ class WorkEstimate:
     effort_hours: float = 0
     planned_start: datetime | None = None
     planned_finish: datetime | None = None
+    response_due_at: datetime | None = None
 
     def __post_init__(self) -> None:
         _number(self.effort_hours, "effort_hours")
-        for name in ("planned_start", "planned_finish"):
+        for name in ("planned_start", "planned_finish", "response_due_at"):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, as_utc(value, field=name))
@@ -916,7 +917,9 @@ class WorkPlan:
             values = dict(data)
             values["scope"] = WorkScope(**values["scope"])
             values["assignment"] = WorkAssignment(**values["assignment"]) if values["assignment"] else None
-            values["estimate"] = WorkEstimate(**dates(values["estimate"], ("planned_start", "planned_finish")))
+            values["estimate"] = WorkEstimate(**dates(
+                values["estimate"], ("planned_start", "planned_finish", "response_due_at"),
+            ))
             values["progress"] = WorkProgress(**dates(values["progress"], ("started_at", "finished_at")))
             values["criteria"] = tuple(AcceptanceCriterion(**v) for v in values["criteria"])
             return WorkItem(**values)

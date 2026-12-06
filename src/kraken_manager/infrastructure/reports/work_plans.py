@@ -45,6 +45,26 @@ WORK_PLAN_METRICS = (
         "Sum of explicitly reported cumulative effort on all selected items and stages; never elapsed-time inference.",
     ),
     (
+        "effort_hours_in_period", "Учтено часов за период", "Hours logged in period", "hours",
+        "Sum of positive increases to reported effort within the requested period.",
+    ),
+    (
+        "planned_effort_hours", "Запланировано часов", "Planned effort", "hours",
+        "Sum of planned effort at the selected snapshot.",
+    ),
+    (
+        "created_items_in_period", "Создано за период", "Created in period", "count",
+        "Work items and stages created within the requested period.",
+    ),
+    (
+        "mean_open_age_hours", "Средний возраст открытых работ", "Mean open work age", "hours",
+        "Mean time since creation for open leaf work items.",
+    ),
+    (
+        "returns_in_period", "Возвращено на доработку за период", "Returns in period", "count",
+        "Transitions from review back to work within the requested period.",
+    ),
+    (
         "mean_lead_hours",
         "Среднее время от создания до приёмки",
         "Mean lead time",
@@ -191,22 +211,24 @@ def rows(report):
                         | identity
                         | {"section": "acceptance", "metric": f"{criterion['id']}:{name}", "value": value}
                     )
+        effort_event_ids = set(item.get("effort_event_ids_in_period", ()))
         for change in item["changes"]:
-            yield (
-                base
-                | identity
-                | {
-                    "section": "history",
-                    "event_id": change["event_id"],
-                    "metric": "state",
-                    "value": change["state"],
-                    "recorded_at": change["at"],
-                    "plan_revision": change["plan_revision"],
-                    "actor_id": change.get("actor_id"),
-                    "actor_name": change.get("actor_name"),
-                    "operation": change.get("operation"),
-                }
-            )
+            event = base | identity | {
+                "section": "history",
+                "event_id": change["event_id"],
+                "metric": "state",
+                "value": change["state"],
+                "recorded_at": change["at"],
+                "plan_revision": change["plan_revision"],
+                "actor_id": change.get("actor_id"),
+                "actor_name": change.get("actor_name"),
+                "operation": change.get("operation"),
+            }
+            yield event
+            if change["event_id"] in effort_event_ids:
+                yield event | {"metric": "effort_hours_in_period", "value": change["effort_delta"], "unit": "hours"}
+            if change.get("department_comment"):
+                yield event | {"metric": "comment", "value": change["department_comment"]}
     for item in report["workload"]:
         for name, value in item.items():
             if name == "performer_id":

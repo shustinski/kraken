@@ -1014,6 +1014,8 @@ class WorkPlanBoardWidget(QWidget):
             (self._t("Срок", "Due"), self._local_time(row["planned_finish"]) if row["planned_finish"] else None),
             (self._t("Плановые часы", "Planned hours"), row["planned_effort_hours"]),
             (self._t("Зарегистрированные часы", "Reported hours"), row["reported_effort_hours"]),
+            (self._t("Учтено часов за период", "Hours logged in period"), row.get("effort_hours_in_period")),
+            (self._t("Возраст открытой работы, ч", "Open work age, hours"), row.get("open_age_hours")),
             (self._t("Время до приёмки, ч", "Lead time, hours"), row["lead_hours"]),
             (self._t("Цикл, ч", "Cycle time, hours"), row["cycle_hours"]),
         )
@@ -1027,6 +1029,8 @@ class WorkPlanBoardWidget(QWidget):
         if row.get("description"):
             description = escape(row["description"]).replace("\n", "<br>")
             html += f"<p>{description}</p>"
+        for reason in row.get("return_reasons_in_period", ()):
+            html += f"<p>{self._t('Причина возврата', 'Return reason')} · {escape(reason)}</p>"
         comments = [change for change in row["changes"] if change["operation"] == "record_comment"]
         if comments:
             html += f"<h4>{self._t('Комментарии', 'Comments')}</h4>"
@@ -1072,10 +1076,18 @@ class WorkPlanBoardWidget(QWidget):
                 return True
             if key == "reported_effort_hours":
                 return item["reported_effort_hours"] > 0
+            if key in {"effort_hours_in_period", "planned_effort_hours"}:
+                return (item.get(key) or 0) > 0
+            if key == "created_items_in_period":
+                return bool(item.get("created_in_period"))
             if key == "completed_plans":
                 return False
             if not item["is_leaf"]:
                 return False
+            if key == "mean_open_age_hours":
+                return item.get("open_age_hours") is not None
+            if key == "returns_in_period":
+                return (item.get("returns_in_period") or 0) > 0
             if key in {"accepted_items", "readiness_fraction", "accepted_frame_scope_count"}:
                 return item["state"] == "accepted"
             if key == "mean_lead_hours":

@@ -68,6 +68,16 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
     assert widget.columns["accepted"].count() == 1 and widget.columns["blocked"].count() == 0
     qtbot.mouseClick(widget.clear_drilldown, Qt.MouseButton.LeftButton)
     assert widget.columns["blocked"].count() == 1
+    hours_row = next(
+        r for r in range(widget.metrics.rowCount())
+        if widget.metrics.item(r, 0).data(Qt.ItemDataRole.UserRole) == "effort_hours_in_period"
+    )
+    scope = [widget.report[key] for key in ("project_id", "start", "end", "as_of")]
+    widget._metric_selected(hours_row, 0)
+    assert widget.columns["accepted"].count() == 1 and widget.columns["blocked"].count() == 0
+    assert widget._drilldown == {(plan.id, first)}
+    assert [widget.report[key] for key in ("project_id", "start", "end", "as_of")] == scope
+    qtbot.mouseClick(widget.clear_drilldown, Qt.MouseButton.LeftButton)
     widget.filters_button.setChecked(True)
     widget.states.setCurrentIndex(widget.states.findData("blocked"))
     wait_board(qtbot, widget)

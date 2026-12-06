@@ -57,7 +57,7 @@ def validate_filters(project_id: str, value: Mapping[str, object]) -> dict[str, 
             raise DomainValidationError(f"{key} must be boolean")
     if result.get("states") is not None and result["states"] not in tuple(state.value for state in WorkItemState):
         raise DomainValidationError("unknown work state")
-    if "view" in result and result["view"] not in ("board", "plan", "workload", "analytics", "list"):
+    if "view" in result and result["view"] not in ("board", "plan", "workload", "analytics", "list", "calendar"):
         raise DomainValidationError("unknown board tab")
     search = result.get("search")
     if "search" in result and (not isinstance(search, str) or len(search) > 2000):

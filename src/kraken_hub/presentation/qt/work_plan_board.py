@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from PyQt6.QtCore import QDateTime, Qt, pyqtSignal
+from PyQt6.QtCore import QDate, QDateTime, Qt, pyqtSignal
 from kraken_core.settings import QSettings
 from PyQt6.QtWidgets import (
     QApplication,
@@ -43,6 +43,7 @@ from uuid import uuid4
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 from kraken_hub.presentation.qt.work_kind_labels import work_kind_label
+from kraken_hub.presentation.qt.work_plan_calendar import WorkPlanCalendarWidget
 from kraken_manager.application.errors import NotFoundError
 from kraken_manager.domain.work_reference import WorkReference
 from kraken_manager.infrastructure.reports import ReportService
@@ -362,6 +363,9 @@ class WorkPlanBoardWidget(QWidget):
         list_actions.addWidget(self.list_count)
         list_layout.addLayout(list_actions)
         self.tabs.addTab(self.list_view, self._t("Список", "List"))
+        self.work_calendar = WorkPlanCalendarWidget(language=self.language)
+        self.work_calendar.taskActivated.connect(self._activate)
+        self.tabs.addTab(self.work_calendar, self._t("Календарь", "Calendar"))
         details = QWidget()
         self.detail_panel = details
         details.setMinimumWidth(320)
@@ -417,7 +421,7 @@ class WorkPlanBoardWidget(QWidget):
         self.states.setCurrentIndex(max(0, self.states.findData(self._initial_filters.get("states"))))
         self.search.setText(str(self._initial_filters.get("search", "")))
         saved_tab = self._initial_filters.get("view")
-        tab_keys = ("board", "plan", "workload", "analytics", "list")
+        tab_keys = ("board", "plan", "workload", "analytics", "list", "calendar")
         self._tab_keys = tab_keys
         self._restore_period(self._initial_filters)
         self.include_archive.setChecked(self._initial_filters.get("include_archive") is True)
@@ -425,6 +429,7 @@ class WorkPlanBoardWidget(QWidget):
         self.tabs.setCurrentIndex(saved_tab if isinstance(saved_tab, int) and 0 <= saved_tab < self.tabs.count() else 0)
         self.tabs.currentChanged.connect(self._save_preferences)
         self.tabs.currentChanged.connect(self._render_list)
+        self.tabs.currentChanged.connect(self._render_calendar)
         for combo in (self.plans, self.layers, self.performers, self.states):
             combo.currentIndexChanged.connect(self.refresh)
         self.project.currentIndexChanged.connect(self._project_changed)
@@ -682,6 +687,7 @@ class WorkPlanBoardWidget(QWidget):
         if report is None:
             self._matching_rows.clear()
             self._render_list()
+            self._render_calendar()
             self._close_details()
             self.empty_message.setText(self._t("Нет доступных проектов", "No projects available"))
             self.empty_hint.hide()
@@ -861,6 +867,7 @@ class WorkPlanBoardWidget(QWidget):
         self.list_page.setValue(1)
         self.list_page.blockSignals(False)
         self._render_list()
+        self._render_calendar()
         for state, count in counts.items():
             self._column_widgets[state].setVisible(state != "cancelled" or self.states.currentData() == "cancelled")
             shown = min(count, 250)
@@ -906,6 +913,20 @@ class WorkPlanBoardWidget(QWidget):
     def _listed_work(self, row):
         cell = self.work_list.item(row, 0)
         return cell.data(Qt.ItemDataRole.UserRole) if cell else None
+
+    def _render_calendar(self):
+        if self.tabs.currentWidget() is not self.work_calendar:
+            return
+        if self.report is None:
+            today = QDate.currentDate().toPyDate()
+            self.work_calendar.set_rows([], start=today, end=today)
+            return
+        self.work_calendar.set_rows(
+            self._matching_rows,
+            start=self.report["start"],
+            end=self.report["end"],
+            performer_names=self._performer_names,
+        )
 
     def _render_list(self):
         if self.tabs.currentWidget() is not self.list_view:

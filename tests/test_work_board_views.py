@@ -1,4 +1,6 @@
-from PyQt6.QtCore import QDateTime, Qt
+from datetime import UTC, datetime
+
+from PyQt6.QtCore import QDate, QDateTime, Qt
 from PyQt6.QtWidgets import QInputDialog
 
 from kraken_hub.presentation.qt.work_plan_board import WorkPlanBoardWidget
@@ -48,4 +50,26 @@ def test_flat_list_respects_search_and_opens_exact_task(qtbot, tmp_path):
     widget.work_list.selectRow(0)
     with qtbot.waitSignal(widget.workItemActivated) as signal:
         qtbot.mouseClick(widget.open_list_item, Qt.MouseButton.LeftButton)
+    assert signal.args == [plan.id, second]
+
+
+def test_calendar_uses_the_same_search_and_opens_the_selected_task(qtbot, tmp_path):
+    widget, local, principal, project, _, _, plan, _, second, _ = setup_board(qtbot, tmp_path)
+    time = datetime.now(UTC).isoformat()
+    local.mutate_work_plan(
+        project_id=project.id, principal=principal, plan_id=plan.id, operation="revise_item",
+        arguments={"item_id": second, "estimate": {"planned_start": time, "planned_finish": time}},
+        expected_revision=plan.revision, idempotency_key="schedule-microscope",
+    )
+    widget.refresh()
+    wait_board(qtbot, widget)
+    widget.tabs.setCurrentWidget(widget.work_calendar)
+    widget.work_calendar.calendar.setSelectedDate(QDate.currentDate())
+    assert widget.work_calendar.tasks.count() == 1
+    widget.search.setText("does not match")
+    assert widget.work_calendar.tasks.count() == 0
+    widget.search.setText("microscope")
+    assert widget.work_calendar.tasks.count() == 1
+    with qtbot.waitSignal(widget.workItemActivated) as signal:
+        widget.work_calendar.tasks.itemActivated.emit(widget.work_calendar.tasks.item(0))
     assert signal.args == [plan.id, second]

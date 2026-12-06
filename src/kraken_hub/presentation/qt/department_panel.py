@@ -66,6 +66,7 @@ _EVENTS = {
     "start": "Начата работа",
     "submit": "Сдано на приёмку",
     "return": "Возвращено на доработку",
+    "reopen": "Открыто повторно",
     "accept": "Принято",
     "complete": "Выполнено",
     "block": "Работа заблокирована",
@@ -708,6 +709,8 @@ class DepartmentPanel(QWidget):
         if not self.personal:
             if state == "in_review":
                 operations += ["accept", "return"]
+            if state == "accepted" and not task.get("plan_closed"):
+                operations.append("reopen")
             if state not in {"accepted", "cancelled"}:
                 operations.append("cancel")
                 if task["project_id"]:

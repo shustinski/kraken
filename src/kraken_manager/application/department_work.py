@@ -30,13 +30,15 @@ _PLAN_ID = "a862de07-5367-5b82-b34c-c3379b87e3c3"
 _ROSTER = "department:roster"
 _MEMBERSHIP = "department.membership_changed"
 _CAPACITY = "department.capacity_changed"
-MANAGEMENT_COMMANDS = frozenset({"schedule", "accept", "return", "cancel", "link"})
+MANAGEMENT_COMMANDS = frozenset({"schedule", "accept", "return", "reopen", "cancel", "link"})
+TASK_REASON_REQUIRED = frozenset({"block", "return", "reopen", "cancel"})
 _STATES = {
     "start": WorkItemState.RUNNING,
     "block": WorkItemState.BLOCKED,
     "submit": WorkItemState.IN_REVIEW,
     "accept": WorkItemState.ACCEPTED,
     "return": WorkItemState.RUNNING,
+    "reopen": WorkItemState.RUNNING,
     "cancel": WorkItemState.CANCELLED,
 }
 
@@ -395,7 +397,7 @@ class DepartmentWork:
         revision = request.get("revision")
         if type(revision) is not int or revision != plan.revision:
             raise ConflictError("Задача уже изменена. Обновите её и повторите действие.")
-        comment = _text(request.get("comment", ""), required=operation in {"block", "return", "comment"})
+        comment = _text(request.get("comment", ""), required=operation in TASK_REASON_REQUIRED or operation == "comment")
         events = []
 
         def record(updated, kind, *, terminal=True, action=None):
@@ -470,6 +472,8 @@ class DepartmentWork:
                 raise DomainValidationError("Сначала назначьте исполнителя")
             if operation == "return" and item.state is not WorkItemState.IN_REVIEW:
                 raise DomainValidationError("На доработку можно вернуть только сданную задачу")
+            if operation == "reopen" and item.state is not WorkItemState.ACCEPTED:
+                raise DomainValidationError("Повторно открыть можно только принятую задачу")
             if operation == "start" and item.state not in {WorkItemState.PLANNED, WorkItemState.BLOCKED}:
                 raise DomainValidationError("Начать можно только запланированную или заблокированную задачу")
             if operation == "accept" and validate_acceptance is not None:

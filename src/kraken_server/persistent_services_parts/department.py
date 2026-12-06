@@ -176,7 +176,7 @@ class DepartmentMixin:
                             storage=self.profiles.get(project.storage_profile),
                             roles=roles,
                             permission=Permission.ACCEPT_REVIEW
-                            if operation in {"accept", "return"}
+                            if operation in {"accept", "return", "reopen"}
                             else Permission.ASSIGN_WORK,
                             gitlab_identity_verified=True,
                         )

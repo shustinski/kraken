@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from kraken_hub.presentation.qt.work_kind_labels import work_kind_selector
+from kraken_manager.application.department_work import TASK_REASON_REQUIRED
 
 TASK_ACTIONS = {
     "schedule": "Назначение и сроки",
@@ -25,6 +26,7 @@ TASK_ACTIONS = {
     "submit": "Сдать результат",
     "accept": "Принять",
     "return": "Вернуть на доработку",
+    "reopen": "Открыть повторно",
     "cancel": "Отменить задачу",
     "link": "Привязать задание Kraken",
     "comment": "Добавить комментарий",
@@ -263,9 +265,9 @@ class DepartmentTaskActionDialog(QDialog):
             form.addRow("Связать с", self.reference)
         self.comment = QLineEdit()
         self.comment.setMaxLength(4000)
-        form.addRow("Причина" if operation in {"block", "return"} else "Комментарий", self.comment)
+        form.addRow("Причина" if operation in TASK_REASON_REQUIRED else "Комментарий", self.comment)
         buttons = dialog_buttons(self, form, TASK_ACTIONS[operation])
-        if operation in {"block", "return", "comment"}:
+        if operation in TASK_REASON_REQUIRED or operation == "comment":
             ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
             ok.setEnabled(False)
             self.comment.textChanged.connect(lambda value: ok.setEnabled(bool(value.strip())))

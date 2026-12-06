@@ -83,6 +83,15 @@ def test_department_dispatch_from_queue_to_employee_to_acceptance(tmp_path):
     assert completed["comments"] == [{
         "at": now.isoformat(), "actor": irina.display_name, "text": "Схема на стенде",
     }]
+    with pytest.raises(AuthorizationError):
+        command("reopen", irina, comment="Новая проверка")
+    with pytest.raises(ValueError, match="причину"):
+        command("reopen", admin, True)
+    task = command("reopen", admin, True, comment="Заменили модуль")
+    reopened = department.timeline((person,), (), start=now, end=now, now=now)["tasks"][0]
+    assert reopened["state"] == "running"
+    assert reopened["actual_hours"] == 3.5
+    assert reopened["events"][-1]["comment"] == "Заменили модуль"
 
 
 def test_weekly_department_load_keeps_forecast_actual_and_unknown_separate():

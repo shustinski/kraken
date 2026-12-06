@@ -143,6 +143,18 @@ def test_selected_plan_exact_job_safe_title_and_open_created_item(qtbot):
     assert not controller._background_workers
 
 
+def test_existing_linked_failure_opens_without_creating_another_task(qtbot):
+    service = IntakeService()
+    item = WorkItem(id=uid(), title="Already tracked", plugin_job_ids=(service.job.id,))
+    service.plans[0] = service.plans[0].add_item(item, expected_revision=0)
+    dialog, controller = intake(qtbot, service)
+    assert not dialog.create_button.isEnabled()
+    assert dialog.open_button.isEnabled()
+    dialog.open_button.click()
+    assert controller.opened[0].item_id == item.id
+    assert not service.calls
+
+
 def test_lost_reply_retry_preserves_key_revision_and_prevents_duplicate(qtbot):
     service = IntakeService()
     service.lose_reply = True

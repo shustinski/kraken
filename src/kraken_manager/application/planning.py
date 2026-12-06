@@ -266,9 +266,10 @@ class WorkPlanningService:
         layer = self.projections.get_layer(job.layer_id)
         if project is None or layer is None or layer.project_id != plan.project_id or str(layer.state) == "archived":
             raise DomainValidationError("Слой исходного вычисления недоступен")
-        frames = ()
-        if job.selection.cardinality() <= 10_000:
-            frames = tuple(project.frame_id_at(cell.x, cell.y) for cell in job.selection.iter_coordinates())
+        frame_count = job.selection.cardinality()
+        if not 1 <= frame_count <= 10_000:
+            raise DomainValidationError("Для задачи по вычислению укажите от 1 до 10 000 кадров")
+        frames = tuple(project.frame_id_at(cell.x, cell.y) for cell in job.selection.iter_coordinates())
         item = WorkItem(
             id=str(uuid5(UUID(plan.id), f"failed-job:{identifier}")),
             title=title,

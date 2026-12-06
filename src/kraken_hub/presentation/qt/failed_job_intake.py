@@ -49,7 +49,6 @@ class FailedJobIntakeDialog(QDialog):
         self._background_workers = background_workers
         self._worker: _BackgroundCallThread | None = None
         self._pending: tuple[str, str, int, str] | None = None
-        self._pending_item_ids: set[str] = set()
         self._saved = False
         self._reference: WorkReference | None = None
         self.setWindowTitle("Задача по сбою вычисления")
@@ -122,23 +121,29 @@ class FailedJobIntakeDialog(QDialog):
     def _update_controls(self) -> None:
         idle = self._worker is None
         editable = idle and not self._saved
+        plan = self.plans.currentData()
+        if editable and self._pending is None:
+            linked = self._linked_task(plan)
+            self._reference = WorkReference(str(self.job.project_id), plan.id, linked.id) if linked else None
         self.plans.setEnabled(editable)
         self.title.setEnabled(editable)
         self.reload_button.setEnabled(editable)
         self.create_button.setEnabled(
-            editable and self.plans.currentData() is not None and bool(self.title.text().strip())
+            editable and plan is not None and self._reference is None and bool(self.title.text().strip())
         )
         self.open_button.setEnabled(idle and self._reference is not None)
         self.buttons.button(QDialogButtonBox.StandardButton.Close).setEnabled(idle)
 
+    def _linked_task(self, plan: WorkPlan | None):
+        return next((item for item in plan.items if str(self.job.id) in item.plugin_job_ids), None) if plan else None
+
     def _create(self) -> None:
         plan: WorkPlan | None = self.plans.currentData()
         title = self.title.text().strip()
-        if self._worker is not None or self._saved or plan is None or not title:
+        if self._worker is not None or self._saved or self._reference is not None or plan is None or not title:
             return
         if self._pending is None or self._pending[:2] != (plan.id, title):
             self._pending = (plan.id, title, plan.revision, str(uuid4()))
-            self._pending_item_ids = {item.id for item in plan.items}
         plan_id, title, revision, key = self._pending
 
         def create() -> WorkPlan:
@@ -155,15 +160,11 @@ class FailedJobIntakeDialog(QDialog):
 
         def saved(changed: WorkPlan) -> None:
             self._saved = True
-            items = [
-                item
-                for item in changed.items
-                if item.id not in self._pending_item_ids and str(self.job.id) in item.plugin_job_ids
-            ]
-            if len(items) != 1:
+            item = self._linked_task(changed)
+            if item is None:
                 self.status.setText("Задача сохранена, но её ссылка не определена. Откройте выбранный план.")
                 return
-            self._reference = WorkReference(str(self.job.project_id), changed.id, items[0].id)
+            self._reference = WorkReference(str(self.job.project_id), changed.id, item.id)
             self.status.setText(f"Задача создана: {self._reference.short_label}")
 
         def rejected(error: Exception) -> None:

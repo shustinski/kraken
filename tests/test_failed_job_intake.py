@@ -46,3 +46,15 @@ def test_failed_computation_creates_one_linked_defect_from_http(database):
     foreign = client.post(url, json=payload | {"arguments": {"job_id": str(uuid4()), "title": "Прочее"}},
                           headers=headers | {"Idempotency-Key": "missing-job", "If-Match": "1"})
     assert foreign.status_code == 404
+    large = PluginJob.create(
+        project_id=project_id, layer_id=layer["layer_id"], target_representation_id=str(uuid4()),
+        actor_principal_id=owner.id, capability="frames.binary-segment.v1",
+        selection=FrameSelectionV1.rectangle(1, 1, 101, 100),
+    ).transition(PluginJobState.FAILED, error="Oversized scope")
+    services.projections.save_plugin_job(large)
+    refused = client.post(
+        url, json=payload | {"arguments": {"job_id": large.id, "title": "Требуется разбиение"}},
+        headers=headers | {"Idempotency-Key": "oversized", "If-Match": "1"},
+    )
+    assert refused.status_code == 422 and "10 000" in refused.text
+    assert services.get_work_plan(project_id, plan["id"]) == response.json()

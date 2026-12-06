@@ -127,18 +127,41 @@ class ConstructionMixin:
 
     def open_work_reference(self) -> None:
         from PyQt6.QtWidgets import QInputDialog
+        from urllib.parse import urlsplit
 
-        from kraken_manager.domain.work_reference import WorkReference
+        from kraken_manager.domain.work_reference import DepartmentTaskReference, WorkReference
 
         value, accepted = QInputDialog.getText(self.shell, "Открыть задачу", "Ссылка на задачу Kraken")
         if not accepted:
             return
         try:
-            reference = WorkReference.parse(value)
+            department_link = urlsplit(value.strip()).netloc == "department-task"
+            reference = DepartmentTaskReference.parse(value) if department_link else WorkReference.parse(value)
         except ValueError as exc:
             self._error(str(exc))
             return
-        self.open_work_planning(reference=reference)
+        if isinstance(reference, DepartmentTaskReference):
+            self.open_department_task_reference(reference)
+        else:
+            self.open_work_planning(reference=reference)
+
+    def open_department_task_reference(self, reference) -> None:
+        from kraken_hub.presentation.qt.department_panel import DepartmentTaskDialog
+
+        remote = getattr(self.service, "remote", None)
+        if not callable(getattr(remote, "department_get_task", None)):
+            self._error("Подключитесь к серверу, чтобы открыть задачу отдела")
+            return
+        previous = getattr(self, "_department_task_dialog", None)
+        if previous is not None and previous._worker is None:
+            previous.close()
+        self._department_task_dialog = DepartmentTaskDialog(
+            remote,
+            reference,
+            self.shell,
+            background_workers=self._background_workers,
+        )
+        self._department_task_dialog.show()
 
     def __init__(
         self,

@@ -78,6 +78,21 @@ class DepartmentMixin:
         now = utc_now()
         return self.department_timeline(principal_id, now - timedelta(days=30), now + timedelta(days=31), own=True)
 
+    def department_get_task(self, principal_id: str, item_id: str, *, manager: bool = False) -> dict:
+        actor = self._actor(principal_id)
+        try:
+            with self.uow_factory() as unit:
+                return DepartmentWork(unit.event_store).get_task(
+                    item_id,
+                    actor=actor,
+                    manager=manager,
+                    at=utc_now(),
+                    performer=self.performer_store.get_by_principal(actor.id) if not manager else None,
+                )
+        except Exception as exc:
+            self._translate_planning_error(exc)
+            raise
+
     def department_preview_overdue(self) -> dict:
         with self.uow_factory() as unit:
             return DepartmentWork(unit.event_store).preview_overdue(at=utc_now())

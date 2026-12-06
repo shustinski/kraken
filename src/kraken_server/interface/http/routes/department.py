@@ -73,6 +73,11 @@ def register(ctx: HttpContext) -> None:
         capability()
         return backend.department_my_tasks(subject.principal_id)
 
+    @ctx.app.get(f"{prefix}/tasks/{{item_id}}")
+    def get_task(item_id: UUID, subject: SessionPrincipal = Depends(ctx.principal)):
+        capability()
+        return backend.department_get_task(subject.principal_id, str(item_id), manager=is_manager(subject))
+
     @ctx.app.post(f"{prefix}/tasks/bulk-assign")
     def bulk_assign(
         payload: dict,

@@ -46,7 +46,7 @@ from kraken_hub.presentation.qt.department_inbox import DepartmentInbox
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 from kraken_hub.presentation.qt.work_kind_labels import work_kind_label
 from kraken_core.settings import QSettings
-from kraken_manager.domain.work_reference import WorkReference
+from kraken_manager.domain.work_reference import DepartmentTaskReference, WorkReference
 
 _STATES = {
     "planned": "Запланировано",
@@ -697,7 +697,7 @@ class DepartmentPanel(QWidget):
             return
         task = item.data(Qt.ItemDataRole.UserRole)
         self.project_button.setVisible(bool(task["project_id"]) and not self.personal)
-        self.copy_project_link.setVisible(bool(task["project_id"]))
+        self.copy_project_link.show()
         self.follow_button.setVisible(not self.personal)
         self.follow_button.setText("Не следить за задачей" if self._identity(task) in self._followed else "Следить за задачей")
         self._fill_actions(task)
@@ -769,7 +769,9 @@ class DepartmentPanel(QWidget):
             task = item.data(Qt.ItemDataRole.UserRole)
             if task["project_id"]:
                 link = WorkReference(task["project_id"], task["plan_id"], task["item_id"])
-                QApplication.clipboard().setText(str(link))
+            else:
+                link = DepartmentTaskReference(task["item_id"])
+            QApplication.clipboard().setText(str(link))
 
     def _load_followed(self):
         if not self._notification_key:
@@ -1035,6 +1037,102 @@ class DepartmentPanel(QWidget):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             payload, key = dialog.payload(), str(uuid4())
             self._mutation(lambda: self.server.department_add_task(payload, idempotency_key=key))
+
+
+class DepartmentTaskDialog(QDialog):
+    """Read-only task card loaded by its permanent reference, outside timeline filters."""
+
+    def __init__(self, server, reference: DepartmentTaskReference, parent=None, *, background_workers=None):
+        super().__init__(parent)
+        self.server = server
+        self.reference = reference
+        self._background_workers = background_workers
+        self._worker = None
+        self.setWindowTitle("Задача отдела")
+        self.resize(650, 550)
+        layout = QVBoxLayout(self)
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.details = QTextBrowser()
+        self.details.setObjectName("departmentLinkedTaskDetails")
+        layout.addWidget(self.details)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        self.refresh_button = QPushButton("Обновить")
+        self.copy_button = QPushButton("Копировать ссылку")
+        self.buttons.addButton(self.refresh_button, QDialogButtonBox.ButtonRole.ActionRole)
+        self.buttons.addButton(self.copy_button, QDialogButtonBox.ButtonRole.ActionRole)
+        self.buttons.rejected.connect(self.reject)
+        self.refresh_button.clicked.connect(self.refresh)
+        self.copy_button.clicked.connect(lambda: QApplication.clipboard().setText(str(self.reference)))
+        layout.addWidget(self.buttons)
+        self.refresh()
+
+    def refresh(self) -> None:
+        if self._worker is not None:
+            return
+        self.details.clear()
+        self.status.setText("Загрузка задачи…")
+        self.buttons.setEnabled(False)
+        worker = _BackgroundCallThread(lambda: self.server.department_get_task(self.reference.item_id), parent=self)
+        self._worker = worker
+        if self._background_workers is not None:
+            self._background_workers.add(worker)
+
+        def loaded(task):
+            if task["item_id"] != self.reference.item_id or task["project_id"] is not None:
+                self.status.setText("Сервер вернул другую задачу. Обновите карточку.")
+                return
+            lines = [task["title"], self.reference.short_label, _STATES[task["state"]]]
+            if task.get("archived"):
+                lines.append("В архиве")
+            if task.get("kind"):
+                lines.append(work_kind_label(task["kind"], lambda ru, _en: ru))
+            if task.get("description"):
+                lines += ["", task["description"]]
+            for field, label in (("planned_start", "Плановое начало"), ("planned_finish", "Плановый срок")):
+                if task.get(field):
+                    lines.append(f"{label}: {_stamp(datetime.fromisoformat(task[field]))}")
+            lines.append(f"Учтено всего: {task['reported_effort_hours']:g} ч")
+            if task.get("blocking_reason"):
+                lines.append(f"Причина блокировки: {task['blocking_reason']}")
+            lines += ["", "История задачи"]
+            for change in task["changes"]:
+                at = datetime.fromisoformat(change.get("effective_at") or change["at"])
+                operation = change.get("department_action") or change["operation"]
+                if change.get("department_completed"):
+                    operation = "manual_completed"
+                lines.append(f"{_stamp(at)} · {_EVENTS.get(operation, 'Изменена задача')}")
+                if change.get("actor_name"):
+                    lines.append(f"Записал: {change['actor_name']}")
+                for field in ("department_note", "department_comment", "transition_reason"):
+                    if change.get(field):
+                        lines.append(change[field])
+            self.details.setPlainText("\n".join(lines))
+            self.status.setText("Карточка задачи · вся история")
+
+        def finished():
+            if self._background_workers is not None:
+                self._background_workers.discard(worker)
+            self._worker = None
+            self.buttons.setEnabled(True)
+
+        worker.succeeded.connect(loaded)
+        worker.failed.connect(lambda message: self.status.setText(f"Не удалось открыть задачу: {message}"))
+        worker.finished.connect(finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def reject(self) -> None:
+        if self._worker is None:
+            super().reject()
+
+    def closeEvent(self, event) -> None:
+        if self._worker is not None:
+            event.ignore()
+        else:
+            super().closeEvent(event)
 
 
 def _local_day(value: str) -> QDate:

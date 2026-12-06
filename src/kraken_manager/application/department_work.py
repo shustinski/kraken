@@ -87,6 +87,49 @@ class DepartmentWork:
     def __init__(self, events: EventStore) -> None:
         self.events = events
 
+    def get_task(
+        self,
+        item_id: str,
+        *,
+        actor: Principal,
+        manager: bool,
+        at: datetime,
+        performer: Performer | None = None,
+    ) -> dict:
+        """Read one manual task and its full history after checking its current assignment."""
+        item_id = validate_uuid(item_id, field="item_id")
+        # Authorization and projection use the same snapshot, including reassignment.
+        events = self.events.load_stream(WorkPlanningService.stream_id(_PLAN_ID))
+        if not events:
+            raise NotFoundError("Задача отдела не найдена")
+        plan = WorkPlan.from_dict(events[-1].payload)
+        if plan.id != _PLAN_ID or plan.project_id != self.scope_id:
+            raise DomainValidationError("План не относится к задачам отдела")
+        item = next((work for work in plan.items if work.id == item_id), None)
+        if item is None:
+            raise NotFoundError("Задача отдела не найдена")
+        if not manager and (
+            performer is None
+            or not performer.active
+            or performer.principal_id != actor.id
+            or item.assignment is None
+            or item.assignment.performer_id != performer.id
+            or item.assignment.principal_id != actor.id
+            or not self.is_current_member(performer.id)
+        ):
+            raise AuthorizationError("Задача назначена другому сотруднику")
+        report = WorkPlanAnalytics.report(
+            events,
+            project_id=self.scope_id,
+            as_of=at,
+            start=plan.created_at,
+            assume_sorted=True,
+        )
+        task = next((row for row in report["items"] if row["item_id"] == item_id), None)
+        if task is None:
+            raise NotFoundError("Задача отдела не найдена")
+        return {**task, "project_id": None, "project_name": "Задачи отдела"}
+
     @staticmethod
     def _overdue_preview(plan, at):
         rows = []

@@ -534,6 +534,11 @@ def test_postgres_employee_can_submit_only_own_department_task(database):
     assert archived.status_code == 200, archived.text
     task = archived.json()
     assert client.get(f"{path}/my-tasks", headers=headers("irina")).json()["tasks"][0]["archived"]
+    card_url = f"{path}/tasks/{task['item_id']}"
+    card = client.get(card_url, headers=headers("irina"))
+    assert card.status_code == 200 and card.json()["archived"]
+    assert client.get(card_url, headers=headers("viewer")).status_code == 403
+    assert client.get(card_url, headers=headers("admin")).json()["item_id"] == task["item_id"]
     restored = command("admin", "restore")
     assert restored.status_code == 200, restored.text
 

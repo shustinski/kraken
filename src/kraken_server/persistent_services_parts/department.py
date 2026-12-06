@@ -93,6 +93,21 @@ class DepartmentMixin:
             self._translate_planning_error(exc)
             raise
 
+    def department_bulk_assign(self, request, context) -> dict:
+        actor = self._actor(context.actor_id)
+        try:
+            with self.uow_factory() as unit:
+                unit.lock_project_acl(DEPARTMENT_SCOPE)
+                result = DepartmentWork(unit.event_store).bulk_assign(
+                    request["item_ids"], performer=self._department_performer(request["performer_id"]),
+                    actor=actor, at=utc_now(), revision=request["revision"], key=context.idempotency_key,
+                )
+                unit.commit()
+                return result
+        except Exception as exc:
+            self._translate_planning_error(exc)
+            raise
+
     def run_department_automation(self) -> list[str]:
         with self.uow_factory() as unit:
             unit.lock_project_acl(DEPARTMENT_SCOPE)

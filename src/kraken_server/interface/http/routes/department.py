@@ -73,6 +73,18 @@ def register(ctx: HttpContext) -> None:
         capability()
         return backend.department_my_tasks(subject.principal_id)
 
+    @ctx.app.post(f"{prefix}/tasks/bulk-assign")
+    def bulk_assign(
+        payload: dict,
+        subject: SessionPrincipal = Depends(writer),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        if set(payload) != {"item_ids", "performer_id", "revision"}:
+            raise ValidationError("Укажите задачи, исполнителя и ревизию очереди")
+        return backend.department_bulk_assign(
+            payload, ctx.command_context(subject, idempotency_key, None, revision_required=False),
+        )
+
     @ctx.app.get(f"{prefix}/automation/overdue")
     def preview_overdue(_subject: SessionPrincipal = Depends(reader)):
         return backend.department_preview_overdue()

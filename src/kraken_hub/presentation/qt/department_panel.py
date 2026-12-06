@@ -63,6 +63,7 @@ _EVENTS = {
     "link_execution": "Добавлена связь с заданием",
     "manual_completed": "Выполнение внесено вручную",
     "schedule": "Изменены сроки или исполнитель",
+    "bulk_assign": "Назначен исполнитель",
     "start": "Начата работа",
     "submit": "Сдано на приёмку",
     "return": "Возвращено на доработку",
@@ -231,11 +232,20 @@ class DepartmentPanel(QWidget):
         self.queue.setHorizontalHeaderLabels(("Задача", "Проект", "Исполнитель", "Состояние", "Срок", "Приоритет"))
         self.queue.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.queue.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.queue.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.queue.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         queue_layout.addWidget(self.queue)
         queue_action = QPushButton("Открыть задачу")
         queue_action.clicked.connect(lambda: self._open_queue(self.queue.currentRow()))
-        queue_layout.addWidget(queue_action)
+        queue_buttons = QHBoxLayout()
+        queue_buttons.addWidget(queue_action)
+        self.bulk_assignment_button = QPushButton("Назначить выбранные…")
+        self.bulk_assignment_button.setVisible(hasattr(server, "department_bulk_assign"))
+        self.bulk_assignment_button.clicked.connect(self._bulk_assign)
+        self.queue.itemSelectionChanged.connect(self._sync_buttons)
+        queue_buttons.addWidget(self.bulk_assignment_button)
+        queue_buttons.addStretch()
+        queue_layout.addLayout(queue_buttons)
         self.queue.cellDoubleClicked.connect(lambda row, _col: self._open_queue(row))
         self.views.addTab(queue, "Очередь")
         self.calendar = _CalendarTable(self._move_calendar_task)
@@ -279,6 +289,9 @@ class DepartmentPanel(QWidget):
         self.capacity_button.setEnabled(ready and bool(self.report["members"]))
         self.escalation_button.setEnabled(ready)
         self.action_button.setEnabled(ready and self.action.count() > 0)
+        self.bulk_assignment_button.setEnabled(
+            ready and bool(self.report["members"]) and bool(self._selected_unassigned()),
+        )
 
     def _run(self, call, loaded, failed=None, *, after_success=None):
         if self._worker is not None or self._retired:
@@ -735,6 +748,40 @@ class DepartmentPanel(QWidget):
         item = self.queue.item(row, 0)
         if item is not None:
             self._open_in_side(item.data(Qt.ItemDataRole.UserRole))
+
+    def _selected_unassigned(self):
+        tasks = [
+            self.queue.item(index.row(), 0).data(Qt.ItemDataRole.UserRole)
+            for index in self.queue.selectionModel().selectedRows()
+        ]
+        if (
+            1 <= len(tasks) <= 100
+            and all(task["project_id"] is None and task["current_performer_id"] is None
+                    and task["workflow_state"] == "planned" for task in tasks)
+            and len({task["revision"] for task in tasks}) == 1
+        ):
+            return tasks
+        return []
+
+    def _bulk_assign(self):
+        tasks = self._selected_unassigned()
+        if not tasks:
+            return
+        editor = QDialog(self)
+        editor.setWindowTitle("Назначить задачи отдела")
+        form = QFormLayout(editor)
+        form.addRow(QLabel(f"Выбрано задач без проекта: {len(tasks)}"))
+        person = QComboBox()
+        for employee in self.report["members"]:
+            person.addItem(employee["name"], employee["id"])
+        form.addRow("Исполнитель", person)
+        dialog_buttons(editor, form, "Назначить")
+        if editor.exec() == QDialog.DialogCode.Accepted:
+            payload = {"item_ids": [task["item_id"] for task in tasks],
+                       "performer_id": person.currentData(), "revision": tasks[0]["revision"]}
+            key = str(uuid4())
+            self._mutation(lambda: self.server.department_bulk_assign(payload, idempotency_key=key))
+        editor.deleteLater()
 
     def _open_calendar(self, row, column):
         item = self.calendar.item(row, 0)

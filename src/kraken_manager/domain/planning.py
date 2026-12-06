@@ -568,6 +568,18 @@ class WorkPlan:
             raise InvalidStateTransition("only planned or blocked work may be reassigned")
         return self._with_item(replace(item, assignment=assignment), expected_revision, at)
 
+    def assign_queued_items(
+        self, item_ids: tuple[str, ...], assignment: WorkAssignment, *, expected_revision: int, at: datetime,
+    ) -> WorkPlan:
+        incoming = frozenset(item_ids)
+        available = {item.id for item in self.items if item.state is WorkItemState.PLANNED and item.assignment is None}
+        if not incoming or not incoming <= available:
+            raise DomainValidationError("Все выбранные задачи должны быть запланированы и без назначения")
+        return self._change(
+            expected_revision, at,
+            items=tuple(replace(item, assignment=assignment) if item.id in incoming else item for item in self.items),
+        )
+
     def revise_item(
         self,
         item_id: str,

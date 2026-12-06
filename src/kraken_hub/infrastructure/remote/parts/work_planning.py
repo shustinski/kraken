@@ -28,6 +28,9 @@ class WorkPlanningMixin:
     def department_my_tasks(self):
         return self._call("GET", "/api/v1/department/my-tasks")["tasks"]
 
+    def department_bulk_assign(self, payload, *, idempotency_key):
+        return self._call("POST", "/api/v1/department/tasks/bulk-assign", payload=payload, idempotency_key=idempotency_key)
+
     def department_preview_overdue(self):
         return self._call("GET", "/api/v1/department/automation/overdue")
 

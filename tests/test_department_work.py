@@ -560,6 +560,19 @@ def test_postgres_employee_can_submit_only_own_department_task(database):
     assert services.run_department_automation() == [waiting["item_id"]]
     assert services.run_department_automation() == []
     assert client.put(policy, json={"enabled": False}, headers=headers("admin")).status_code == 204
+    batch = [
+        client.post(f"{path}/tasks", json={"title": name}, headers=headers("viewer")).json()
+        for name in ("Комплект А", "Комплект Б")
+    ]
+    bulk_url = f"{path}/tasks/bulk-assign"
+    bulk = {
+        "item_ids": [row["item_id"] for row in batch],
+        "performer_id": performers["irina"].id,
+        "revision": batch[-1]["revision"],
+    }
+    assert client.post(bulk_url, json=bulk, headers=headers("irina")).status_code == 403
+    response = client.post(bulk_url, json=bulk, headers=headers("viewer"))
+    assert response.status_code == 200 and response.json()["changed"] == bulk["item_ids"]
     assert client.post(
         f"{path}/tasks", json={"title": "Чужой проект", "project_id": str(uuid4())}, headers=headers("viewer"),
     ).status_code == 403

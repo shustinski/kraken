@@ -619,6 +619,12 @@ class WorkPlanningDialog(QDialog):
             table.setCellWidget(index, 3, reason)
             controls.append((enabled, reason))
         form.addRow(table)
+        needs_estimate = QCheckBox(self._t("Требовать оценку перед началом работы", "Require estimate before starting"))
+        needs_estimate.setChecked(self.plan.workflow.start_requires_estimate)
+        form.addRow(needs_estimate)
+        needs_deadline = QCheckBox(self._t("Требовать срок перед началом работы", "Require due date before starting"))
+        needs_deadline.setChecked(self.plan.workflow.start_requires_deadline)
+        form.addRow(needs_deadline)
         form.addRow(buttons)
         if editor.exec() == QDialog.DialogCode.Accepted:
             disabled, required = [], []
@@ -628,7 +634,12 @@ class WorkPlanningDialog(QDialog):
                     disabled.append(pair)
                 elif reason.isChecked() and target != WorkItemState.BLOCKED:
                     required.append(pair)
-            self._mutate("configure_workflow", {"disabled": disabled, "reason_required": required})
+            self._mutate("configure_workflow", {
+                "disabled": disabled,
+                "reason_required": required,
+                "start_requires_estimate": needs_estimate.isChecked(),
+                "start_requires_deadline": needs_deadline.isChecked(),
+            })
         editor.deleteLater()
 
     def _state_label(self, state):
@@ -812,16 +823,44 @@ class WorkPlanningDialog(QDialog):
         form.addRow(self._t("Название", "Title"), title)
         form.addRow(self._t("Тип задачи", "Work type"), kind)
         form.addRow(self._t("Описание", "Description"), description)
+        hours = QDoubleSpinBox()
+        hours.setObjectName("workEstimateHours")
+        hours.setRange(0, max(1_000_000, item.estimate.effort_hours))
+        hours.setSpecialValueText(self._t("Без оценки", "No estimate"))
+        hours.setValue(item.estimate.effort_hours)
+        form.addRow(self._t("Оценка, ч", "Estimated hours"), hours)
+        dates = {}
+        for key, label in (
+            ("planned_start", self._t("Плановое начало", "Planned start")),
+            ("planned_finish", self._t("Плановый срок", "Due date")),
+        ):
+            stored = getattr(item.estimate, key)
+            date = QDateTimeEdit(
+                QDateTime.fromMSecsSinceEpoch(int(stored.timestamp() * 1000)) if stored else QDateTime.currentDateTime(),
+            )
+            date.setCalendarPopup(True)
+            enabled = QCheckBox(label)
+            enabled.setChecked(stored is not None)
+            date.setEnabled(stored is not None)
+            enabled.toggled.connect(date.setEnabled)
+            form.addRow(enabled, date)
+            dates[key] = (enabled, date, stored)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(editor.accept)
         buttons.rejected.connect(editor.reject)
         form.addRow(buttons)
         if editor.exec() == QDialog.DialogCode.Accepted:
+            estimate = {"effort_hours": hours.value()}
+            for key, (enabled, date, stored) in dates.items():
+                stamp = date.dateTime().toMSecsSinceEpoch()
+                original = stored if stored is not None and int(stored.timestamp() * 1000) == stamp else None
+                estimate[key] = (original or datetime.fromtimestamp(stamp / 1000, UTC)).isoformat() if enabled.isChecked() else None
             self._mutate("revise_item", {
                 "item_id": item.id,
                 "title": title.text().strip(),
                 "kind": kind.currentData(),
                 "description": description.toPlainText(),
+                "estimate": estimate,
             })
         editor.deleteLater()
 

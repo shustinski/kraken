@@ -72,8 +72,12 @@ Transition = tuple[WorkItemState, WorkItemState]
 class WorkTransitionPolicy:
     disabled: tuple[Transition, ...] = ()
     reason_required: tuple[Transition, ...] = ()
+    start_requires_estimate: bool = False
+    start_requires_deadline: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.start_requires_estimate) is not bool or type(self.start_requires_deadline) is not bool:
+            raise DomainValidationError("Требования к срокам и оценке должны быть включены или выключены")
         for name in ("disabled", "reason_required"):
             values = getattr(self, name)
             if not isinstance(values, (tuple, list)) or len(values) > 20:
@@ -763,6 +767,11 @@ class WorkPlan:
             raise InvalidStateTransition("Чтобы изменить состояние, верните задачу из архива")
         if state not in self.workflow.available(item.state):
             raise InvalidStateTransition(f"work cannot transition from {item.state} to {state}")
+        if state is WorkItemState.RUNNING:
+            if self.workflow.start_requires_estimate and item.estimate.effort_hours <= 0:
+                raise DomainValidationError("Перед началом укажите оценку трудозатрат")
+            if self.workflow.start_requires_deadline and item.estimate.planned_finish is None:
+                raise DomainValidationError("Перед началом укажите срок выполнения")
         if reason is not None and (not isinstance(reason, str) or len(reason) > 4000):
             raise DomainValidationError("Причина перехода должна содержать до 4000 символов")
         if state is not WorkItemState.BLOCKED and self.workflow.requires_reason(item.state, state):

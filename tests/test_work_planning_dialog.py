@@ -5,7 +5,7 @@ from uuid import uuid4
 from datetime import UTC, datetime
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QLineEdit, QListWidget, QTextEdit
+from PyQt6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QDoubleSpinBox, QLineEdit, QListWidget, QTextEdit
 
 from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
 from kraken_manager.domain.planning import (
@@ -147,6 +147,11 @@ def test_matrix_task_saves_exact_frames_and_reopens_by_link(qtbot, tmp_path):
         editor = QApplication.activeModalWidget()
         editor.findChild(QLineEdit).setText("Follow-up")
         editor.findChild(QTextEdit).setPlainText("Record the review result")
+        estimate = editor.findChild(QDoubleSpinBox, "workEstimateHours")
+        if estimate is None:
+            editor.reject()
+            return
+        estimate.setValue(6.5)
         editor.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
 
     QTimer.singleShot(0, edit_copy)
@@ -154,6 +159,7 @@ def test_matrix_task_saves_exact_frames_and_reopens_by_link(qtbot, tmp_path):
     assert dialog.selected_item().id == copy.id
     assert dialog.selected_item().title == "Follow-up"
     assert dialog.selected_item().description == "Record the review result"
+    assert dialog.selected_item().estimate.effort_hours == 6.5
 
     older_payload = dialog.plan.to_dict()
     for data in older_payload["plan"]["items"]:

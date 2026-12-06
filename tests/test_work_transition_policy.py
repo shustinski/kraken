@@ -22,10 +22,21 @@ def test_plan_transition_policy_persists_and_enforces_required_reasons(tmp_path)
     mutate("configure_workflow", {
         "disabled": [["planned", "cancelled"]],
         "reason_required": [["in_review", "running"]],
+        "start_requires_estimate": True,
+        "start_requires_deadline": True,
     })
     mutate("transition", {"state": "active"})
     with pytest.raises(InvalidStateTransition):
         mutate("move_item", {"item_id": item_id, "state": "cancelled"})
+    with pytest.raises(DomainValidationError, match="оценку"):
+        mutate("move_item", {"item_id": item_id, "state": "running"})
+    mutate("revise_item", {"item_id": item_id, "estimate": {"effort_hours": 6}})
+    with pytest.raises(DomainValidationError, match="срок"):
+        mutate("move_item", {"item_id": item_id, "state": "running"})
+    mutate("revise_item", {
+        "item_id": item_id,
+        "estimate": {"effort_hours": 6, "planned_finish": "2026-12-30T15:00:00+00:00"},
+    })
     mutate("move_item", {"item_id": item_id, "state": "running"})
     mutate("record_progress", {"item_id": item_id, "fraction": 1, "actual_effort_hours": 2})
     mutate("move_item", {"item_id": item_id, "state": "in_review"})

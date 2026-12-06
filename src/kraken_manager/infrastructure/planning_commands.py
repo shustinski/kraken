@@ -49,7 +49,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         "assign": {"item_id", "assignment"},
         "add_dependency": {"dependency"},
         "add_milestone": {"milestone"},
-        "configure_workflow": {"disabled", "reason_required"},
+        "configure_workflow": {"disabled", "reason_required", "start_requires_estimate", "start_requires_deadline"},
         "set_item_archive": {"item_id", "archived"},
         "capture_baseline": set(),
         "transition": {"state"},

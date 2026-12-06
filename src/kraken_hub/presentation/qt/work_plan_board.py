@@ -18,12 +18,14 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
     QPushButton,
+    QSpinBox,
     QSplitter,
     QTabWidget,
     QTableWidget,
@@ -70,6 +72,7 @@ class WorkPlanBoardWidget(QWidget):
         self._background_workers, self._worker = background_workers, None
         self._settings = settings or QSettings("Kraken", "KrakenHub")
         self._state_key = f"planning/board/{self._fixed_project or 'catalog'}/{principal.id}"
+        self._views_key = self._state_key + "/views"
         try:
             restored = json.loads(str(self._settings.value(self._state_key, "{}")))
             self._initial_filters = restored if isinstance(restored, dict) else {}
@@ -82,6 +85,7 @@ class WorkPlanBoardWidget(QWidget):
         self._has_plans = False
         self._capacities = {}
         self._drilldown = None
+        self._matching_rows = []
         self._performer_names, self._layer_names = {}, {}
         root = QVBoxLayout(self)
         self.controls = QWidget()
@@ -129,6 +133,12 @@ class WorkPlanBoardWidget(QWidget):
         csv_action.triggered.connect(lambda: self.export("csv"))
         xlsx_action.triggered.connect(lambda: self.export("xlsx"))
         row.addWidget(export_button)
+        self.open_view = QPushButton(self._t("Открыть вид…", "Open view…"))
+        self.open_view.clicked.connect(self._open_named_view)
+        row.addWidget(self.open_view)
+        self.save_view = QPushButton(self._t("Сохранить вид…", "Save view…"))
+        self.save_view.clicked.connect(self._save_named_view)
+        row.addWidget(self.save_view)
         row.addStretch()
         layout.addLayout(row)
         self.filters = QWidget()
@@ -309,6 +319,34 @@ class WorkPlanBoardWidget(QWidget):
         self.host_resources = QTextBrowser()
         reports.addTab(self.host_resources, self._t("Ресурсы сейчас", "Current host resources"))
         self.tabs.addTab(reports, self._t("Аналитика", "Analytics"))
+        self.list_view = QWidget()
+        list_layout = QVBoxLayout(self.list_view)
+        self.work_list = self._table([
+            self._t("Номер", "Number"), self._t("Задача", "Work"), self._t("Тип", "Type"),
+            self._t("Состояние", "State"), self._t("Исполнитель", "Performer"), self._t("Срок", "Due"),
+        ])
+        self.work_list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.work_list.cellClicked.connect(lambda row, _column: self._show_row(self._listed_work(row)))
+        self.work_list.cellDoubleClicked.connect(lambda row, _column: self._activate(self._listed_work(row)))
+        list_layout.addWidget(self.work_list)
+        list_actions = QHBoxLayout()
+        self.open_list_item = QPushButton(self._t("Открыть выбранную задачу", "Open selected work"))
+        self.open_list_item.setEnabled(False)
+        self.open_list_item.clicked.connect(lambda: self._activate(self._listed_work(self.work_list.currentRow())))
+        self.work_list.itemSelectionChanged.connect(
+            lambda: self.open_list_item.setEnabled(bool(self.work_list.selectedItems()))
+        )
+        list_actions.addWidget(self.open_list_item)
+        list_actions.addStretch()
+        list_actions.addWidget(QLabel(self._t("Страница", "Page")))
+        self.list_page = QSpinBox()
+        self.list_page.setRange(1, 1)
+        self.list_page.valueChanged.connect(self._render_list)
+        list_actions.addWidget(self.list_page)
+        self.list_count = QLabel()
+        list_actions.addWidget(self.list_count)
+        list_layout.addLayout(list_actions)
+        self.tabs.addTab(self.list_view, self._t("Список", "List"))
         details = QWidget()
         self.detail_panel = details
         details.setMinimumWidth(320)
@@ -364,11 +402,13 @@ class WorkPlanBoardWidget(QWidget):
         self.states.setCurrentIndex(max(0, self.states.findData(self._initial_filters.get("states"))))
         self.search.setText(str(self._initial_filters.get("search", "")))
         saved_tab = self._initial_filters.get("view")
-        tab_keys = ("board", "plan", "workload", "analytics")
+        tab_keys = ("board", "plan", "workload", "analytics", "list")
         self._tab_keys = tab_keys
+        self._restore_period(self._initial_filters)
         saved_tab = tab_keys.index(saved_tab) if saved_tab in tab_keys else 0
         self.tabs.setCurrentIndex(saved_tab if isinstance(saved_tab, int) and 0 <= saved_tab < self.tabs.count() else 0)
         self.tabs.currentChanged.connect(self._save_preferences)
+        self.tabs.currentChanged.connect(self._render_list)
         for combo in (self.plans, self.layers, self.performers, self.states):
             combo.currentIndexChanged.connect(self.refresh)
         self.project.currentIndexChanged.connect(self._project_changed)
@@ -553,7 +593,7 @@ class WorkPlanBoardWidget(QWidget):
             return
         self.status.setText(self._t("Загрузка работ…", "Loading work…"))
         request = self._request()
-        project_id = self._fixed_project or self.project.currentData() or self._initial_filters.get("project_id")
+        project_id = self._fixed_project or self._initial_filters.get("project_id") or self.project.currentData()
 
         needed = self._needed_catalogs()
         if request.get("layer_ids"):
@@ -617,6 +657,8 @@ class WorkPlanBoardWidget(QWidget):
         self.report = report
         self.scenario.hide()
         if report is None:
+            self._matching_rows.clear()
+            self._render_list()
             self._close_details()
             self.empty_message.setText(self._t("Нет доступных проектов", "No projects available"))
             self.empty_hint.hide()
@@ -760,6 +802,7 @@ class WorkPlanBoardWidget(QWidget):
         for column in self.columns.values():
             column.clear()
         counts = {state: 0 for state in STATES}
+        self._matching_rows = []
         for row in self.report["items"]:
             key = (row["plan_id"], row["item_id"])
             if self._drilldown is not None and key not in self._drilldown:
@@ -774,6 +817,7 @@ class WorkPlanBoardWidget(QWidget):
             ):
                 continue
             counts[row["state"]] += 1
+            self._matching_rows.append(row)
             if self.columns[row["state"]].count() >= 250:
                 continue
             text = row["title"]
@@ -787,6 +831,11 @@ class WorkPlanBoardWidget(QWidget):
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, row)
             self.columns[row["state"]].addItem(item)
+        self.list_page.blockSignals(True)
+        self.list_page.setRange(1, max(1, (len(self._matching_rows) + 199) // 200))
+        self.list_page.setValue(1)
+        self.list_page.blockSignals(False)
+        self._render_list()
         for state, count in counts.items():
             self._column_widgets[state].setVisible(state != "cancelled" or self.states.currentData() == "cancelled")
             shown = min(count, 250)
@@ -829,10 +878,41 @@ class WorkPlanBoardWidget(QWidget):
             self.empty_action.setVisible(bool(action))
         self._save_preferences()
 
+    def _listed_work(self, row):
+        cell = self.work_list.item(row, 0)
+        return cell.data(Qt.ItemDataRole.UserRole) if cell else None
+
+    def _render_list(self):
+        if self.tabs.currentWidget() is not self.list_view:
+            return
+        first = (self.list_page.value() - 1) * 200
+        rows = self._matching_rows[first:first + 200]
+        self.work_list.clearContents()
+        self.work_list.setRowCount(len(rows))
+        self.open_list_item.setEnabled(False)
+        self.list_count.setText(f"/ {self.list_page.maximum()} · {len(self._matching_rows)}")
+        for index, row in enumerate(rows):
+            values = (
+                self._reference(row).short_label,
+                row["title"],
+                work_kind_label(row.get("kind"), self._t),
+                self._state(row["state"]),
+                self._performer_names.get(row["performer_id"], ""),
+                self._local_time(row["planned_finish"]) if row["planned_finish"] else "",
+            )
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(value)
+                if column == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, row)
+                self.work_list.setItem(index, column, cell)
+
     def _save_preferences(self, *args):
         if self.report is None or self._initial_filters:
             return
-        value = {
+        self._settings.setValue(self._state_key, json.dumps(self._view_state()))
+
+    def _view_state(self):
+        return {
             "project_id": self.project.currentData(),
             "plan_ids": self.plans.currentData(),
             "layer_ids": self.layers.currentData(),
@@ -840,8 +920,77 @@ class WorkPlanBoardWidget(QWidget):
             "states": self.states.currentData(),
             "search": self.search.text(),
             "view": self._tab_keys[self.tabs.currentIndex()],
+            "start": self.start.dateTime().toMSecsSinceEpoch(),
+            "end": self.end.dateTime().toMSecsSinceEpoch(),
+            "as_of": self.as_of.dateTime().toMSecsSinceEpoch(),
+            "live": self.live_snapshot.isChecked(),
+            "end_follows_now": self._end_follows_now,
         }
-        self._settings.setValue(self._state_key, json.dumps(value))
+
+    def _restore_period(self, value):
+        for field, widget in (("start", self.start), ("end", self.end), ("as_of", self.as_of)):
+            milliseconds = value.get(field)
+            if type(milliseconds) is int and 0 <= milliseconds <= 253402300799000:
+                widget.blockSignals(True)
+                widget.setDateTime(QDateTime.fromMSecsSinceEpoch(milliseconds))
+                widget.blockSignals(False)
+        self._end_follows_now = value.get("end_follows_now", True) is True
+        self.live_snapshot.setChecked(value.get("live", True) is True)
+
+    def _named_views(self):
+        try:
+            value = json.loads(str(self._settings.value(self._views_key, "{}")))
+        except (TypeError, ValueError):
+            return {}
+        return {name: state for name, state in value.items() if isinstance(state, dict)} if isinstance(value, dict) else {}
+
+    def _save_named_view(self):
+        if self.report is None:
+            return
+        name, confirmed = QInputDialog.getText(
+            self, self._t("Сохранить вид", "Save view"), self._t("Название вида", "View name"),
+        )
+        name = name.strip()
+        if confirmed and name:
+            views = self._named_views()
+            views[name] = self._view_state()
+            self._settings.setValue(self._views_key, json.dumps(views))
+            self.status.setText(self._t(f"Вид «{name}» сохранён", f"Saved view {name}"))
+
+    def _open_named_view(self):
+        views = self._named_views()
+        if not views:
+            self.status.setText(self._t("Сохранённых видов пока нет", "No saved views yet"))
+            return
+        name, confirmed = QInputDialog.getItem(
+            self, self._t("Открыть вид", "Open view"), self._t("Сохранённый вид", "Saved view"),
+            sorted(views), editable=False,
+        )
+        if not confirmed:
+            return
+        value = views[name]
+        self._initial_filters = value
+        project = value.get("project_id")
+        if not self._fixed_project and project != self.project.currentData():
+            index = self.project.findData(project)
+            if index >= 0:
+                self.project.blockSignals(True)
+                self.project.setCurrentIndex(index)
+                self.project.blockSignals(False)
+                try:
+                    self._capacities = self._capacity_preferences()
+                except (TypeError, ValueError):
+                    self._capacities = {}
+        for combo in (self.plans, self.layers, self.performers, self.states):
+            combo.blockSignals(True)
+            combo.setCurrentIndex(max(0, combo.findData(value.get("states"))) if combo is self.states else 0)
+            combo.blockSignals(False)
+        self._restore_period(value)
+        self._drilldown = None
+        self.search.setText(str(value.get("search", "")))
+        tab = value.get("view")
+        self.tabs.setCurrentIndex(self._tab_keys.index(tab) if tab in self._tab_keys else 0)
+        self.refresh()
 
     def show_task(self, item):
         row = item.data(Qt.ItemDataRole.UserRole)

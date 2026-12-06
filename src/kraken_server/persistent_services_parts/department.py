@@ -78,6 +78,24 @@ class DepartmentMixin:
         now = utc_now()
         return self.department_timeline(principal_id, now - timedelta(days=30), now + timedelta(days=31), own=True)
 
+    def department_preview_overdue(self) -> dict:
+        with self.uow_factory() as unit:
+            return DepartmentWork(unit.event_store).preview_overdue(at=utc_now())
+
+    def department_escalate_overdue(self, revision, as_of, context) -> dict:
+        actor = self._actor(context.actor_id)
+        try:
+            with self.uow_factory() as unit:
+                unit.lock_project_acl(DEPARTMENT_SCOPE)
+                result = DepartmentWork(unit.event_store).escalate_overdue(
+                    actor=actor, at=utc_now(), revision=revision, key=context.idempotency_key, cutoff=as_of,
+                )
+                unit.commit()
+                return result
+        except Exception as exc:
+            self._translate_planning_error(exc)
+            raise
+
     def department_set_member(self, principal_id: str, performer_id: str, included: bool) -> None:
         actor = self._actor(principal_id)
         try:

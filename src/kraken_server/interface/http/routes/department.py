@@ -73,6 +73,21 @@ def register(ctx: HttpContext) -> None:
         capability()
         return backend.department_my_tasks(subject.principal_id)
 
+    @ctx.app.get(f"{prefix}/automation/overdue")
+    def preview_overdue(_subject: SessionPrincipal = Depends(reader)):
+        return backend.department_preview_overdue()
+
+    @ctx.app.post(f"{prefix}/automation/overdue")
+    def escalate_overdue(
+        payload: dict,
+        subject: SessionPrincipal = Depends(writer),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        if set(payload) != {"revision", "as_of"} or not isinstance(payload["as_of"], str):
+            raise ValidationError("Укажите ревизию и время предварительного просмотра")
+        context = ctx.command_context(subject, idempotency_key, None, revision_required=False)
+        return backend.department_escalate_overdue(payload["revision"], payload["as_of"], context)
+
     @ctx.app.put(f"{prefix}/members/{{performer_id}}/capacity", status_code=204)
     def capacity(performer_id: UUID, payload: dict, subject: SessionPrincipal = Depends(writer)):
         if set(payload) != {"hours"}:

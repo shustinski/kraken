@@ -154,6 +154,10 @@ class DepartmentPanel(QWidget):
         self.capacity_button = QPushButton("Доступные часы")
         self.capacity_button.clicked.connect(self.edit_capacity)
         controls.addWidget(self.capacity_button)
+        self.escalation_button = QPushButton("Просрочки…")
+        self.escalation_button.setVisible(not personal and hasattr(server, "department_preview_overdue"))
+        self.escalation_button.clicked.connect(self._preview_overdue)
+        controls.addWidget(self.escalation_button)
         self.status = QLabel("Загрузка состава отдела…")
         self.status.setWordWrap(True)
         root.addWidget(self.status)
@@ -273,6 +277,7 @@ class DepartmentPanel(QWidget):
         self.roster_button.setEnabled(ready and self.can_edit_roster and not self.personal)
         self.add_button.setEnabled(ready)
         self.capacity_button.setEnabled(ready and bool(self.report["members"]))
+        self.escalation_button.setEnabled(ready)
         self.action_button.setEnabled(ready and self.action.count() > 0)
 
     def _run(self, call, loaded, failed=None, *, after_success=None):
@@ -668,6 +673,11 @@ class DepartmentPanel(QWidget):
                     f"{_stamp(datetime.fromisoformat(comment['at']))} · {comment['actor']}",
                     comment["text"],
                 ]
+        if task.get("automation"):
+            details += ["", "Автоматизация"]
+            for entry in task["automation"]:
+                at = _stamp(datetime.fromisoformat(entry["at"]))
+                details.append(f"{at} · {entry['actor']} · Повышен приоритет просроченной задачи")
         day = self._key[1] if self._key else None
         for event in sorted(task["events"], key=lambda data: data["at"]):
             if day and _local_day(event["at"]) != day:
@@ -804,6 +814,35 @@ class DepartmentPanel(QWidget):
         self._run(
             call, saved, lambda error: self.status.setText(f"Не удалось сохранить: {error}"), after_success=self.refresh
         )
+
+    def _preview_overdue(self):
+        preview = {}
+
+        def loaded(value):
+            preview.update(value)
+
+        self._run(self.server.department_preview_overdue, loaded, after_success=lambda: self._show_overdue(preview))
+
+    def _show_overdue(self, preview):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Просроченные задачи отдела без проекта")
+        dialog.resize(620, 430)
+        form = QFormLayout(dialog)
+        tasks = QListWidget()
+        labels = {"overdue": "Повысить приоритет", "no_due": "Срок не указан",
+                  "not_due": "Срок не наступил", "already_urgent": "Уже срочная"}
+        ordered = sorted(preview["tasks"], key=lambda row: row["status"] != "overdue")
+        for row in ordered:
+            tasks.addItem(f"{row['title']} · {labels[row['status']]}")
+        form.addRow(tasks)
+        changed = sum(row["status"] == "overdue" for row in ordered)
+        form.addRow(QLabel(f"Станут срочными {changed} из {len(ordered)} задач"))
+        buttons = dialog_buttons(dialog, form, "Повысить приоритет")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(changed > 0)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            key = str(uuid4())
+            self._mutation(lambda: self.server.department_escalate_overdue(preview, idempotency_key=key))
+        dialog.deleteLater()
 
     def edit_roster(self):
         dialog = QDialog(self)

@@ -469,6 +469,15 @@ class WorkPlan:
         self.item(item_id)
         return self._change(expected_revision, at)
 
+    def escalate_items(self, item_ids: tuple[str, ...], *, expected_revision: int, at: datetime) -> WorkPlan:
+        identifiers = frozenset(item_ids)
+        return self._change(
+            expected_revision,
+            at,
+            items=tuple(replace(item, priority=max(2, item.priority)) if item.id in identifiers else item
+                        for item in self.items),
+        )
+
     def duplicate_item(
         self, item_id: str, new_item_id: str, title: str, *, expected_revision: int, at: datetime | None = None,
     ) -> WorkPlan:

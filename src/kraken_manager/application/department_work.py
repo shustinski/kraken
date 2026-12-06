@@ -9,7 +9,7 @@ from itertools import chain
 from math import isfinite
 from uuid import UUID, uuid5
 
-from kraken_manager.application.errors import AuthorizationError, ConflictError
+from kraken_manager.application.errors import AuthorizationError, ConflictError, NotFoundError
 from kraken_manager.application.planning import WorkPlanningService
 from kraken_manager.application.ports import EventStore
 from kraken_manager.application.work_plan_analytics import WorkPlanAnalytics
@@ -30,6 +30,7 @@ _PLAN_ID = "a862de07-5367-5b82-b34c-c3379b87e3c3"
 _ROSTER = "department:roster"
 _MEMBERSHIP = "department.membership_changed"
 _CAPACITY = "department.capacity_changed"
+_ESCALATION = "work_plan.escalate_overdue"
 MANAGEMENT_COMMANDS = frozenset({"schedule", "accept", "return", "reopen", "cancel", "link"})
 TASK_REASON_REQUIRED = frozenset({"block", "return", "reopen", "cancel"})
 _STATES = {
@@ -83,6 +84,59 @@ class DepartmentWork:
 
     def __init__(self, events: EventStore) -> None:
         self.events = events
+
+    @staticmethod
+    def _overdue_preview(plan, at):
+        rows = []
+        for item in plan.items:
+            if item.state in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}:
+                continue
+            due = item.estimate.planned_finish
+            if due is None:
+                status = "no_due"
+            elif due >= at:
+                status = "not_due"
+            else:
+                status = "already_urgent" if item.priority >= 2 else "overdue"
+            rows.append({"item_id": item.id, "title": item.title, "status": status})
+        return rows
+
+    def preview_overdue(self, *, at):
+        try:
+            plan = WorkPlanningService(self.events).load(_PLAN_ID)
+        except NotFoundError:
+            return {"revision": None, "as_of": at.isoformat(), "tasks": []}
+        return {"revision": plan.revision, "as_of": at.isoformat(), "tasks": self._overdue_preview(plan, at)}
+
+    def escalate_overdue(self, *, actor, at, revision, key, cutoff=None):
+        if type(revision) is not int or revision < 0:
+            raise DomainValidationError("Нужна ревизия задач из предварительного просмотра")
+        until = _date(cutoff) if cutoff is not None else None
+        command = {"operation": "escalate_overdue", "arguments": {"revision": revision, "as_of": cutoff}}
+        key = require_non_empty(key, field="Idempotency-Key", maximum=255)
+        replay = self.events.find_by_idempotency_key(self.scope_id, key)
+        if replay:
+            event = replay[0]
+            if event.event_type != _ESCALATION or event.actor.principal_id != actor.id or event.payload.get("command") != command:
+                raise ConflictError("Ключ запроса уже был использован")
+            return {"revision": event.revision - 1, "changed": list(event.payload["escalated"])}
+        if until is not None and (until > at or at - until > timedelta(minutes=30)):
+            raise DomainValidationError("Обновите предварительный просмотр перед применением")
+        plan = WorkPlanningService(self.events).load(_PLAN_ID)
+        if plan.revision != revision:
+            raise ConflictError("Задачи изменились. Повторите предварительный просмотр.")
+        changed = tuple(row["item_id"] for row in self._overdue_preview(plan, until or at) if row["status"] == "overdue")
+        if not changed:
+            return {"revision": revision, "changed": []}
+        updated = plan.escalate_items(changed, expected_revision=revision, at=at)
+        payload = updated.to_dict() | {"command": command, "escalated": changed, "department_action": "escalate"}
+        event = EventEnvelope.create(
+            stream_id=WorkPlanningService.stream_id(plan.id), project_id=self.scope_id, revision=updated.revision + 1,
+            event_type=_ESCALATION, payload=payload, actor=ActorSnapshot.from_principal(actor), recorded_at=at,
+            idempotency_key=key,
+        )
+        self.events.append(event.stream_id, expected_revision=revision + 1, events=(event,))
+        return {"revision": updated.revision, "changed": list(changed)}
 
     def _periods(self):
         periods = defaultdict(list)
@@ -554,6 +608,7 @@ class DepartmentWork:
             by_employee = defaultdict(list)
             note = ""
             comments = []
+            automation = []
             reported = defaultdict(float)
             for change in item["changes"]:
                 at = _date(change.get("effective_at") or change["at"])
@@ -565,6 +620,9 @@ class DepartmentWork:
                         "actor": change["actor_name"],
                         "text": change["department_comment"],
                     })
+                    continue
+                if change["operation"] == "escalate_overdue":
+                    automation.append({"at": change["at"], "actor": change["actor_name"]})
                     continue
                 performer_id = change["performer_id"]
                 if not performer_id or not start <= at <= end:
@@ -626,6 +684,7 @@ class DepartmentWork:
                 "overdue": item["overdue"] and not administrative_completion,
                 "note": note,
                 "comments": comments,
+                "automation": automation,
                 "plan_closed": item.get("plan_state") in {"completed", "cancelled"},
                 "blocking_reason": item["blocking_reason"],
                 "linked": item.get("linked", ()),

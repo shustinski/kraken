@@ -538,11 +538,24 @@ def test_postgres_employee_can_submit_only_own_department_task(database):
     assert client.post(
         f"{path}/tasks", json={"title": "Распределить измерения"}, headers=headers("viewer"),
     ).status_code == 201
+    late = client.post(f"{path}/tasks", json={
+        "title": "Просроченная", "planned_finish": (now - timedelta(hours=2)).isoformat(),
+    }, headers=headers("viewer")).json()
+    automation = f"{path}/automation/overdue"
+    assert client.get(automation, headers=headers("irina")).status_code == 403
+    preview = client.get(automation, headers=headers("viewer")).json()
+    escalation = {"revision": preview["revision"], "as_of": preview["as_of"]}
+    request_headers = headers("viewer")
+    applied = client.post(automation, json=escalation, headers=request_headers)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["changed"] == [late["item_id"]]
+    assert client.post(automation, json=escalation, headers=request_headers).json() == applied.json()
     assert client.post(
         f"{path}/tasks", json={"title": "Чужой проект", "project_id": str(uuid4())}, headers=headers("viewer"),
     ).status_code == 403
     set_department_manager(accounts, "viewer", grant=False)
     assert client.get(url, params=params, headers=headers("viewer")).status_code == 403
+    assert client.post(automation, json=escalation, headers=request_headers).status_code == 403
     actions = {entry["action"] for entry in accounts.administration_audit()
                if entry["target_account_id"] == viewer.id and entry["details"]["role"] == "department_manager"}
     assert actions == {"global_role.granted", "global_role.revoked"}

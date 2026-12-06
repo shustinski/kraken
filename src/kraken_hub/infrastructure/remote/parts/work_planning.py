@@ -28,6 +28,16 @@ class WorkPlanningMixin:
     def department_my_tasks(self):
         return self._call("GET", "/api/v1/department/my-tasks")["tasks"]
 
+    def department_preview_overdue(self):
+        return self._call("GET", "/api/v1/department/automation/overdue")
+
+    def department_escalate_overdue(self, preview, *, idempotency_key):
+        return self._call(
+            "POST", "/api/v1/department/automation/overdue",
+            payload={key: preview[key] for key in ("revision", "as_of")},
+            idempotency_key=idempotency_key,
+        )
+
     def department_set_capacity(self, performer_id, hours):
         self._call("PUT", f"/api/v1/department/members/{performer_id}/capacity", payload={"hours": hours})
 

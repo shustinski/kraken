@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 from PyQt6.QtCore import QDateTime, Qt
@@ -15,12 +16,14 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QDateTimeEdit,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QHeaderView,
     QPushButton,
     QTableWidget,
@@ -100,6 +103,15 @@ class WorkPlanningDialog(QDialog):
         self.workflow_button = self._button(
             structure, "Правила переходов…", "Transition rules…", self._configure_workflow,
         )
+        self.package_button = QPushButton(self._t("Пакет работ…", "Work package…"))
+        package_menu = QMenu(self.package_button)
+        self.package_selected = package_menu.addAction(self._t("Выбранная задача", "Selected task"))
+        self.package_selected.triggered.connect(lambda: self._export_package(selected=True))
+        package_menu.addAction(self._t("Все задачи плана", "All tasks in plan")).triggered.connect(
+            lambda: self._export_package(selected=False),
+        )
+        self.package_button.setMenu(package_menu)
+        structure.addWidget(self.package_button)
         self.structure_summary = QLabel()
         self.structure_summary.setWordWrap(True)
         structure.addWidget(self.structure_summary, 1)
@@ -478,6 +490,7 @@ class WorkPlanningDialog(QDialog):
         self.dependency_button.setEnabled(not terminal and len(plan.items) >= 2)
         self.milestone_button.setEnabled(not terminal and bool(plan.items))
         self.workflow_button.setEnabled(not terminal)
+        self.package_button.setEnabled(bool(plan and plan.items))
         self._show_structure(plan)
         for button in (self.add_button, self.assign_button, self.baseline_button, self.cancel_button):
             button.setEnabled(not terminal)
@@ -677,6 +690,29 @@ class WorkPlanningDialog(QDialog):
         self.evidence_button.setEnabled(bool(item and self._project is not None))
         self.clear_evidence_button.setEnabled(bool(self._evidence_versions))
         self._assignment_changed()
+        self.package_selected.setEnabled(item is not None)
+
+    def _export_package(self, *, selected):
+        from kraken_manager.infrastructure.reports.work_package import write_work_package
+
+        plan = self.plan
+        item = self.selected_item() if selected else None
+        if not plan or (selected and item is None):
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, self._t("Сохранить пакет работ", "Save work package"),
+            "Kraken-work.zip", self._t("Пакет работ (*.zip)", "Work package (*.zip)"),
+        )
+        if not path:
+            return
+        destination = Path(path)
+        if not destination.suffix:
+            destination = destination.with_suffix(".zip")
+        self._run(lambda: write_work_package(
+            destination, plan, item_ids=(item.id,) if item else None,
+            project_name=getattr(self._project, "name", None),
+            layer_names=self._layer_names, performer_names=self._performer_names,
+        ), lambda _result: None)
 
     def _work_reference(self) -> WorkReference | None:
         item = self.selected_item()

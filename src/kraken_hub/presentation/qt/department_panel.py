@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from uuid import uuid4
 
 from PyQt6.QtCore import QDate, QDateTime, QTime, Qt, pyqtSignal
@@ -40,8 +42,11 @@ from kraken_hub.presentation.qt.department_dialogs import (
     NewDepartmentTaskDialog,
     dialog_buttons,
 )
+from kraken_hub.presentation.qt.department_inbox import DepartmentInbox
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 from kraken_hub.presentation.qt.work_kind_labels import work_kind_label
+from kraken_core.settings import QSettings
+from kraken_manager.domain.work_reference import WorkReference
 
 _STATES = {
     "planned": "Запланировано",
@@ -120,6 +125,15 @@ class DepartmentPanel(QWidget):
         self._retired = False
         self.personal = personal
         self.can_edit_roster = can_edit_roster
+        self._settings = QSettings("Kraken", "KrakenHub")
+        remote = getattr(server, "base_url", "")
+        account = getattr(getattr(server, "auth", None), "principal", None)
+        self._account_id = account.id if account is not None else None
+        self._notification_key = (
+            f"department/activity/{sha256(remote.encode()).hexdigest()[:16]}/{account.id}"
+            if remote and account is not None else None
+        )
+        self._followed = self._load_followed()
         self.report = None
         self._key = None
         self._period = None
@@ -197,6 +211,14 @@ class DepartmentPanel(QWidget):
         actions.addWidget(self.action_button)
         layout.addLayout(actions)
         layout.addWidget(self.project_button)
+        self.copy_project_link = QPushButton("Копировать ссылку на задачу")
+        self.copy_project_link.clicked.connect(self._copy_project_link)
+        self.copy_project_link.hide()
+        layout.addWidget(self.copy_project_link)
+        self.follow_button = QPushButton("Следить за задачей")
+        self.follow_button.clicked.connect(self._toggle_follow)
+        self.follow_button.hide()
+        layout.addWidget(self.follow_button)
         self.details = QTextBrowser()
         self.details.setObjectName("departmentTaskDetails")
         layout.addWidget(self.details, 2)
@@ -280,6 +302,12 @@ class DepartmentPanel(QWidget):
             self.poll.setInterval(30_000)
             self.poll.timeout.connect(lambda: self.isVisible() and self.refresh())
             self.poll.start()
+        settings_key = (
+            f"{self._notification_key}/{'mine' if personal else 'followed'}" if self._notification_key else None
+        )
+        self.inbox = DepartmentInbox(self._settings, settings_key)
+        self.inbox.taskActivated.connect(self._show_inbox_task)
+        self.views.addTab(self.inbox, "Уведомления")
         self._sync_buttons()
 
     def _sync_buttons(self):
@@ -330,6 +358,10 @@ class DepartmentPanel(QWidget):
         self._retired = True
         if self._worker is None:
             self.deleteLater()
+
+    def matches_account(self, remote):
+        account = getattr(getattr(remote, "auth", None), "principal", None)
+        return self.server is remote and self._account_id == getattr(account, "id", None)
 
     def _shift(self, days):
         if self._worker is None:
@@ -438,6 +470,7 @@ class DepartmentPanel(QWidget):
         self._fill_queue()
         self._fill_calendar(days)
         self._fill_load(first, last)
+        self._refresh_inbox()
         if self._pending_selection is not None:
             task = next((t for t in self._current_tasks() if self._identity(t) == self._pending_selection), None)
             self._pending_selection = None
@@ -449,6 +482,7 @@ class DepartmentPanel(QWidget):
         before = None if self.report is None else {self._identity(t) for t in self.report["tasks"]}
         self.report = {"tasks": tasks, "members": []}
         self._fill_tasks(tasks, previous)
+        self._refresh_inbox()
         new = sum(self._identity(task) not in before for task in tasks) if before is not None else 0
         self.status.setText(f"Новые назначения: {new}" if new else f"Мои задачи отдела: {len(tasks)}")
 
@@ -650,12 +684,17 @@ class DepartmentPanel(QWidget):
     def _show_task(self, item, _previous):
         self.action.clear()
         self.project_button.hide()
+        self.copy_project_link.hide()
+        self.follow_button.hide()
         if item is None:
             self.details.clear()
             self._sync_buttons()
             return
         task = item.data(Qt.ItemDataRole.UserRole)
         self.project_button.setVisible(bool(task["project_id"]) and not self.personal)
+        self.copy_project_link.setVisible(bool(task["project_id"]))
+        self.follow_button.setVisible(not self.personal)
+        self.follow_button.setText("Не следить за задачей" if self._identity(task) in self._followed else "Следить за задачей")
         self._fill_actions(task)
         details = [task["title"], task["project_name"], _STATES[task["state"]]]
         if task.get("kind") and task["kind"] != "task":
@@ -716,6 +755,53 @@ class DepartmentPanel(QWidget):
             task = item.data(Qt.ItemDataRole.UserRole)
             if task["project_id"]:
                 self.projectWorkRequested.emit(task["project_id"], task["plan_id"], task["item_id"])
+
+    def _copy_project_link(self):
+        item = self.tasks.currentItem()
+        if item is not None:
+            task = item.data(Qt.ItemDataRole.UserRole)
+            if task["project_id"]:
+                link = WorkReference(task["project_id"], task["plan_id"], task["item_id"])
+                QApplication.clipboard().setText(str(link))
+
+    def _load_followed(self):
+        if not self._notification_key:
+            return set()
+        try:
+            data = json.loads(str(self._settings.value(self._notification_key + "/watches", "[]")))
+        except (TypeError, ValueError):
+            return set()
+        if not isinstance(data, list):
+            return set()
+        return {tuple(pair) for pair in data if isinstance(pair, list) and len(pair) == 2
+                and all(isinstance(identifier, str) for identifier in pair)}
+
+    def _toggle_follow(self):
+        item = self.tasks.currentItem()
+        if item is None:
+            return
+        identity = self._task_id(item)
+        if identity in self._followed:
+            self._followed.remove(identity)
+        else:
+            self._followed.add(identity)
+        if self._notification_key:
+            self._settings.setValue(self._notification_key + "/watches", json.dumps(sorted(self._followed)))
+        self._show_task(item, None)
+        self._refresh_inbox()
+
+    def _refresh_inbox(self):
+        tasks = self.report["tasks"] if self.personal else (
+            task for task in self._current_tasks() if self._identity(task) in self._followed
+        )
+        self.inbox.set_tasks(tasks)
+
+    def _show_inbox_task(self, task):
+        self.views.setCurrentIndex(0)
+        if self.personal:
+            self._fill_tasks(self.report["tasks"], self._identity(task))
+        else:
+            self._open_in_side(task)
 
     def _fill_actions(self, task):
         state = task["workflow_state"]
@@ -817,7 +903,9 @@ class DepartmentPanel(QWidget):
             self._confirm_action(task, operation)
 
     def _confirm_action(self, task, operation, choices=None):
-        dialog = DepartmentTaskActionDialog(self, task, operation, self.report["members"], choices)
+        dialog = DepartmentTaskActionDialog(
+            self, task, operation, self.report["members"], choices, can_mention=not self.personal,
+        )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             payload, key = dialog.payload(), str(uuid4())
             if not self.personal:
@@ -974,7 +1062,7 @@ def refresh_personal_department(page, service, workers):
     remote = getattr(service, "remote", None)
     previous = tabs.widget(1)
     if previous is not None:
-        if previous.server is remote:
+        if previous.matches_account(remote):
             return
         tabs.removeTab(1)
         previous.hide()

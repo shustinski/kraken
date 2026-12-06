@@ -247,6 +247,7 @@ class WorkPlanAnalytics:
                                 "department_completed": bool(payload.get("department_completed")),
                                 "department_action": payload.get("department_action"),
                                 "department_comment": payload.get("department_comment"),
+                                "department_mentioned_performer_id": payload.get("department_mentioned_performer_id"),
                             }
                         )
                         facts["event_ids"].append(event_id)

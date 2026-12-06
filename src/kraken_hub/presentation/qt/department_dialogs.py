@@ -203,7 +203,7 @@ class NewDepartmentTaskDialog(QDialog):
 
 
 class DepartmentTaskActionDialog(QDialog):
-    def __init__(self, parent, task, operation, members, choices=None):
+    def __init__(self, parent, task, operation, members, choices=None, *, can_mention=False):
         super().__init__(parent)
         self.setWindowTitle(TASK_ACTIONS[operation])
         self.task, self.operation = task, operation
@@ -266,6 +266,10 @@ class DepartmentTaskActionDialog(QDialog):
         self.comment = QLineEdit()
         self.comment.setMaxLength(4000)
         form.addRow("Причина" if operation in TASK_REASON_REQUIRED else "Комментарий", self.comment)
+        self.mention = None
+        if operation == "comment" and can_mention and task["current_performer_id"]:
+            self.mention = QCheckBox("Упомянуть исполнителя")
+            form.addRow(self.mention)
         buttons = dialog_buttons(self, form, TASK_ACTIONS[operation])
         if operation in TASK_REASON_REQUIRED or operation == "comment":
             ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
@@ -277,6 +281,8 @@ class DepartmentTaskActionDialog(QDialog):
     def payload(self):
         data = {field: self.task[field] for field in ("item_id", "project_id", "plan_id", "revision")}
         data.update(operation=self.operation, comment=self.comment.text())
+        if self.mention is not None and self.mention.isChecked():
+            data["mention_assignee"] = True
         if self.operation == "schedule":
             data.update(
                 performer_id=self.person.currentData(),

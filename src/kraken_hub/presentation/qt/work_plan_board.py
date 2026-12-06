@@ -1284,7 +1284,7 @@ def refresh_works_department(shell, service, background_workers):
     manager = account is not None and SystemRole.DEPARTMENT_MANAGER in account.system_roles
     previous = sections.widget(0)
     if isinstance(previous, DepartmentPanel):
-        if (admin or manager) and previous.server is remote and previous.can_edit_roster == admin:
+        if (admin or manager) and previous.matches_account(remote) and previous.can_edit_roster == admin:
             return
         sections.removeTab(0)
         previous.hide()

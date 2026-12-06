@@ -481,6 +481,7 @@ class DepartmentWork:
             "estimated_hours",
             "priority",
             "comment",
+            "mention_assignee",
             "hours",
             "work_order_id",
             "plugin_job_id",
@@ -525,6 +526,11 @@ class DepartmentWork:
         if type(revision) is not int or revision != plan.revision:
             raise ConflictError("Задача уже изменена. Обновите её и повторите действие.")
         comment = _text(request.get("comment", ""), required=operation in TASK_REASON_REQUIRED or operation == "comment")
+        mention = request.get("mention_assignee", False)
+        if not isinstance(mention, bool) or (mention and operation != "comment"):
+            raise DomainValidationError("Исполнителя можно упомянуть только в комментарии")
+        if mention and (not manager or not item.assignment or not self.is_current_member(item.assignment.performer_id)):
+            raise AuthorizationError("Упомянуть назначенного сотрудника может руководитель отдела")
         events = []
 
         def record(updated, kind, *, terminal=True, action=None):
@@ -534,6 +540,8 @@ class DepartmentWork:
                 payload.update(
                     department_command=dict(request), department_action=action or operation, department_comment=comment
                 )
+                if mention:
+                    payload["department_mentioned_performer_id"] = item.assignment.performer_id
             assignment = updated.item(item_id).assignment
             events.append(
                 EventEnvelope.create(
@@ -688,11 +696,14 @@ class DepartmentWork:
                 if change.get("department_note"):
                     note = change["department_note"]
                 if change["operation"] == "record_comment":
-                    comments.append({
+                    entry = {
                         "at": change["at"],
                         "actor": change["actor_name"],
                         "text": change["department_comment"],
-                    })
+                    }
+                    if change.get("department_mentioned_performer_id"):
+                        entry["mentioned_performer_id"] = change["department_mentioned_performer_id"]
+                    comments.append(entry)
                     continue
                 if change["operation"] == "escalate_overdue":
                     automation.append({"at": change["at"], "actor": change["actor_name"]})

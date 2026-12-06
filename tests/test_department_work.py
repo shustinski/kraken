@@ -507,6 +507,10 @@ def test_postgres_employee_can_submit_only_own_department_task(database):
     response = command("irina", "comment", comment="Схема согласована")
     assert response.status_code == 200, response.text
     task = response.json()
+    assert command("irina", "comment", comment="Упоминание от себя", mention_assignee=True).status_code == 403
+    response = command("admin", "comment", comment="Уточнить результат", mention_assignee=True)
+    assert response.status_code == 200, response.text
+    task = response.json()
     response = command("irina", "start")
     assert response.status_code == 200, response.text
     task = response.json()
@@ -521,7 +525,8 @@ def test_postgres_employee_can_submit_only_own_department_task(database):
     assert response.status_code == 200, response.text
     row = client.get(f"{path}/my-tasks", headers=headers("irina")).json()["tasks"][0]
     assert row["state"] == "accepted" and row["actual_hours"] == 2.25
-    assert [comment["text"] for comment in row["comments"]] == ["Схема согласована"]
+    assert [comment["text"] for comment in row["comments"]] == ["Схема согласована", "Уточнить результат"]
+    assert row["comments"][1]["mentioned_performer_id"] == performers["irina"].id
     assert [event["hours"] for event in row["events"] if event["action"] == "log_time"] == [1.25]
 
     from kraken_admin.application.accounts import set_department_manager
@@ -699,3 +704,11 @@ def test_department_ui_opens_queue_and_personal_actions(qtbot, tmp_path):
     QTimer.singleShot(0, log_time)
     qtbot.mouseClick(mine.action_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: not workers and "+1,25 ч" in mine.details.toPlainText())
+    mine.views.setCurrentWidget(mine.inbox)
+    assert "Схема на стенде" in {mine.inbox.items.item(i).toolTip().removeprefix("<qt>").removesuffix("</qt>")
+                                 for i in range(mine.inbox.items.count())}
+    inbox_item = next(mine.inbox.items.item(i) for i in range(mine.inbox.items.count())
+                      if "Схема на стенде" in mine.inbox.items.item(i).toolTip())
+    mine.inbox.items.itemActivated.emit(inbox_item)
+    assert mine.views.currentIndex() == 0
+    assert "Схема на стенде" in mine.details.toPlainText()

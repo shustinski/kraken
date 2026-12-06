@@ -115,8 +115,52 @@ class _CalendarTable(QTableWidget):
         super().mouseReleaseEvent(event)
 
 
+def _secondary_button(text: str) -> QPushButton:
+    button = QPushButton(text)
+    button.setProperty("boardSecondary", True)
+    return button
+
+
 def _stamp(value: datetime) -> str:
     return value.astimezone().strftime("%d.%m.%Y %H:%M")
+
+
+_ATTENTION = {
+    "response_overdue": "Просрочено назначение",
+    "overdue": "Просрочено выполнение",
+    "blocked": "Заблокировано",
+    "in_review": "На приёмке",
+    "queue": "Без назначения",
+}
+
+
+def _attention(task):
+    if task.get("archived") or task["state"] in {"accepted", "cancelled", "recorded_completed"}:
+        return ()
+    reasons = [key for key in ("response_overdue", "overdue") if task.get(key)]
+    if task["workflow_state"] in {"blocked", "in_review"}:
+        reasons.append(task["workflow_state"])
+    if not task["current_performer_id"]:
+        reasons.append("queue")
+    return tuple(reasons)
+
+
+def _queue_due(task):
+    return (task.get("response_due_at") if not task["current_performer_id"] else None) or task["planned_finish"]
+
+
+def _priority_label(task):
+    value = task.get("priority", 0)
+    return PRIORITIES[value] if 0 <= value < len(PRIORITIES) else str(value)
+
+
+def _queue_order(task):
+    reasons = _attention(task)
+    due = _queue_due(task)
+    return (
+        next((index for index, key in enumerate(_ATTENTION) if key in reasons), len(_ATTENTION)),
+        -task.get("priority", 0), due is None, datetime.fromisoformat(due) if due else None, task["title"].casefold(),
+    )
 
 
 class DepartmentPanel(QWidget):
@@ -157,28 +201,28 @@ class DepartmentPanel(QWidget):
             controls.addWidget(QLabel(label))
             controls.addWidget(editor)
         for name, offset in (("← Неделя", -7), ("Неделя →", 7)):
-            button = QPushButton(name)
+            button = _secondary_button(name)
             controls.addWidget(button)
             button.clicked.connect(lambda _=False, days=offset: self._shift(days))
-        refresh = QPushButton("Обновить")
+        refresh = _secondary_button("Обновить")
         refresh.clicked.connect(self.refresh)
         controls.addWidget(refresh)
         controls.addStretch()
-        self.roster_button = QPushButton("Состав отдела")
+        self.roster_button = _secondary_button("Состав отдела")
         self.roster_button.clicked.connect(self.edit_roster)
         controls.addWidget(self.roster_button)
         self.roster_button.setVisible(can_edit_roster and not personal)
         self.add_button = QPushButton("Добавить задачу")
         self.add_button.clicked.connect(self.add_task)
         controls.addWidget(self.add_button)
-        self.capacity_button = QPushButton("Доступные часы")
+        self.capacity_button = _secondary_button("Доступные часы")
         self.capacity_button.clicked.connect(self.edit_capacity)
         controls.addWidget(self.capacity_button)
-        self.escalation_button = QPushButton("Просрочки…")
+        self.escalation_button = _secondary_button("Просрочки…")
         self.escalation_button.setVisible(not personal and hasattr(server, "department_preview_overdue"))
         self.escalation_button.clicked.connect(self._preview_overdue)
         controls.addWidget(self.escalation_button)
-        self.export_timeline = QPushButton("Экспорт таймлайна")
+        self.export_timeline = _secondary_button("Экспорт таймлайна")
         export_menu = QMenu(self.export_timeline)
         for extension in ("csv", "xlsx"):
             export_menu.addAction(extension.upper()).triggered.connect(
@@ -193,6 +237,7 @@ class DepartmentPanel(QWidget):
         self.views = QTabWidget()
         root.addWidget(self.views, 1)
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.timeline_page = splitter
         self.views.addTab(splitter, "Таймлайн")
         self.timeline = QTableWidget()
         self.timeline.setObjectName("departmentTimeline")
@@ -216,7 +261,7 @@ class DepartmentPanel(QWidget):
         self.action.setObjectName("departmentAction")
         self.action_button = QPushButton("Выполнить")
         self.action_button.clicked.connect(self.run_action)
-        self.project_button = QPushButton("Открыть план проекта")
+        self.project_button = _secondary_button("Открыть план проекта")
         self.project_button.clicked.connect(self._open_project_task)
         self.project_button.hide()
         actions = QHBoxLayout()
@@ -224,11 +269,11 @@ class DepartmentPanel(QWidget):
         actions.addWidget(self.action_button)
         layout.addLayout(actions)
         layout.addWidget(self.project_button)
-        self.copy_project_link = QPushButton("Копировать ссылку на задачу")
+        self.copy_project_link = _secondary_button("Копировать ссылку на задачу")
         self.copy_project_link.clicked.connect(self._copy_project_link)
         self.copy_project_link.hide()
         layout.addWidget(self.copy_project_link)
-        self.follow_button = QPushButton("Следить за задачей")
+        self.follow_button = _secondary_button("Следить за задачей")
         self.follow_button.clicked.connect(self._toggle_follow)
         self.follow_button.hide()
         layout.addWidget(self.follow_button)
@@ -239,6 +284,7 @@ class DepartmentPanel(QWidget):
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
         queue = QWidget()
+        self.queue_page = queue
         queue_layout = QVBoxLayout(queue)
         self.queue_filter = QComboBox()
         for title, key in (
@@ -272,7 +318,7 @@ class DepartmentPanel(QWidget):
         self.queue.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.queue.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         queue_layout.addWidget(self.queue)
-        queue_action = QPushButton("Открыть задачу")
+        queue_action = _secondary_button("Открыть задачу")
         queue_action.clicked.connect(lambda: self._open_queue(self.queue.currentRow()))
         queue_buttons = QHBoxLayout()
         queue_buttons.addWidget(queue_action)
@@ -324,7 +370,83 @@ class DepartmentPanel(QWidget):
         self.inbox = DepartmentInbox(self._settings, settings_key)
         self.inbox.taskActivated.connect(self._show_inbox_task)
         self.views.addTab(self.inbox, "Уведомления")
+        if not personal:
+            self._build_overview()
         self._sync_buttons()
+
+    def _build_overview(self):
+        self.overview = QWidget()
+        layout = QVBoxLayout(self.overview)
+        title = QLabel("Требуют внимания")
+        font = title.font()
+        font.setPointSize(font.pointSize() + 4)
+        font.setBold(True)
+        title.setFont(font)
+        layout.addWidget(title)
+        counters = QHBoxLayout()
+        self.attention_buttons = {}
+        for key, label in _ATTENTION.items():
+            button = _secondary_button(label)
+            button.setToolTip(f"Открыть очередь «{label}»")
+            button.clicked.connect(lambda _, value=key: self._open_attention_queue(value))
+            counters.addWidget(button)
+            self.attention_buttons[key] = button
+        counters.addStretch()
+        layout.addLayout(counters)
+        self.attention_table = QTableWidget(0, 5)
+        self.attention_table.setHorizontalHeaderLabels(("Причина", "Задача", "Исполнитель", "Срок", "Приоритет"))
+        self.attention_table.verticalHeader().hide()
+        self.attention_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.attention_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        header = self.attention_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.attention_table.cellClicked.connect(self._open_attention_row)
+        self.attention_table.cellActivated.connect(self._open_attention_row)
+        layout.addWidget(self.attention_table, 1)
+        self.attention_empty = QLabel("Задач, требующих внимания, нет.")
+        self.attention_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.attention_empty, 1)
+        self.attention_empty.hide()
+        self.views.insertTab(0, self.overview, "Обзор отдела")
+        self.views.setCurrentWidget(self.overview)
+
+    def _open_attention_queue(self, key):
+        self.queue_project.setCurrentIndex(0)
+        self.queue_search.clear()
+        self.queue_filter.setCurrentIndex(self.queue_filter.findData(key))
+        self.views.setCurrentWidget(self.queue_page)
+
+    def _open_attention_row(self, row, _column):
+        item = self.attention_table.item(row, 0)
+        if item is not None:
+            self._open_in_side(item.data(Qt.ItemDataRole.UserRole))
+
+    def _fill_overview(self):
+        names = {employee["id"]: employee["name"] for employee in self.report["employees"]}
+        tasks = sorted((task for task in self._current_tasks() if _attention(task)), key=_queue_order)
+        counts = dict.fromkeys(_ATTENTION, 0)
+        self.attention_table.setRowCount(len(tasks))
+        for row, task in enumerate(tasks):
+            reasons = _attention(task)
+            for reason in reasons:
+                counts[reason] += 1
+            person = task["current_performer_id"]
+            due = _queue_due(task)
+            values = (
+                _ATTENTION[reasons[0]], task["title"], names.get(person, "Вне состава" if person else "Не назначен"),
+                _stamp(datetime.fromisoformat(due)) if due else "—", _priority_label(task),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                item.setData(Qt.ItemDataRole.UserRole, task)
+                self.attention_table.setItem(row, column, item)
+        for key, button in self.attention_buttons.items():
+            button.setText(f"{_ATTENTION[key]} · {counts[key]}")
+            button.setEnabled(bool(counts[key]))
+        self.attention_empty.setVisible(not tasks)
+        self.attention_table.setVisible(bool(tasks))
 
     def _sync_buttons(self):
         ready = self.report is not None and self._worker is None
@@ -462,6 +584,7 @@ class DepartmentPanel(QWidget):
         self.timeline.setHorizontalHeaderLabels(["Сотрудник", *(day.toString("dd.MM") for day in days)])
         self.timeline.verticalHeader().hide()
         header = self.timeline.horizontalHeader()
+        header.setMinimumSectionSize(154)
         header.setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch if len(days) <= 7 else QHeaderView.ResizeMode.Interactive
         )
@@ -473,19 +596,26 @@ class DepartmentPanel(QWidget):
                 entries = self._cells.get((person["id"], day), ())
                 if not entries:
                     continue
-                actions = sum(event is not None for _, event in entries)
-                plans = len(entries) - actions
-                ordered = sorted(entries, key=lambda pair: pair[1]["at"] if pair[1] else "")
-                task, event = ordered[-1]
-                marker = datetime.fromisoformat(event["at"]).astimezone().strftime("%H:%M") if event else "План"
-                remaining = len(entries) - 1
-                suffix = f" +{remaining}" if remaining else ""
-                cell = QTableWidgetItem(f"{marker}{suffix}\n{task['title']}")
-                cell.setToolTip(
-                    f"Действия: {actions} · По плану: {plans}\n"
-                    + "\n".join(dict.fromkeys(task["title"] for task, _ in entries))
-                )
+                planned = [task["title"] for task, event in entries if event is None]
+                actual, latest = [], {}
+                for task, event in sorted(entries, key=lambda pair: pair[1]["at"] if pair[1] else "", reverse=True):
+                    if event is not None:
+                        at = datetime.fromisoformat(event["at"]).astimezone().strftime("%H:%M")
+                        label = _EVENTS.get(event["action"], "Изменена задача")
+                        actual.append(f"{at} · {task['title']} · {label}")
+                        latest.setdefault(self._identity(task), f"{at} · {task['title']}")
+                preview, full = [], []
+                for label, lines, details in (("Факт", list(latest.values()), actual), ("План", planned, planned)):
+                    if lines:
+                        preview.extend([label, *lines[:2]])
+                        if len(lines) > 2:
+                            preview.append(f"Ещё задач: {len(lines) - 2}")
+                        full.extend([label, *details])
+                cell = QTableWidgetItem("\n".join(preview))
+                cell.setToolTip("\n".join(full))
+                cell.setTextAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
                 self.timeline.setItem(row, col, cell)
+        self.timeline.resizeRowsToContents()
         self.timeline.blockSignals(False)
         self.status.setText(
             f"{first.toString('dd.MM.yyyy')} — {last.toString('dd.MM.yyyy')} · Сотрудников: {len(employees)}"
@@ -512,6 +642,7 @@ class DepartmentPanel(QWidget):
         self.queue_project.setCurrentIndex(max(0, self.queue_project.findData(selected_project)))
         self.queue_project.blockSignals(False)
         self._fill_queue()
+        self._fill_overview()
         self._fill_calendar(days)
         self._fill_load(first, last)
         self._refresh_inbox()
@@ -596,20 +727,13 @@ class DepartmentPanel(QWidget):
                 or search in names.get(task["current_performer_id"], "").casefold()
             )
         ]
-        tasks.sort(
-            key=lambda task: (
-                not (task["overdue"] or task.get("response_overdue")),
-                -task.get("priority", 0),
-                task["planned_finish"] is None,
-                task["planned_finish"] or "",
-                task["title"].casefold(),
-            )
-        )
+        if key != "archive":
+            tasks = [task for task in tasks if not task.get("archived")]
+        tasks.sort(key=_queue_order)
         self.queue.setRowCount(len(tasks))
         for row, task in enumerate(tasks):
             response_due = task.get("response_due_at") if task["current_performer_id"] is None else None
             finish = response_due or task["planned_finish"]
-            priority = task.get("priority", 0)
             assignee = names.get(
                 task["current_performer_id"], "Вне состава" if task["current_performer_id"] else "Не назначен"
             )
@@ -619,7 +743,7 @@ class DepartmentPanel(QWidget):
                 assignee,
                 _STATES[task["state"]],
                 (("Назначить до " if response_due else "") + _stamp(datetime.fromisoformat(finish))) if finish else "—",
-                PRIORITIES[priority] if priority < len(PRIORITIES) else str(priority),
+                _priority_label(task),
             )
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -857,7 +981,7 @@ class DepartmentPanel(QWidget):
         self.inbox.set_tasks(tasks)
 
     def _show_inbox_task(self, task):
-        self.views.setCurrentIndex(0)
+        self.views.setCurrentWidget(self.timeline_page)
         if self.personal:
             self._fill_tasks(self.report["tasks"], self._identity(task))
         else:
@@ -952,7 +1076,26 @@ class DepartmentPanel(QWidget):
                 self.run_action()
 
     def _open_in_side(self, task):
-        self.views.setCurrentIndex(0)
+        self.views.setCurrentWidget(self.timeline_page)
+        person = task["current_performer_id"]
+        row = next((i for i, entry in enumerate(self.report["employees"]) if entry["id"] == person), None)
+        if row is not None:
+            first, last = self._period
+            dates = (_local_day(event["at"]) for event in task["events"])
+            planned = task["planned_finish"] or task["planned_start"]
+            day = max((date for date in dates if first <= date <= last), default=None)
+            if day is None and planned:
+                day = _local_day(planned)
+            if day and not first <= day <= last:
+                day = None
+            col = first.daysTo(day) + 1 if day else 0
+            self.timeline.setCurrentCell(row, col)
+            self._select_cell(row, col)
+            for index in range(self.tasks.count()):
+                if self._task_id(self.tasks.item(index)) == self._identity(task):
+                    self.tasks.setCurrentRow(index)
+                    return
+        self.timeline.setCurrentCell(-1, -1)
         self._key = None
         self.selection.setText(task["project_name"])
         self._fill_tasks([task], self._identity(task))
@@ -1115,8 +1258,8 @@ class DepartmentTaskDialog(QDialog):
         self.details.setObjectName("departmentLinkedTaskDetails")
         layout.addWidget(self.details)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        self.refresh_button = QPushButton("Обновить")
-        self.copy_button = QPushButton("Копировать ссылку")
+        self.refresh_button = _secondary_button("Обновить")
+        self.copy_button = _secondary_button("Копировать ссылку")
         self.buttons.addButton(self.refresh_button, QDialogButtonBox.ButtonRole.ActionRole)
         self.buttons.addButton(self.copy_button, QDialogButtonBox.ButtonRole.ActionRole)
         self.buttons.rejected.connect(self.reject)

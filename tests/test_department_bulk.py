@@ -66,9 +66,13 @@ def test_manager_bulk_assigns_selected_rows_from_queue(qtbot, tmp_path):
     panel = DepartmentPanel(Remote(), set())
     qtbot.addWidget(panel)
     panel.show()
-    panel.views.setCurrentIndex(1)
     panel.refresh()
     qtbot.waitUntil(lambda: panel.queue.rowCount() == 2 and panel._worker is None)
+    assert panel.views.currentWidget() is panel.overview
+    assert panel.attention_table.rowCount() == 2
+    assert panel.attention_buttons["queue"].text().endswith("2")
+    panel.attention_buttons["queue"].click()
+    assert panel.views.currentWidget() is panel.queue_page
     model = panel.queue.model()
     selection = QItemSelection(model.index(0, 0), model.index(1, 0))
     panel.queue.selectionModel().select(
@@ -84,3 +88,42 @@ def test_manager_bulk_assigns_selected_rows_from_queue(qtbot, tmp_path):
     panel.bulk_assignment_button.click()
     qtbot.waitUntil(lambda: panel._worker is None and panel.queue.rowCount() == 0)
     assert all(row["current_performer_id"] == performer.id for row in panel.report["tasks"])
+
+
+def test_overview_drills_into_assignee_day_and_task(qtbot, tmp_path):
+    from PyQt6.QtCore import QDate, Qt
+
+    from kraken_hub.presentation.qt.department_panel import DepartmentPanel
+
+    manager = Principal.local(subject="manager", display_name="Руководитель")
+    employee = Performer.create(name="Ирина", color="#123456", principal_id=manager.id)
+    department = DepartmentWork(FilesystemEventStore(tmp_path, DepartmentWork.scope_id))
+    now = datetime(2026, 12, 2, 12, tzinfo=UTC)
+    department.set_member(employee.id, True, actor=manager, at=now)
+    task = department.add_task(
+        {"title": "Проверить контроллер", "performer_id": employee.id,
+         "planned_start": now.isoformat(), "planned_finish": now.isoformat()},
+        employee, actor=manager, at=now, key="controller",
+    )
+    for operation in ("start", "block"):
+        task = department.command(
+            {**task, "operation": operation, "comment": "Ожидаем плату"},
+            actor=manager, manager=True, at=now, key=operation,
+        )
+    department.add_task({"title": "Акт"}, None, actor=manager, at=now, key="unassigned")
+    panel = DepartmentPanel(object(), set())
+    qtbot.addWidget(panel)
+    day = QDate(2026, 12, 2)
+    panel._display(department.timeline((employee,), (), start=now, end=now, now=now), day, day)
+    panel.show()
+    assert panel.attention_table.rowCount() == 2
+    assert panel.attention_table.item(0, 1).text() == "Проверить контроллер"
+    assert panel.attention_buttons["blocked"].text().endswith("1")
+    cell = panel.attention_table.visualItemRect(panel.attention_table.item(0, 1))
+    qtbot.mouseClick(panel.attention_table.viewport(), Qt.MouseButton.LeftButton, pos=cell.center())
+    assert panel.views.currentWidget() is panel.timeline_page
+    assert panel._key == (employee.id, day)
+    assert panel.timeline.currentColumn() == 1
+    text = panel.timeline.currentItem().text()
+    assert "План\nПроверить контроллер" in text and "Факт\n" in text
+    assert "Ожидаем плату" in panel.details.toPlainText()

@@ -457,7 +457,6 @@ class _MetricsAccumulator:
         self.issued = 0
         self.accepted = 0
         self.rework = 0
-        self.overdue = 0
         self.turnaround_total = 0.0
         self.turnaround_count = 0
         self.review_issued_at: dict[str, datetime] = {}
@@ -505,7 +504,8 @@ class _MetricsAccumulator:
         self.issued += "work_issued" in categories
         self.accepted += "accepted" in categories
         self.rework += "changes_requested" in categories
-        self.overdue += item.status == "overdue"
+        if item.status == "overdue":
+            self.drill_down["overdue"].append((item.recorded_at, item.event_id))
         if categories.intersection({"returned_changed", "returned_unchanged", "returned_missing"}):
             duration = item.payload.get("turnaround_seconds")
             if duration is None and batch_id in self.review_issued_at:
@@ -551,7 +551,8 @@ class _MetricsAccumulator:
         values["rework_rate"] = (
             0.0 if not self.accepted and not self.rework else self.rework / (self.accepted + self.rework)
         )
-        values["overdue"] = self.overdue
+        drill_down["overdue"] = tuple(event_id for _, event_id in sorted(self.drill_down["overdue"]))
+        values["overdue"] = len(drill_down["overdue"])
         values["average_turnaround_seconds"] = (
             0.0 if not self.turnaround_count else self.turnaround_total / self.turnaround_count
         )

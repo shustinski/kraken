@@ -299,7 +299,7 @@ def test_statistics_page_keeps_qt_responsive_during_real_background_report_read(
     panel.close()
 
 
-@pytest.mark.parametrize("backend", ("local", "server", "older-server"))
+@pytest.mark.parametrize("backend", ("local", "server", "older-server", "server-without-overdue-details"))
 def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, backend):
     from dataclasses import replace
     from datetime import UTC, datetime, timedelta
@@ -331,6 +331,7 @@ def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, 
             payload={"title": "Accepted work", "review_batch_id": "batch"},
         ),
         ActivityRecord("changes", at, "ReviewChangesRequested", str(project.id), payload={"title": "Rework"}),
+        ActivityRecord("late", at, "work.updated", str(project.id), status="overdue", payload={"title": "Late work"}),
         ActivityRecord("other", at, "ReviewBatchAccepted", other.id, payload={"title": "Other work"}),
         ActivityRecord(
             "old", at - timedelta(days=1), "ReviewBatchAccepted", str(project.id), payload={"title": "Old work"}
@@ -358,6 +359,10 @@ def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, 
                     metrics,
                     values={key: value for key, value in metrics.values.items() if key != "reported_effort_hours"},
                 )
+            elif backend == "server-without-overdue-details":
+                metrics = replace(metrics, event_ids_by_metric={
+                    key: value for key, value in metrics.event_ids_by_metric.items() if key != "overdue"
+                })
             return metrics, {
                 unit.value: report.aggregate_series(records, filters, unit, timezone=timezone)
                 for unit in ReportGranularity
@@ -386,6 +391,7 @@ def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, 
     qtbot.waitUntil(lambda: panel._report_worker is None)
     for key, expected_name, expected_value in (
         ("accepted", "Accepted work", "2"),
+        ("overdue", "Late work", "1"),
         ("changes_requested", "Rework", "1"),
         ("reported_effort_hours", "Mask review", "3 ч"),
     ):

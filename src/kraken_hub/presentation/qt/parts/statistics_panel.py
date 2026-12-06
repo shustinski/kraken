@@ -104,9 +104,10 @@ def _statistics_panel(
     summary_layout = QVBoxLayout(summary)
     highlights = QHBoxLayout()
     highlight_titles = {
-        "accepted": "Принято за период",
-        "changes_requested": "Отправлено на доработку",
         "reported_effort_hours": "Учтено часов",
+        "overdue": "События с просрочкой",
+        "changes_requested": "Возвраты на доработку",
+        "accepted": "Принято за период",
     }
     highlight_buttons = {}
     for key, title in highlight_titles.items():
@@ -119,15 +120,18 @@ def _statistics_panel(
         highlights.addWidget(button, 1)
     summary_layout.addLayout(highlights)
     accepted_definition = next(definition for definition in METRIC_DEFINITIONS if definition.key == "accepted")
-    accepted_chart = MetricChartWidget(accepted_definition)
+    accepted_chart = MetricChartWidget(accepted_definition, title="Принято по неделям")
     accepted_chart.setObjectName("statisticsAcceptedOverview")
-    summary_layout.addWidget(QLabel("Принято по неделям"))
+    accepted_chart.setMinimumHeight(144)
+    accepted_chart.setMaximumHeight(180)
     summary_layout.addWidget(accepted_chart)
-    accepted_details = QPushButton("Показать принятые работы")
-    accepted_details.setEnabled(False)
-    accepted_details.clicked.connect(lambda: open_metric("accepted"))
-    summary_layout.addWidget(accepted_details, 0, Qt.AlignmentFlag.AlignLeft)
+    metrics_toggle = QPushButton("Все показатели")
+    metrics_toggle.setCheckable(True)
+    metrics_toggle.toggled.connect(table.setVisible)
+    table.hide()
+    summary_layout.addWidget(metrics_toggle, 0, Qt.AlignmentFlag.AlignLeft)
     summary_layout.addWidget(table, 1)
+    summary_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
     tabs.addTab(summary, "Сводка")
 
     granularities = (
@@ -196,7 +200,7 @@ def _statistics_panel(
         except ValueError:
             current = False
         enabled = current and host._report_worker is None
-        for button in (*highlight_buttons.values(), accepted_details):
+        for button in highlight_buttons.values():
             button.setEnabled(enabled)
             if calculated_filters is not None:
                 button.setStatusTip("" if current else "Обновите статистику для выбранного проекта и периода")
@@ -249,7 +253,8 @@ def _statistics_panel(
         if report_filters.project_ids:
             project_id = next(iter(report_filters.project_ids))
             return tuple(
-                ActivityRecord.from_event(event) for event in service.history(project_id, as_of=report_filters.end)
+                event if isinstance(event, ActivityRecord) else ActivityRecord.from_event(event)
+                for event in service.history(project_id, as_of=report_filters.end)
             )
         return tuple(service.activity_records(as_of=report_filters.end))
 
@@ -332,7 +337,7 @@ def _statistics_panel(
         if not highlight_buttons[key].isEnabled():
             return
         report_filters = calculated_filters
-        event_ids = calculated_metrics.event_ids_by_metric.get(key, ())
+        event_ids = calculated_metrics.event_ids_by_metric.get(key)
         project_name = project.currentText()
         project_names = {project.itemData(index): project.itemText(index) for index in range(project.count())}
         title = highlight_titles[key]
@@ -340,10 +345,16 @@ def _statistics_panel(
         definition = metric_definition(key)
 
         def load_rows():
-            if not event_ids:
+            if not event_ids and not calculated_metrics.values.get(key):
                 return (), None
             records = calculated_records if calculated_records is not None else project_history(report_filters)
-            requested = set(event_ids)
+            # Servers predating overdue drill-down return its count without event IDs.
+            ids = event_ids
+            if ids is None:
+                ids = reports.aggregate(records, report_filters).event_ids_by_metric[key]
+                if key == "overdue" and len(ids) != calculated_metrics.values[key]:
+                    raise ValueError("Состав событий изменился. Обновите статистику.")
+            requested = set(ids)
             matching = {
                 record.event_id: record
                 for record in records
@@ -353,7 +364,7 @@ def _statistics_panel(
                 raise ValueError("Часть событий отчёта недоступна. Обновите статистику и повторите попытку.")
             effort = reports.recorded_work_effort(records, report_filters) if effort_metric else {}
             works: dict[tuple[str, str], tuple[str, datetime, float]] = {}
-            for event_id in event_ids:
+            for event_id in ids:
                 record = matching[event_id]
                 if effort_metric:
                     contribution = effort[event_id]
@@ -361,10 +372,12 @@ def _statistics_panel(
                     value = contribution.hours
                 else:
                     batch_id = record.payload.get("review_batch_id") or record.payload.get("work_order_id")
-                    work_id = str(batch_id or event_id)
-                    work_name = record.payload.get("title") or (
-                        f"Пакет проверки {str(batch_id)[:8]}" if batch_id else "Результат проверки"
-                    )
+                    work_id = str(batch_id or record.payload.get("item_id") or event_id)
+                    work_name = record.payload.get("title")
+                    if not work_name:
+                        work_name = "Работа с просрочкой" if key == "overdue" else "Результат проверки"
+                        if batch_id:
+                            work_name = f"Пакет проверки {str(batch_id)[:8]}"
                     value = 1
                 identity = (record.project_id, work_id)
                 previous = works.get(identity)

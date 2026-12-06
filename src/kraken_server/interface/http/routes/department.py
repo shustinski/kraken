@@ -84,8 +84,14 @@ def register(ctx: HttpContext) -> None:
         subject: SessionPrincipal = Depends(writer),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ):
-        if set(payload) != {"item_ids", "performer_id", "revision"}:
+        fields = {"item_ids", "performer_id", "revision"}
+        if set(payload) not in (fields, fields | {"project_id", "plan_id"}):
             raise ValidationError("Укажите задачи, исполнителя и ревизию очереди")
+        if "project_id" in payload:
+            if not isinstance(payload["project_id"], str) or not isinstance(payload["plan_id"], str):
+                raise ValidationError("Укажите проект и план выбранных задач")
+            if not ctx.has_project_access(payload["project_id"], subject):
+                raise ForbiddenError("Нет доступа к выбранному проекту")
         return backend.department_bulk_assign(
             payload, ctx.command_context(subject, idempotency_key, None, revision_required=False),
         )

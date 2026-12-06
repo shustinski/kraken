@@ -46,6 +46,7 @@ PLAN_COMMAND_PERMISSIONS = {
 PLAN_EVENT_TYPES = (
     "work_plan.created",
     "work_plan.redistribute",
+    "work_plan.bulk_assign",
     "work_plan.record_comment",
     "work_plan.transfer_out",
     "work_plan.transfer_in",

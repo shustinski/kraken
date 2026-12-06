@@ -277,6 +277,7 @@ class DepartmentPanel(QWidget):
         queue_buttons = QHBoxLayout()
         queue_buttons.addWidget(queue_action)
         self.bulk_assignment_button = QPushButton("Назначить выбранные…")
+        self.bulk_assignment_button.setToolTip("Выберите задачи без назначения из одного плана")
         self.bulk_assignment_button.setVisible(hasattr(server, "department_bulk_assign"))
         self.bulk_assignment_button.clicked.connect(self._bulk_assign)
         self.queue.itemSelectionChanged.connect(self._sync_buttons)
@@ -910,9 +911,9 @@ class DepartmentPanel(QWidget):
         ]
         if (
             1 <= len(tasks) <= 100
-            and all(task["project_id"] is None and task["current_performer_id"] is None
+            and all(task["current_performer_id"] is None
                     and task["workflow_state"] == "planned" for task in tasks)
-            and len({task["revision"] for task in tasks}) == 1
+            and len({(task["project_id"], task["plan_id"], task["revision"]) for task in tasks}) == 1
         ):
             return tasks
         return []
@@ -924,7 +925,7 @@ class DepartmentPanel(QWidget):
         editor = QDialog(self)
         editor.setWindowTitle("Назначить задачи отдела")
         form = QFormLayout(editor)
-        form.addRow(QLabel(f"Выбрано задач без проекта: {len(tasks)}"))
+        form.addRow(QLabel(f"{tasks[0]['project_name']} · Выбрано задач {len(tasks)}"))
         person = QComboBox()
         for employee in self.report["members"]:
             person.addItem(employee["name"], employee["id"])
@@ -933,6 +934,8 @@ class DepartmentPanel(QWidget):
         if editor.exec() == QDialog.DialogCode.Accepted:
             payload = {"item_ids": [task["item_id"] for task in tasks],
                        "performer_id": person.currentData(), "revision": tasks[0]["revision"]}
+            if tasks[0]["project_id"]:
+                payload.update(project_id=tasks[0]["project_id"], plan_id=tasks[0]["plan_id"])
             key = str(uuid4())
             self._mutation(lambda: self.server.department_bulk_assign(payload, idempotency_key=key))
         editor.deleteLater()

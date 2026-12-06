@@ -113,9 +113,23 @@ class DepartmentMixin:
         try:
             with self.uow_factory() as unit:
                 unit.lock_project_acl(DEPARTMENT_SCOPE)
+                project_plan = None
+                if "project_id" in request:
+                    project_id = validate_uuid(request["project_id"])
+                    unit.lock_project_acl(project_id)
+                    project = self._planning_project(unit.projections, project_id, mutate=True)
+                    AuthorizationPolicy().require(
+                        principal=actor, storage=self.profiles.get(project.storage_profile),
+                        roles=unit.acl.roles_for(project.id, actor.id), permission=Permission.ASSIGN_WORK,
+                        gitlab_identity_verified=True,
+                    )
+                    project_plan = WorkPlanningService(unit.event_store).load(validate_uuid(request["plan_id"]))
+                    if project_plan.project_id != project.id:
+                        raise NotFoundError("План не относится к выбранному проекту")
                 result = DepartmentWork(unit.event_store).bulk_assign(
                     request["item_ids"], performer=self._department_performer(request["performer_id"]),
                     actor=actor, at=utc_now(), revision=request["revision"], key=context.idempotency_key,
+                    project_plan=project_plan,
                 )
                 unit.commit()
                 return result

@@ -240,7 +240,7 @@ class DepartmentWork:
                 intervals.append((start, event.recorded_at))
         return periods
 
-    def bulk_assign(self, item_ids, *, performer, actor, at, revision, key):
+    def bulk_assign(self, item_ids, *, performer, actor, at, revision, key, project_plan=None):
         if not isinstance(item_ids, list) or not 1 <= len(item_ids) <= 100:
             raise DomainValidationError("Выберите от 1 до 100 задач")
         identifiers = tuple(validate_uuid(identifier) for identifier in item_ids)
@@ -250,11 +250,17 @@ class DepartmentWork:
             raise DomainValidationError("Исполнитель не найден")
         key = require_non_empty(key, field="Idempotency-Key", maximum=255)
         signature = {"item_ids": identifiers, "performer_id": performer.id, "revision": revision}
-        replay = self.events.find_by_idempotency_key(self.scope_id, key)
+        project_id = project_plan.project_id if project_plan else self.scope_id
+        plan_id = project_plan.id if project_plan else _PLAN_ID
+        if project_plan:
+            signature["plan_id"] = plan_id
+        stream = WorkPlanningService.stream_id(plan_id)
+        replay = self.events.find_by_idempotency_key(project_id, key)
         if replay:
             event = replay[0]
             if (
                 event.event_type != _BULK_ASSIGNMENT
+                or event.stream_id != stream
                 or event.actor.principal_id != actor.id
                 or event.payload.get("bulk_assignment") != signature
             ):
@@ -262,14 +268,14 @@ class DepartmentWork:
             return {"changed": list(identifiers), "revision": event.revision - 1}
         if not performer.active or not self.is_current_member(performer.id):
             raise DomainValidationError("Исполнитель должен входить в действующий состав отдела")
-        plan = WorkPlanningService(self.events).load(_PLAN_ID)
+        plan = project_plan or WorkPlanningService(self.events).load(plan_id)
         if plan.revision != revision:
             raise ConflictError("Очередь изменилась. Обновите список перед назначением.")
         updated = plan.assign_queued_items(
             identifiers, WorkAssignment(performer.id, performer.principal_id), expected_revision=revision, at=at,
         )
         event = EventEnvelope.create(
-            stream_id=WorkPlanningService.stream_id(plan.id), project_id=self.scope_id, revision=updated.revision + 1,
+            stream_id=stream, project_id=project_id, revision=updated.revision + 1,
             event_type=_BULK_ASSIGNMENT, actor=ActorSnapshot.from_principal(actor), recorded_at=at, idempotency_key=key,
             payload=updated.to_dict() | {"bulk_assignment": signature, "department_action": "bulk_assign"},
         )

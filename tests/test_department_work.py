@@ -444,8 +444,32 @@ def test_postgres_department_merges_authorized_project_and_non_project_tasks(dat
     assert other_report["members"] == report["members"]
     assert [task["title"] for task in other_report["tasks"]] == ["Проверить документацию"]
 
+    bundle = services.transport_create_work_plan(project_id, {"title": "Партия"}, CommandContext(admin.id, "batch", None))
+    for title in ("Задача А", "Задача Б"):
+        bundle = services.transport_mutate_work_plan(
+            project_id, bundle["id"], {"operation": "add_item", "arguments": {"item": {"title": title}}},
+            CommandContext(admin.id, str(uuid4()), bundle["revision"]),
+        )
+    request = {
+        "project_id": project_id,
+        "plan_id": bundle["id"],
+        "item_ids": [row["id"] for row in bundle["items"]],
+        "performer_id": employee.id,
+        "revision": bundle["revision"],
+    }
+    uri = f"{path}/tasks/bulk-assign"
+    key = str(uuid4())
+    assert client.post(uri, json=request, headers={"Authorization": "Bearer other", "Idempotency-Key": key}).status_code == 403
+    applied = client.post(uri, json=request, headers=headers | {"Idempotency-Key": key})
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["changed"] == request["item_ids"]
+    assert client.post(uri, json=request, headers=headers | {"Idempotency-Key": key}).json() == applied.json()
+    visible = client.get(f"{path}/timeline", params=period, headers=headers).json()["tasks"]
+    assert {row["title"] for row in visible if row["plan_id"] == bundle["id"]} == {"Задача А", "Задача Б"}
+
 
 def test_postgres_employee_can_submit_only_own_department_task(database):
+    from time import monotonic, sleep
     from fastapi.testclient import TestClient
     from kraken_manager.infrastructure.postgres.performer_store import PostgresPerformerStore
     from kraken_server.app import SessionPrincipal, create_app
@@ -578,7 +602,16 @@ def test_postgres_employee_can_submit_only_own_department_task(database):
     }, headers=headers("viewer")).json()
     assert services.run_department_automation() == []
     assert client.put(policy, json={"enabled": True}, headers=headers("admin")).status_code == 204
-    assert services.run_department_automation() == [waiting["item_id"]]
+    with client as running:
+        deadline = monotonic() + 5
+        status = None
+        while monotonic() < deadline:
+            rows = running.get(automation, headers=headers("viewer")).json()["tasks"]
+            status = next(row["status"] for row in rows if row["item_id"] == waiting["item_id"])
+            if status == "already_urgent":
+                break
+            sleep(0.03)
+        assert status == "already_urgent"
     assert services.run_department_automation() == []
     assert client.put(policy, json={"enabled": False}, headers=headers("admin")).status_code == 204
     batch = [

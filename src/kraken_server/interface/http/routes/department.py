@@ -1,4 +1,4 @@
-"""Administrator-only department routes."""
+"""Department management and employee task routes."""
 
 from datetime import datetime
 from uuid import UUID
@@ -24,24 +24,34 @@ def register(ctx: HttpContext) -> None:
     def is_admin(subject):
         return SystemRole.SERVER_ADMIN in ctx.system_roles(subject) and current_acting_role() in {None, "admin"}
 
-    def require_admin(subject: SessionPrincipal) -> SessionPrincipal:
-        if not is_admin(subject):
-            raise ForbiddenError("Управление отделом доступно администратору сервера")
+    def is_manager(subject):
+        roles = ctx.system_roles(subject)
+        acting = current_acting_role()
+        return (SystemRole.SERVER_ADMIN in roles and acting in {None, "admin"}) or (
+            SystemRole.DEPARTMENT_MANAGER in roles and acting is None
+        )
+
+    def require_management(subject: SessionPrincipal) -> SessionPrincipal:
+        if not is_manager(subject):
+            raise ForbiddenError("Управление отделом доступно руководителю или администратору")
         capability()
         return subject
 
     def reader(subject: SessionPrincipal = Depends(ctx.principal)) -> SessionPrincipal:
-        return require_admin(subject)
+        return require_management(subject)
 
     def writer(subject: SessionPrincipal = Depends(ctx.shared_mutation_actor)) -> SessionPrincipal:
-        return require_admin(subject)
+        return require_management(subject)
 
     @ctx.app.get(f"{prefix}/timeline")
     def timeline(start: datetime, end: datetime, subject: SessionPrincipal = Depends(reader)):
-        return backend.department_timeline(subject.principal_id, start, end)
+        report = backend.department_timeline(subject.principal_id, start, end)
+        return report if is_admin(subject) else {**report, "candidates": []}
 
     @ctx.app.put(f"{prefix}/members/{{performer_id}}", status_code=204)
     def change_membership(performer_id: UUID, payload: dict, subject: SessionPrincipal = Depends(writer)):
+        if not is_admin(subject):
+            raise ForbiddenError("Изменять состав отдела может администратор сервера")
         if set(payload) != {"included"} or not isinstance(payload["included"], bool):
             raise ValidationError("Укажите, входит ли сотрудник в отдел")
         backend.department_set_member(subject.principal_id, str(performer_id), payload["included"])
@@ -81,7 +91,7 @@ def register(ctx: HttpContext) -> None:
         return backend.department_task_command(
             payload,
             ctx.command_context(subject, idempotency_key, None, revision_required=False),
-            manager=is_admin(subject),
+            manager=is_manager(subject),
         )
 
     @ctx.app.get(f"{prefix}/projects/{{project_id}}/execution-choices")

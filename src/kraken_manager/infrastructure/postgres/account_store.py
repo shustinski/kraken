@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
+from kraken_manager.domain.identity import SystemRole
 from kraken_manager.infrastructure.auth.local import LocalAccount, LocalSession, PasswordHasher
 
 from .event_store import _sqlalchemy
@@ -379,7 +380,7 @@ class PostgresAccountStore:
                 raise KeyError(account_id)
 
     def grant_global_role(self, account_id: str, role: str, *, actor_id: str | None = None) -> None:
-        if role != "server_admin":
+        if role not in set(SystemRole):
             raise ValueError("Unsupported global role")
         _, pg_insert = _sqlalchemy()
         with self.engine.begin() as connection:
@@ -405,8 +406,9 @@ class PostgresAccountStore:
         actor_id: str | None = None,
         preserve_last_enabled: bool = False,
     ) -> None:
-        if role != "server_admin":
+        if role not in set(SystemRole):
             raise ValueError("Unsupported global role")
+        preserve_last_enabled = preserve_last_enabled and role == SystemRole.SERVER_ADMIN
         sa, _ = _sqlalchemy()
         with self.engine.begin() as connection:
             if preserve_last_enabled:

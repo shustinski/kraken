@@ -323,11 +323,20 @@ def test_department_timeline_and_manual_task_from_works_page(qtbot, qapp, tmp_pa
     assert f"Записал: Администратор · {QDate.currentDate().toString('dd.MM.yyyy')}" in details
     qapp.processEvents()
     assert shell.grab().save(str(tmp_path / "department-timeline.png"))
+    service.remote.auth.principal = Principal(
+        PrincipalId(str(uuid4())), PrincipalProvider.LOCAL, "manager", "Руководитель",
+        system_roles=frozenset({SystemRole.DEPARTMENT_MANAGER}),
+    )
+    refresh_works_department(shell, service, workers)
+    managed = next(child for child in shell.findChildren(DepartmentPanel) if child is not panel)
+    qtbot.waitUntil(lambda: not workers and managed.report is not None)
+    assert managed.add_button.isEnabled()
+    assert not managed.roster_button.isVisible()
     service.remote = SimpleNamespace(
         auth=SimpleNamespace(principal=Principal.local(subject="viewer", display_name="Оператор"))
     )
     refresh_works_department(shell, service, workers)
-    assert not panel.isVisible()
+    assert not managed.isVisible()
     qtbot.waitUntil(lambda: shell.findChild(DepartmentPanel) is None and not workers)
 
 
@@ -505,6 +514,29 @@ def test_postgres_employee_can_submit_only_own_department_task(database):
     assert row["state"] == "accepted" and row["actual_hours"] == 2.25
     assert [comment["text"] for comment in row["comments"]] == ["Схема согласована"]
     assert [event["hours"] for event in row["events"] if event["action"] == "log_time"] == [1.25]
+
+    from kraken_admin.application.accounts import set_department_manager
+
+    url = f"{path}/timeline"
+    now = datetime.now(UTC)
+    params = {"start": (now - timedelta(days=1)).isoformat(), "end": now.isoformat()}
+    viewer = subjects["viewer"]
+    set_department_manager(accounts, "viewer", grant=True)
+    assert client.get(url, params=params, headers=headers("viewer")).status_code == 200
+    assert client.put(
+        f"{path}/members/{performers['irina'].id}", json={"included": False}, headers=headers("viewer"),
+    ).status_code == 403
+    assert client.post(
+        f"{path}/tasks", json={"title": "Распределить измерения"}, headers=headers("viewer"),
+    ).status_code == 201
+    assert client.post(
+        f"{path}/tasks", json={"title": "Чужой проект", "project_id": str(uuid4())}, headers=headers("viewer"),
+    ).status_code == 403
+    set_department_manager(accounts, "viewer", grant=False)
+    assert client.get(url, params=params, headers=headers("viewer")).status_code == 403
+    actions = {entry["action"] for entry in accounts.administration_audit()
+               if entry["target_account_id"] == viewer.id and entry["details"]["role"] == "department_manager"}
+    assert actions == {"global_role.granted", "global_role.revoked"}
 
 
 def test_department_ui_opens_queue_and_personal_actions(qtbot, tmp_path):

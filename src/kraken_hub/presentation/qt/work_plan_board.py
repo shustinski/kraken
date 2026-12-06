@@ -1073,15 +1073,16 @@ def refresh_works_department(shell, service, background_workers):
     remote = getattr(service, "remote", None)
     account = getattr(getattr(remote, "auth", None), "principal", None)
     admin = account is not None and SystemRole.SERVER_ADMIN in account.system_roles
+    manager = account is not None and SystemRole.DEPARTMENT_MANAGER in account.system_roles
     previous = sections.widget(0)
     if isinstance(previous, DepartmentPanel):
-        if admin and previous.server is remote:
+        if (admin or manager) and previous.server is remote and previous.can_edit_roster == admin:
             return
         sections.removeTab(0)
         previous.hide()
         previous.retire()
-    if admin:
-        department = DepartmentPanel(remote, background_workers)
+    if admin or manager:
+        department = DepartmentPanel(remote, background_workers, can_edit_roster=admin)
         department.projectWorkRequested.connect(sections.open_department_project_work)
         _load_on_first_show(department, department.refresh)
         sections.insertTab(0, department, "Отдел")

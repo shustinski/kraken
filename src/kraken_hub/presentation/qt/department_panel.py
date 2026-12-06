@@ -110,13 +110,14 @@ def _stamp(value: datetime) -> str:
 class DepartmentPanel(QWidget):
     projectWorkRequested = pyqtSignal(str, str, str)
 
-    def __init__(self, server, background_workers, *, personal=False):
+    def __init__(self, server, background_workers, *, personal=False, can_edit_roster=True):
         super().__init__()
         self.server = server
         self.workers = background_workers
         self._worker = None
         self._retired = False
         self.personal = personal
+        self.can_edit_roster = can_edit_roster
         self.report = None
         self._key = None
         self._period = None
@@ -145,6 +146,7 @@ class DepartmentPanel(QWidget):
         self.roster_button = QPushButton("Состав отдела")
         self.roster_button.clicked.connect(self.edit_roster)
         controls.addWidget(self.roster_button)
+        self.roster_button.setVisible(can_edit_roster and not personal)
         self.add_button = QPushButton("Добавить задачу")
         self.add_button.clicked.connect(self.add_task)
         controls.addWidget(self.add_button)
@@ -267,7 +269,7 @@ class DepartmentPanel(QWidget):
 
     def _sync_buttons(self):
         ready = self.report is not None and self._worker is None
-        self.roster_button.setEnabled(ready)
+        self.roster_button.setEnabled(ready and self.can_edit_roster and not self.personal)
         self.add_button.setEnabled(ready)
         self.capacity_button.setEnabled(ready and bool(self.report["members"]))
         self.action_button.setEnabled(ready and self.action.count() > 0)

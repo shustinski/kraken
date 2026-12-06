@@ -18,6 +18,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import anyio
 
+from kraken_manager.application.department_work import DEPARTMENT_SCOPE
 from kraken_server.interface.http.prefix import API_PREFIX
 from kraken_server.interface.session import SessionPrincipal
 from kraken_server.services import (
@@ -389,6 +390,8 @@ def build_http_context(
         return frozenset(() if actor is None or not actor.get("active", True) else actor.get("system_roles", ()))
 
     def has_project_access(project_id: str, subject: SessionPrincipal) -> bool:
+        if project_id.casefold() == DEPARTMENT_SCOPE:
+            return False
         if development and subject.provider == "development":
             return True
         if access_mode == "trusted_network":

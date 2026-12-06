@@ -2,10 +2,11 @@ from threading import Event
 
 import pytest
 from PyQt6.QtCore import QSettings, Qt
-from PyQt6.QtWidgets import QFileDialog, QPushButton
+from PyQt6.QtWidgets import QApplication, QFileDialog, QPushButton
 
 from kraken_hub.presentation.qt.work_plan_board import WorkPlanBoardDialog, WorkPlanBoardWidget
 from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
+from kraken_manager.domain.work_reference import WorkReference
 from tests.test_work_plan_analytics_integration import seed_plan
 from tests.test_work_planning_integration import setup_project
 
@@ -48,6 +49,12 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
     with qtbot.waitSignal(widget.workItemActivated, timeout=2000) as signal:
         qtbot.mouseClick(widget.open_button, Qt.MouseButton.LeftButton)
     assert signal.args == [plan.id, second]
+    reference = WorkReference(project.id, plan.id, second)
+    qtbot.mouseClick(widget.copy_link_button, Qt.MouseButton.LeftButton)
+    assert QApplication.clipboard().text() == str(reference)
+    widget.search.setText(reference.short_label)
+    assert widget.columns["blocked"].count() == 1 and widget.columns["accepted"].count() == 0
+    widget.search.clear()
     metric_row = next(
         r
         for r in range(widget.metrics.rowCount())

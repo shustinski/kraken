@@ -10,6 +10,13 @@ def _configure_administration_page(shell, service, session: DesktopSession) -> N
     shell.set_page_visible("administration", True)
     if page is not None:
         page.set_content(_administration_panel(local, session))
+    controller = getattr(shell, "_desktop_controller", None)
+    if controller is not None:
+        from kraken_hub.presentation.qt.department_panel import refresh_personal_department
+        from kraken_hub.presentation.qt.work_plan_board import refresh_works_department
+
+        refresh_works_department(shell, service, controller._background_workers)
+        refresh_personal_department(shell.page("my_work"), service, controller._background_workers)
 
 def _server_project_hint(settings) -> str:
     from kraken_hub.presentation.qt.preferences_dialog import (

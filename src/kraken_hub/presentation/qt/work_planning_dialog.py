@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -33,6 +34,7 @@ from kraken_manager.domain.planning import (
     WorkPlan,
     WorkPlanState,
 )
+from kraken_manager.domain.work_reference import WorkReference
 
 
 class WorkPlanningDialog(QDialog):
@@ -46,6 +48,7 @@ class WorkPlanningDialog(QDialog):
         language="Русский",
         background_workers=None,
         initial_work: tuple[str, str] | None = None,
+        matrix_scope: tuple[str, tuple[tuple[int, int], ...]] | None = None,
     ):
         super().__init__(parent)
         self.service, self.principal, self.project_id = service, principal, str(project_id)
@@ -60,6 +63,7 @@ class WorkPlanningDialog(QDialog):
         self._evidence_versions = {}
         self._evidence_context = None
         self._evidence_picker = None
+        self._matrix_scope = matrix_scope
         self.setWindowTitle(self._t("Планы восстановления", "Recovery plans"))
         self.resize(1050, 750)
         root = QVBoxLayout(self)
@@ -132,6 +136,13 @@ class WorkPlanningDialog(QDialog):
         for column, width in ((1, 100), (2, 150), (3, 90), (4, 110), (5, 160)):
             self.items.setColumnWidth(column, width)
         layout.addWidget(self.items, 1)
+        reference_row = QHBoxLayout()
+        self.work_number = QLabel()
+        self.work_number.setObjectName("workReferenceLabel")
+        reference_row.addWidget(self.work_number)
+        self.copy_work_link = self._button(reference_row, "Копировать ссылку", "Copy work link", self._copy_work_link)
+        reference_row.addStretch()
+        layout.addLayout(reference_row)
         form = QFormLayout()
         self.item_title = QLineEdit()
         self.performer = QComboBox()
@@ -141,11 +152,24 @@ class WorkPlanningDialog(QDialog):
         self.layer_ids.setMaximumHeight(70)
         self.layer_ids.setToolTip(self._t("Без выбранных слоёв — весь проект", "No layers selected means the whole project"))
         self.criterion_description = QLineEdit()
+        self.matrix_scope_hint = QLabel()
+        self.matrix_scope_hint.setWordWrap(True)
+        if matrix_scope:
+            self.matrix_scope_hint.setText(self._t(
+                f"Из матрицы выбрано кадров: {len(matrix_scope[1])}",
+                f"Frames selected in the matrix: {len(matrix_scope[1])}",
+            ))
+            self.criterion_description.setText(self._t(
+                "Проверены выбранные кадры, результат прикреплён к задаче.",
+                "Selected frames have been checked and the result attached to the work item.",
+            ))
+        self.matrix_scope_hint.setVisible(matrix_scope is not None)
         self.template_frames = QLineEdit()
         self.template_frames.setPlaceholderText("1,1; 2,1")
         form.addRow(self._t("Новая работа", "New work"), self.item_title)
         form.addRow(self._t("Исполнитель", "Performer"), self.performer)
         form.addRow(self._t("Слои (без выбора — весь проект)", "Layers (none means whole project)"), self.layer_ids)
+        form.addRow(self.matrix_scope_hint)
         form.addRow(
             self._t("Обязательный критерий приёмки", "Required acceptance criterion"), self.criterion_description
         )
@@ -257,9 +281,17 @@ class WorkPlanningDialog(QDialog):
             self.plans.clear()
             for plan in plans:
                 self.plans.addItem(plan.title, plan)
-            index = next((i for i in range(self.plans.count()) if self.plans.itemData(i).id == selected), 0)
+            index = next(
+                (i for i in range(self.plans.count()) if self.plans.itemData(i).id == selected),
+                -1 if initial_work else 0,
+            )
             self.plans.setCurrentIndex(index if self.plans.count() else -1)
             self.plans.blockSignals(False)
+            if initial_work and (
+                index < 0 or all(item.id != initial_work[1] for item in self.plans.currentData().items)
+            ):
+                self._show_plan(None)
+                raise ValueError(self._t("Задача по ссылке недоступна", "This work link is unavailable"))
             self._show_plan(self.plans.currentData())
             if initial_work and self.plan and self.plan.id == selected:
                 self._select_work_item(initial_work[1])
@@ -282,6 +314,8 @@ class WorkPlanningDialog(QDialog):
     def _show_catalog(self, performers, layers, project):
         selected = self.performer.currentData()
         chosen_layers = set(self._selected_layers())
+        if self._matrix_scope is not None:
+            chosen_layers = {self._matrix_scope[0]}
         self._project = project
         self._performer_names = {str(p.id): p.name for p in performers}
         self._layer_names = {str(layer.id): layer.name for layer in layers}
@@ -300,6 +334,7 @@ class WorkPlanningDialog(QDialog):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if str(layer.id) in chosen_layers else Qt.CheckState.Unchecked)
             self.layer_ids.addItem(item)
+        self.layer_ids.setEnabled(self._matrix_scope is None)
 
     def _selected_layers(self):
         return [self.layer_ids.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.layer_ids.count())
@@ -417,6 +452,9 @@ class WorkPlanningDialog(QDialog):
 
     def _selection_changed(self):
         item = self.selected_item()
+        reference = self._work_reference()
+        self.work_number.setText(reference.short_label if reference else "")
+        self.copy_work_link.setEnabled(reference is not None)
         previous_criterion = self.criteria.currentData()
         self.target_state.clear()
         self.criteria.blockSignals(True)
@@ -442,6 +480,17 @@ class WorkPlanningDialog(QDialog):
         self.evidence_button.setEnabled(bool(item and self._project is not None))
         self.clear_evidence_button.setEnabled(bool(self._evidence_versions))
         self._assignment_changed()
+
+    def _work_reference(self) -> WorkReference | None:
+        item = self.selected_item()
+        if item is not None and self.plan is not None:
+            return WorkReference(self.project_id, self.plan.id, item.id)
+        return None
+
+    def _copy_work_link(self):
+        reference = self._work_reference()
+        if reference is not None:
+            QApplication.clipboard().setText(str(reference))
 
     def _assignment_changed(self):
         self.assign_button.setEnabled(bool(self.selected_item() and self.plan.state not in
@@ -470,7 +519,7 @@ class WorkPlanningDialog(QDialog):
             self._saved,
         )
 
-    def _mutate(self, operation, arguments):
+    def _mutate(self, operation, arguments, *, on_saved=None):
         if self.plan is None:
             return
         plan_id, revision = self.plan.id, self.plan.revision
@@ -485,7 +534,7 @@ class WorkPlanningDialog(QDialog):
                 arguments=arguments,
                 idempotency_key=key,
             ),
-            self._saved,
+            on_saved or self._saved,
         )
 
     def clear_evidence(self):
@@ -528,12 +577,41 @@ class WorkPlanningDialog(QDialog):
             picker.deleteLater()
 
     def add_item(self):
-        item = {"title": self.item_title.text().strip(), "scope": {"layer_ids": self._selected_layers()}}
+        if self.plan is None:
+            return
+        layers = self._selected_layers()
+        scope = {"layer_ids": layers}
+        description = self.criterion_description.text().strip()
+        if self._matrix_scope is not None:
+            layer_id, coordinates = self._matrix_scope
+            if layers != [layer_id] or not coordinates or not description:
+                self.status.setText(self._t(
+                    "Для задачи из матрицы нужны доступный слой, кадры и критерий приёмки.",
+                    "A matrix task needs an available layer, selected frames, and an acceptance criterion.",
+                ))
+                return
+            scope["frame_coordinates"] = coordinates
+        item = {"title": self.item_title.text().strip(), "scope": scope}
         if self.performer.currentData():
             item["assignment"] = {"performer_id": self.performer.currentData()}
-        if self.criterion_description.text().strip():
-            item["criteria"] = [{"description": self.criterion_description.text().strip(), "required": True}]
-        self._mutate("add_item", {"item": item})
+        if description:
+            item["criteria"] = [{"description": description, "required": True}]
+        existing_ids = {work.id for work in self.plan.items}
+
+        def added(plan):
+            self._saved(plan)
+            for work in plan.items:
+                if work.id not in existing_ids:
+                    self._select_work_item(work.id)
+                    break
+            if self._matrix_scope is not None:
+                self._matrix_scope = None
+                self.matrix_scope_hint.hide()
+                self.layer_ids.setEnabled(True)
+                self.item_title.clear()
+                self.criterion_description.clear()
+
+        self._mutate("add_item", {"item": item}, on_saved=added)
 
     def assign(self):
         item = self.selected_item()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 from kraken_manager.domain.planning import WorkPlan
 
 
@@ -10,6 +12,28 @@ def _plan(payload):
 
 
 class WorkPlanningMixin:
+    def department_timeline(self, start, end):
+        query = urlencode({"start": start.isoformat(), "end": end.isoformat()})
+        return self._call("GET", f"/api/v1/department/timeline?{query}")
+
+    def department_set_member(self, performer_id, included):
+        self._call("PUT", f"/api/v1/department/members/{performer_id}", payload={"included": included})
+
+    def department_add_task(self, payload, *, idempotency_key):
+        return self._call("POST", "/api/v1/department/tasks", payload=payload, idempotency_key=idempotency_key)
+
+    def department_task_command(self, payload, *, idempotency_key):
+        return self._call("POST", "/api/v1/department/tasks/commands", payload=payload, idempotency_key=idempotency_key)
+
+    def department_my_tasks(self):
+        return self._call("GET", "/api/v1/department/my-tasks")["tasks"]
+
+    def department_set_capacity(self, performer_id, hours):
+        self._call("PUT", f"/api/v1/department/members/{performer_id}/capacity", payload={"hours": hours})
+
+    def department_execution_choices(self, project_id):
+        return self._call("GET", f"/api/v1/department/projects/{project_id}/execution-choices")
+
     def work_plan_choices(self, project_id):
         payload = self._call("GET", f"/api/v1/projects/{project_id}/work-plan-choices")
         return tuple((identifier, title) for identifier, title in payload["items"])

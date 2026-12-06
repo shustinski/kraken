@@ -45,6 +45,7 @@ class LayerFrameMatrixWidget(FrameMatrixWidget):
             FrameMatrixAction("export_files", _export_title),
             FrameMatrixAction("open_in_contour", "Открыть в Contour", self._can_open_in_contour),
             FrameMatrixAction("assign_work", "Выдать работу…", self._can_assign_work),
+            FrameMatrixAction("create_planned_work", "Создать задачу по выбранным кадрам…", self._can_assign_work),
             FrameMatrixAction("vector_properties", "Свойства вектора…", self._has_vector_file),
             FrameMatrixAction("frame_properties", "Свойства кадра…", lambda ctx: _selected_count(ctx) == 1),
         )

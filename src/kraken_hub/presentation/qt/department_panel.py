@@ -1,0 +1,878 @@
+"""Department roster, manual work entry and employee timeline."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from PyQt6.QtCore import QDate, QDateTime, QTime, Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDateEdit,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHeaderView,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QSplitter,
+    QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
+
+from kraken_hub.presentation.qt.department_dialogs import (
+    PRIORITIES,
+    TASK_ACTIONS,
+    DepartmentTaskActionDialog,
+    NewDepartmentTaskDialog,
+    dialog_buttons,
+)
+from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+
+_STATES = {
+    "planned": "Запланировано",
+    "running": "В работе",
+    "blocked": "Заблокировано",
+    "in_review": "На приёмке",
+    "accepted": "Принято",
+    "cancelled": "Отменено",
+    "recorded_completed": "Выполнение внесено вручную",
+}
+_EVENTS = {
+    "add_item": "Добавлена задача",
+    "apply_template": "Добавлена из шаблона",
+    "assign": "Назначен исполнитель",
+    "record_progress": "Записан прогресс",
+    "revise_item": "Изменены параметры",
+    "move_item": "Изменено состояние",
+    "satisfy_criterion": "Подтверждён критерий",
+    "link_execution": "Добавлена связь с заданием",
+    "manual_completed": "Выполнение внесено вручную",
+    "schedule": "Изменены сроки или исполнитель",
+    "start": "Начата работа",
+    "submit": "Сдано на приёмку",
+    "return": "Возвращено на доработку",
+    "accept": "Принято",
+    "complete": "Выполнено",
+    "block": "Работа заблокирована",
+    "cancel": "Отменено",
+    "link": "Привязано задание Kraken",
+    "log_time": "Учтено время",
+}
+
+
+class _CalendarTable(QTableWidget):
+    def __init__(self, moved):
+        super().__init__()
+        self.moved = moved
+        self.origin = None
+
+    def mousePressEvent(self, event):
+        self.origin = event.position().toPoint() if event.button() == Qt.MouseButton.LeftButton else None
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        origin, self.origin = self.origin, None
+        target = event.position().toPoint()
+        if origin is not None and (target - origin).manhattanLength() >= QApplication.startDragDistance():
+            source_cell, target_cell = self.indexAt(origin), self.indexAt(target)
+            bar = self.item(source_cell.row(), source_cell.column())
+            if (
+                source_cell.isValid()
+                and target_cell.isValid()
+                and source_cell.column() > 0
+                and target_cell.column() > 0
+            ):
+                if bar is not None and bar.data(Qt.ItemDataRole.UserRole):
+                    self.moved(source_cell.row(), source_cell.column(), target_cell.row(), target_cell.column())
+                    return
+        super().mouseReleaseEvent(event)
+
+
+def _stamp(value: datetime) -> str:
+    return value.astimezone().strftime("%d.%m.%Y %H:%M")
+
+
+class DepartmentPanel(QWidget):
+    projectWorkRequested = pyqtSignal(str, str, str)
+
+    def __init__(self, server, background_workers, *, personal=False):
+        super().__init__()
+        self.server = server
+        self.workers = background_workers
+        self._worker = None
+        self._retired = False
+        self.personal = personal
+        self.report = None
+        self._key = None
+        self._period = None
+        self._pending_selection = None
+        self._cells = {}
+        self.setObjectName("departmentPersonal" if personal else "departmentPanel")
+        root = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        root.addLayout(controls)
+        today = QDate.currentDate()
+        self.start = QDateEdit(today.addDays(1 - today.dayOfWeek()))
+        self.end = QDateEdit(self.start.date().addDays(6))
+        for label, editor in (("С", self.start), ("По", self.end)):
+            editor.setCalendarPopup(True)
+            editor.setDisplayFormat("dd.MM.yyyy")
+            controls.addWidget(QLabel(label))
+            controls.addWidget(editor)
+        for name, offset in (("← Неделя", -7), ("Неделя →", 7)):
+            button = QPushButton(name)
+            controls.addWidget(button)
+            button.clicked.connect(lambda _=False, days=offset: self._shift(days))
+        refresh = QPushButton("Обновить")
+        refresh.clicked.connect(self.refresh)
+        controls.addWidget(refresh)
+        controls.addStretch()
+        self.roster_button = QPushButton("Состав отдела")
+        self.roster_button.clicked.connect(self.edit_roster)
+        controls.addWidget(self.roster_button)
+        self.add_button = QPushButton("Добавить задачу")
+        self.add_button.clicked.connect(self.add_task)
+        controls.addWidget(self.add_button)
+        self.capacity_button = QPushButton("Доступные часы")
+        self.capacity_button.clicked.connect(self.edit_capacity)
+        controls.addWidget(self.capacity_button)
+        self.status = QLabel("Загрузка состава отдела…")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+
+        self.views = QTabWidget()
+        root.addWidget(self.views, 1)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.views.addTab(splitter, "Таймлайн")
+        self.timeline = QTableWidget()
+        self.timeline.setObjectName("departmentTimeline")
+        self.timeline.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.timeline.setWordWrap(True)
+        self.timeline.horizontalHeader().setDefaultSectionSize(132)
+        self.timeline.verticalHeader().setDefaultSectionSize(56)
+        self.timeline.currentCellChanged.connect(self._select_cell)
+        splitter.addWidget(self.timeline)
+        side = QWidget()
+        layout = QVBoxLayout(side)
+        self.selection = QLabel("Задачи сотрудника")
+        layout.addWidget(self.selection)
+        self.tasks = QListWidget()
+        self.tasks.setObjectName("departmentTasks")
+        self.tasks.setWordWrap(True)
+        self.tasks.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tasks.currentItemChanged.connect(self._show_task)
+        layout.addWidget(self.tasks)
+        self.action = QComboBox()
+        self.action.setObjectName("departmentAction")
+        self.action_button = QPushButton("Выполнить")
+        self.action_button.clicked.connect(self.run_action)
+        self.project_button = QPushButton("Открыть план проекта")
+        self.project_button.clicked.connect(self._open_project_task)
+        self.project_button.hide()
+        actions = QHBoxLayout()
+        actions.addWidget(self.action, 1)
+        actions.addWidget(self.action_button)
+        layout.addLayout(actions)
+        layout.addWidget(self.project_button)
+        self.details = QTextBrowser()
+        self.details.setObjectName("departmentTaskDetails")
+        layout.addWidget(self.details, 2)
+        splitter.addWidget(side)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        queue = QWidget()
+        queue_layout = QVBoxLayout(queue)
+        self.queue_filter = QComboBox()
+        for title, key in (
+            ("Без назначения", "queue"),
+            ("Просрочено", "overdue"),
+            ("Заблокировано", "blocked"),
+            ("На приёмке", "in_review"),
+            ("Без срока", "no_due"),
+            ("Вне состава", "outside"),
+            ("Все открытые", "open"),
+        ):
+            self.queue_filter.addItem(title, key)
+        self.queue_filter.currentIndexChanged.connect(self._fill_queue)
+        queue_controls = QHBoxLayout()
+        queue_controls.addWidget(self.queue_filter)
+        self.queue_project = QComboBox()
+        self.queue_project.currentIndexChanged.connect(self._fill_queue)
+        queue_controls.addWidget(self.queue_project)
+        self.queue_search = QLineEdit()
+        self.queue_search.setPlaceholderText("Поиск по названию или исполнителю")
+        self.queue_search.textChanged.connect(self._fill_queue)
+        queue_controls.addWidget(self.queue_search, 1)
+        queue_layout.addLayout(queue_controls)
+        self.queue = QTableWidget(0, 6)
+        self.queue.setObjectName("departmentQueue")
+        self.queue.setHorizontalHeaderLabels(("Задача", "Проект", "Исполнитель", "Состояние", "Срок", "Приоритет"))
+        self.queue.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.queue.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.queue.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        queue_layout.addWidget(self.queue)
+        queue_action = QPushButton("Открыть задачу")
+        queue_action.clicked.connect(lambda: self._open_queue(self.queue.currentRow()))
+        queue_layout.addWidget(queue_action)
+        self.queue.cellDoubleClicked.connect(lambda row, _col: self._open_queue(row))
+        self.views.addTab(queue, "Очередь")
+        self.calendar = _CalendarTable(self._move_calendar_task)
+        self.calendar.setObjectName("departmentCalendar")
+        self.calendar.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.calendar.setWordWrap(True)
+        self.calendar.cellDoubleClicked.connect(self._open_calendar)
+        self.views.addTab(self.calendar, "Календарь задач")
+        self.load = QTableWidget(0, 7)
+        self.load.setObjectName("departmentLoad")
+        self.load.setHorizontalHeaderLabels(
+            ("Сотрудник", "Осталось по плану", "Доступно", "Перегрузка", "Без оценки", "Без дат", "Учтено часов")
+        )
+        self.load.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.load.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.views.addTab(self.load, "Загрузка")
+        if personal:
+            for widget in (self.start, self.end, self.roster_button, self.add_button, self.capacity_button):
+                widget.hide()
+            for index in range(controls.count()):
+                widget = controls.itemAt(index).widget()
+                if widget is not None and widget is not refresh:
+                    widget.hide()
+            self.timeline.hide()
+            for index in (3, 2, 1):
+                self.views.removeTab(index)
+            self.views.setTabBarAutoHide(True)
+            self.selection.setText("Мои задачи отдела")
+            from PyQt6.QtCore import QTimer
+
+            self.poll = QTimer(self)
+            self.poll.setInterval(30_000)
+            self.poll.timeout.connect(lambda: self.isVisible() and self.refresh())
+            self.poll.start()
+        self._sync_buttons()
+
+    def _sync_buttons(self):
+        ready = self.report is not None and self._worker is None
+        self.roster_button.setEnabled(ready)
+        self.add_button.setEnabled(ready)
+        self.capacity_button.setEnabled(ready and bool(self.report["members"]))
+        self.action_button.setEnabled(ready and self.action.count() > 0)
+
+    def _run(self, call, loaded, failed=None, *, after_success=None):
+        if self._worker is not None or self._retired:
+            return
+        worker = _BackgroundCallThread(call, parent=self)
+        self._worker = worker
+        self.workers.add(worker)
+        self._sync_buttons()
+
+        succeeded = False
+
+        def finish():
+            self.workers.discard(worker)
+            self._worker = None
+            if self._retired:
+                self.deleteLater()
+                return
+            self._sync_buttons()
+            if succeeded and after_success is not None:
+                after_success()
+
+        def success(result):
+            nonlocal succeeded
+            if self._retired:
+                return
+            loaded(result)
+            succeeded = True
+
+        worker.finished.connect(finish)
+        worker.finished.connect(worker.deleteLater)
+        worker.succeeded.connect(success)
+        worker.failed.connect(failed or (lambda error: self.status.setText(f"Не удалось загрузить данные: {error}")))
+        worker.start()
+
+    def retire(self):
+        self._retired = True
+        if self._worker is None:
+            self.deleteLater()
+
+    def _shift(self, days):
+        if self._worker is None:
+            self.start.setDate(self.start.date().addDays(days))
+            self.end.setDate(self.end.date().addDays(days))
+            self.refresh()
+
+    def refresh(self):
+        if self._worker is not None:
+            return
+        if self.personal:
+            self._run(self.server.department_my_tasks, self._display_personal)
+            return
+        first, last = self.start.date(), self.end.date()
+        if not 0 <= first.daysTo(last) <= 61:
+            self.status.setText("Выберите период от 1 до 62 дней.")
+            return
+        start = datetime.fromtimestamp(QDateTime(first, QTime(0, 0)).toMSecsSinceEpoch() / 1000, UTC)
+        end = datetime.fromtimestamp(QDateTime(last.addDays(1), QTime(0, 0)).toMSecsSinceEpoch() / 1000, UTC)
+        self.status.setText("Загрузка таймлайна…")
+        self._run(
+            lambda: self.server.department_timeline(start, end - timedelta(microseconds=1)),
+            lambda report: self._display(report, first, last),
+        )
+
+    def _display(self, report, first, last):
+        self.report, self._period = report, (first, last)
+        employees = report["employees"]
+        days = [first.addDays(i) for i in range(first.daysTo(last) + 1)]
+        self._cells = defaultdict(list)
+        all_tasks = defaultdict(list)
+        for task in report["tasks"]:
+            performer = task["performer_id"]
+            all_tasks[performer].append(task)
+            dates = defaultdict(list)
+            for event in task["events"]:
+                day = _local_day(event["at"])
+                dates[day].append((task, event))
+            plan_start = task["planned_start"]
+            plan_finish = task["planned_finish"]
+            if plan_start or plan_finish:
+                a, b = _local_day(plan_start or plan_finish), _local_day(plan_finish or plan_start)
+                for day in days:
+                    if a <= day <= b:
+                        dates[day].append((task, None))
+            for day, entries in dates.items():
+                self._cells[(performer, day)].extend(entries)
+
+        self._tasks_by_employee = all_tasks
+        self.timeline.blockSignals(True)
+        self.timeline.clear()
+        self.timeline.setRowCount(len(employees))
+        self.timeline.setColumnCount(len(days) + 1)
+        self.timeline.setHorizontalHeaderLabels(["Сотрудник", *(day.toString("dd.MM") for day in days)])
+        self.timeline.verticalHeader().hide()
+        header = self.timeline.horizontalHeader()
+        header.setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch if len(days) <= 7 else QHeaderView.ResizeMode.Interactive
+        )
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.timeline.setColumnWidth(0, 168)
+        for row, person in enumerate(employees):
+            self.timeline.setItem(row, 0, QTableWidgetItem(person["name"]))
+            for col, day in enumerate(days, 1):
+                entries = self._cells.get((person["id"], day), ())
+                if not entries:
+                    continue
+                actions = sum(event is not None for _, event in entries)
+                plans = len(entries) - actions
+                ordered = sorted(entries, key=lambda pair: pair[1]["at"] if pair[1] else "")
+                task, event = ordered[-1]
+                marker = datetime.fromisoformat(event["at"]).astimezone().strftime("%H:%M") if event else "План"
+                remaining = len(entries) - 1
+                suffix = f" +{remaining}" if remaining else ""
+                cell = QTableWidgetItem(f"{marker}{suffix}\n{task['title']}")
+                cell.setToolTip(
+                    f"Действия: {actions} · По плану: {plans}\n"
+                    + "\n".join(dict.fromkeys(task["title"] for task, _ in entries))
+                )
+                self.timeline.setItem(row, col, cell)
+        self.timeline.blockSignals(False)
+        self.status.setText(
+            f"{first.toString('dd.MM.yyyy')} — {last.toString('dd.MM.yyyy')} · Сотрудников: {len(employees)}"
+            if employees
+            else "В этом периоде нет сотрудников. Добавьте их через «Состав отдела»."
+        )
+        row, col = 0, 0
+        if self._key is not None:
+            person_id, day = self._key
+            row = next((i for i, person in enumerate(employees) if person["id"] == person_id), 0)
+            col = days.index(day) + 1 if day in days else 0
+        self.timeline.setCurrentCell(row, col)
+        self._select_cell(row, col)
+        selected_project = self.queue_project.currentData() if self.queue_project.count() else "*"
+        self.queue_project.blockSignals(True)
+        self.queue_project.clear()
+        self.queue_project.addItem("Все проекты", "*")
+        self.queue_project.addItem("Задачи отдела", None)
+        project_names = {
+            task["project_id"]: task["project_name"] for task in self._current_tasks() if task["project_id"]
+        }
+        for project_id, name in sorted(project_names.items(), key=lambda entry: entry[1].casefold()):
+            self.queue_project.addItem(name, project_id)
+        self.queue_project.setCurrentIndex(max(0, self.queue_project.findData(selected_project)))
+        self.queue_project.blockSignals(False)
+        self._fill_queue()
+        self._fill_calendar(days)
+        self._fill_load(first, last)
+        if self._pending_selection is not None:
+            task = next((t for t in self._current_tasks() if self._identity(t) == self._pending_selection), None)
+            self._pending_selection = None
+            if task is not None:
+                self._open_in_side(task)
+
+    def _display_personal(self, tasks):
+        previous = self._task_id(self.tasks.currentItem())
+        before = None if self.report is None else {self._identity(t) for t in self.report["tasks"]}
+        self.report = {"tasks": tasks, "members": []}
+        self._fill_tasks(tasks, previous)
+        new = sum(self._identity(task) not in before for task in tasks) if before is not None else 0
+        self.status.setText(f"Новые назначения: {new}" if new else f"Мои задачи отдела: {len(tasks)}")
+
+    @staticmethod
+    def _identity(task):
+        return task["plan_id"], task["item_id"]
+
+    def _task_id(self, item):
+        return self._identity(item.data(Qt.ItemDataRole.UserRole)) if item is not None else None
+
+    def _fill_tasks(self, tasks, selected=None):
+        self.tasks.clear()
+        for task in tasks:
+            item = QListWidgetItem(f"{task['title']}\n{task['project_name']} · {_STATES[task['state']]}")
+            item.setData(Qt.ItemDataRole.UserRole, task)
+            self.tasks.addItem(item)
+            if selected == self._identity(task):
+                self.tasks.setCurrentItem(item)
+
+    def _current_tasks(self):
+        if self.report is None:
+            return ()
+        return (
+            *self.report.get("queue", ()),
+            *(task for task in self.report["tasks"] if task["performer_id"] == task["current_performer_id"]),
+        )
+
+    def _fill_queue(self):
+        key = self.queue_filter.currentData()
+        names = {person["id"]: person["name"] for person in self.report["employees"]} if self.report else {}
+        current = self._current_tasks()
+        if key in {"queue", "outside"}:
+            tasks = (
+                [
+                    task
+                    for task in self.report.get("queue", ())
+                    if bool(task["current_performer_id"]) == (key == "outside")
+                ]
+                if self.report
+                else ()
+            )
+        elif key == "overdue":
+            tasks = [task for task in current if task["overdue"]]
+        elif key in {"no_due", "open"}:
+            tasks = [
+                task
+                for task in current
+                if task["state"] not in {"accepted", "cancelled", "recorded_completed"}
+                and (key == "open" or not task["planned_finish"])
+            ]
+        else:
+            tasks = [task for task in current if task["workflow_state"] == key]
+        project = self.queue_project.currentData()
+        search = self.queue_search.text().strip().casefold()
+        tasks = [
+            task
+            for task in tasks
+            if (self.queue_project.count() == 0 or project == "*" or task["project_id"] == project)
+            and (
+                not search
+                or search in task["title"].casefold()
+                or search in names.get(task["current_performer_id"], "").casefold()
+            )
+        ]
+        tasks.sort(
+            key=lambda task: (
+                not task["overdue"],
+                -task.get("priority", 0),
+                task["planned_finish"] is None,
+                task["planned_finish"] or "",
+                task["title"].casefold(),
+            )
+        )
+        self.queue.setRowCount(len(tasks))
+        for row, task in enumerate(tasks):
+            finish = task["planned_finish"]
+            priority = task.get("priority", 0)
+            assignee = names.get(
+                task["current_performer_id"], "Вне состава" if task["current_performer_id"] else "Не назначен"
+            )
+            values = (
+                task["title"],
+                task["project_name"],
+                assignee,
+                _STATES[task["state"]],
+                _stamp(datetime.fromisoformat(finish)) if finish else "—",
+                PRIORITIES[priority] if priority < len(PRIORITIES) else str(priority),
+            )
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setData(Qt.ItemDataRole.UserRole, task)
+                self.queue.setItem(row, col, item)
+
+    def _fill_calendar(self, days):
+        tasks = [
+            task
+            for task in self._current_tasks()
+            if (task["planned_start"] or task["planned_finish"])
+            and _local_day(task["planned_start"] or task["planned_finish"]) <= days[-1]
+            and _local_day(task["planned_finish"] or task["planned_start"]) >= days[0]
+        ]
+        names = {person["id"]: person["name"] for person in self.report["employees"]}
+        tasks.sort(key=lambda task: (names.get(task["current_performer_id"], ""), task["title"]))
+        represented = {task["current_performer_id"] for task in tasks}
+        empty_rows = [(identifier, name) for identifier, name in names.items() if identifier not in represented]
+        self.calendar.clearSpans()
+        self.calendar.clear()
+        self.calendar.setColumnCount(len(days) + 1)
+        self.calendar.setRowCount(len(tasks) + len(empty_rows))
+        self.calendar.setHorizontalHeaderLabels(["Сотрудник и задача", *(day.toString("dd.MM") for day in days)])
+        self.calendar.setColumnWidth(0, 248)
+        for col in range(1, len(days) + 1):
+            self.calendar.setColumnWidth(col, 105)
+        for row, task in enumerate(tasks):
+            who = names.get(task["current_performer_id"], "Без назначения")
+            name = QTableWidgetItem(f"{who} · {task['title']}")
+            name.setData(Qt.ItemDataRole.UserRole, task)
+            name.setData(Qt.ItemDataRole.UserRole + 1, task["current_performer_id"])
+            self.calendar.setItem(row, 0, name)
+            left = _local_day(task["planned_start"] or task["planned_finish"])
+            right = _local_day(task["planned_finish"] or task["planned_start"])
+            columns = [index for index, day in enumerate(days, 1) if left <= day <= right]
+            if columns:
+                bar = QTableWidgetItem(task["title"])
+                bar.setData(Qt.ItemDataRole.UserRole, task)
+                bar.setBackground(self.palette().brush(self.palette().ColorRole.Highlight))
+                bar.setForeground(self.palette().brush(self.palette().ColorRole.HighlightedText))
+                self.calendar.setItem(row, columns[0], bar)
+                if len(columns) > 1:
+                    self.calendar.setSpan(row, columns[0], 1, len(columns))
+        for row, (identifier, name) in enumerate(empty_rows, len(tasks)):
+            item = QTableWidgetItem(name)
+            item.setData(Qt.ItemDataRole.UserRole + 1, identifier)
+            self.calendar.setItem(row, 0, item)
+
+    def _move_calendar_task(self, row, col, to_row, to_col):
+        if self._worker is not None:
+            return
+        item, target = self.calendar.item(row, 0), self.calendar.item(to_row, 0)
+        if item is None or target is None:
+            return
+        task = item.data(Qt.ItemDataRole.UserRole)
+        if task["workflow_state"] in {"accepted", "cancelled"} or (row, col) == (to_row, to_col):
+            return
+        destination = target.data(Qt.ItemDataRole.UserRole + 1)
+        shifted = {**task, "current_performer_id": destination}
+        for key in ("schedule_start", "schedule_finish"):
+            value = task[key]
+            if value:
+                date = QDateTime.fromMSecsSinceEpoch(int(datetime.fromisoformat(value).timestamp() * 1000))
+                stamp = date.addDays(to_col - col)
+                shifted[key] = datetime.fromtimestamp(stamp.toMSecsSinceEpoch() / 1000, UTC).isoformat()
+        self._confirm_action(shifted, "schedule")
+
+    def _fill_load(self, first, last):
+        from kraken_manager.application.department_workload import load_by_employee
+
+        rows = load_by_employee(
+            self.report["tasks"],
+            self.report["employees"],
+            first.toPyDate(),
+            last.toPyDate(),
+        )
+        self.load.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            values = (
+                row["name"],
+                f"{row['planned']:.2f} ч",
+                "Не задано" if row["available"] is None else f"{row['available']:g} ч",
+                "—" if row["available"] is None else f"{max(0, row['planned'] - row['available']):g} ч",
+                str(row["without_estimate"]),
+                str(row["without_dates"]),
+                f"{row['actual']:.2f} ч",
+            )
+            for col, value in enumerate(values):
+                self.load.setItem(
+                    row_index, col, QTableWidgetItem(value.replace(".", ",") if col in {1, 2, 3, 6} else value)
+                )
+
+    def _select_cell(self, row, col, *_previous):
+        self.tasks.clear()
+        self.details.clear()
+        if self.report is None or not 0 <= row < len(self.report["employees"]):
+            self.selection.setText("Задачи сотрудника")
+            return
+        person = self.report["employees"][row]
+        day = self._period[0].addDays(col - 1) if col > 0 else None
+        self._key = (person["id"], day)
+        self.selection.setText(f"{person['name']} · {day.toString('dd.MM')}" if day else person["name"])
+        tasks = self._tasks_by_employee[person["id"]]
+        if day:
+            ids = {(task["plan_id"], task["item_id"]) for task, _ in self._cells[(person["id"], day)]}
+            tasks = [task for task in tasks if (task["plan_id"], task["item_id"]) in ids]
+        self._fill_tasks(tasks)
+        if not tasks:
+            self.details.setPlainText("Нет задач и записей за выбранный период.")
+
+    def _show_task(self, item, _previous):
+        self.action.clear()
+        self.project_button.hide()
+        if item is None:
+            self.details.clear()
+            self._sync_buttons()
+            return
+        task = item.data(Qt.ItemDataRole.UserRole)
+        self.project_button.setVisible(bool(task["project_id"]) and not self.personal)
+        self._fill_actions(task)
+        details = [task["title"], task["project_name"], _STATES[task["state"]]]
+        if task["note"]:
+            details += ["", task["note"]]
+        for key, label in (("planned_start", "Плановое начало"), ("planned_finish", "Плановый срок")):
+            if task[key]:
+                details.append(f"{label}: {_stamp(datetime.fromisoformat(task[key]))}")
+        if task["reported_hours"]:
+            hours = f"{task['reported_hours']:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+            details.append(f"Учтено за период: {hours} ч")
+        if task.get("blocking_reason"):
+            details.append(f"Причина блокировки: {task['blocking_reason']}")
+        if task.get("linked"):
+            details += ["", "Связанные работы Kraken"]
+            for entry in task["linked"]:
+                kind = {"order": "Задание", "review": "Проверка", "job": "Вычисление"}[entry["kind"]]
+                details.append(
+                    f"{kind} · {_linked_state(entry['state'])} · {_stamp(datetime.fromisoformat(entry['at']))}"
+                )
+        if task.get("comments"):
+            details += ["", "Комментарии"]
+            for comment in task["comments"]:
+                details += [
+                    f"{_stamp(datetime.fromisoformat(comment['at']))} · {comment['actor']}",
+                    comment["text"],
+                ]
+        day = self._key[1] if self._key else None
+        for event in sorted(task["events"], key=lambda data: data["at"]):
+            if day and _local_day(event["at"]) != day:
+                continue
+            at, recorded = datetime.fromisoformat(event["at"]), datetime.fromisoformat(event["recorded_at"])
+            label = _EVENTS.get(event["action"], "Изменена задача")
+            description = f"{_stamp(at)} · {label}"
+            if event["action"] != "manual_completed":
+                description += f" · {_STATES[event['state']]}"
+            if event["action"] == "log_time":
+                hours = f"{event['hours']:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+                description += f" · +{hours} ч"
+            if event["actor"]:
+                description += f"\nЗаписал: {event['actor']} · {_stamp(recorded)}"
+            if event.get("comment"):
+                description += f"\n{event['comment']}"
+            details += ["", description]
+        self.details.setPlainText("\n".join(details))
+
+    def _open_project_task(self):
+        item = self.tasks.currentItem()
+        if item is not None:
+            task = item.data(Qt.ItemDataRole.UserRole)
+            if task["project_id"]:
+                self.projectWorkRequested.emit(task["project_id"], task["plan_id"], task["item_id"])
+
+    def _fill_actions(self, task):
+        state = task["workflow_state"]
+        operations = []
+        if not self.personal and state not in {"accepted", "cancelled"}:
+            operations.append("schedule")
+        if task["current_performer_id"]:
+            if state in {"planned", "blocked"}:
+                operations.append("start")
+            if state in {"planned", "running"}:
+                operations.append("block")
+            if state == "running":
+                operations += ["submit", "log_time"]
+        if not self.personal:
+            if state == "in_review":
+                operations += ["accept", "return"]
+            if state not in {"accepted", "cancelled"}:
+                operations.append("cancel")
+                if task["project_id"]:
+                    operations.append("link")
+        if not task.get("plan_closed"):
+            operations.append("comment")
+        for operation in operations:
+            self.action.addItem(TASK_ACTIONS[operation], operation)
+        self._sync_buttons()
+
+    def _open_queue(self, row):
+        item = self.queue.item(row, 0)
+        if item is not None:
+            self._open_in_side(item.data(Qt.ItemDataRole.UserRole))
+
+    def _open_calendar(self, row, column):
+        item = self.calendar.item(row, 0)
+        if item is not None:
+            task = item.data(Qt.ItemDataRole.UserRole)
+            if task is None:
+                return
+            self._open_in_side(task)
+            if column > 0 and self.action.findData("schedule") >= 0:
+                self.action.setCurrentIndex(self.action.findData("schedule"))
+                self.run_action()
+
+    def _open_in_side(self, task):
+        self.views.setCurrentIndex(0)
+        self._key = None
+        self.selection.setText(task["project_name"])
+        self._fill_tasks([task], self._identity(task))
+
+    def run_action(self):
+        item = self.tasks.currentItem()
+        operation = self.action.currentData()
+        if item is None or operation is None:
+            return
+        task = item.data(Qt.ItemDataRole.UserRole)
+        if operation == "link":
+            available = {}
+            self._run(
+                lambda: self.server.department_execution_choices(task["project_id"]),
+                available.update,
+                after_success=lambda: self._confirm_action(task, operation, available),
+            )
+        else:
+            self._confirm_action(task, operation)
+
+    def _confirm_action(self, task, operation, choices=None):
+        dialog = DepartmentTaskActionDialog(self, task, operation, self.report["members"], choices)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            payload, key = dialog.payload(), str(uuid4())
+            if not self.personal:
+                self._pending_selection = self._identity(task)
+            self._mutation(lambda: self.server.department_task_command(payload, idempotency_key=key))
+
+    def edit_capacity(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Доступные часы")
+        form = QFormLayout(dialog)
+        employee = QComboBox()
+        for person in self.report["members"]:
+            employee.addItem(person["name"], person)
+        form.addRow("Сотрудник", employee)
+        known = QCheckBox("Могу указать доступное время")
+        hours = QDoubleSpinBox()
+        hours.setRange(0, 24)
+        hours.setSuffix(" ч")
+        known.toggled.connect(hours.setEnabled)
+        form.addRow(known, hours)
+        form.addRow(QLabel("На каждый рабочий день с понедельника по пятницу."))
+
+        def selected():
+            value = employee.currentData().get("capacity_hours")
+            known.setChecked(value is not None)
+            hours.setEnabled(known.isChecked())
+            hours.setValue(value if value is not None else 8)
+
+        employee.currentIndexChanged.connect(selected)
+        selected()
+        dialog_buttons(dialog, form, "Сохранить")
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            identifier = employee.currentData()["id"]
+            value = hours.value() if known.isChecked() else None
+            self._mutation(lambda: self.server.department_set_capacity(identifier, value))
+
+    def _mutation(self, call):
+        def saved(_result):
+            self.status.setText("Сохранено на сервере.")
+
+        self._run(
+            call, saved, lambda error: self.status.setText(f"Не удалось сохранить: {error}"), after_success=self.refresh
+        )
+
+    def edit_roster(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Состав отдела")
+        layout = QFormLayout(dialog)
+        action = QComboBox()
+        action.addItem("Добавить сотрудника", True)
+        action.addItem("Исключить сотрудника", False)
+        person = QComboBox()
+        person.setObjectName("departmentMemberChoice")
+        layout.addRow("Действие", action)
+        layout.addRow("Сотрудник", person)
+        buttons = dialog_buttons(dialog, layout, "Сохранить")
+
+        def populate():
+            person.clear()
+            for employee in self.report["candidates" if action.currentData() else "members"]:
+                person.addItem(employee["name"], employee["id"])
+            buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(person.count()))
+
+        action.currentIndexChanged.connect(populate)
+        populate()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            identifier, included = person.currentData(), action.currentData()
+            self._mutation(lambda: self.server.department_set_member(identifier, included))
+
+    def add_task(self):
+        dialog = NewDepartmentTaskDialog(self, self.report)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            payload, key = dialog.payload(), str(uuid4())
+            self._mutation(lambda: self.server.department_add_task(payload, idempotency_key=key))
+
+
+def _local_day(value: str) -> QDate:
+    day = datetime.fromisoformat(value).astimezone().date()
+    return QDate(day.year, day.month, day.day)
+
+
+def _linked_state(value: str) -> str:
+    return {
+        "issued": "Выдано",
+        "in_progress": "В работе",
+        "running": "В работе",
+        "returned": "Возвращено",
+        "completed": "Завершено",
+        "succeeded": "Завершено",
+        "accepted": "Принято",
+        "cancelled": "Отменено",
+        "failed": "Ошибка",
+        "queued": "В очереди",
+        "awaiting_acceptance": "На приёмке",
+        "changes_requested": "На доработке",
+        "partial": "Частично выполнено",
+    }.get(value, "Состояние уточняется")
+
+
+def install_personal_department(page, project_work, service, workers):
+    tabs = QTabWidget()
+    tabs.setObjectName("myWorkSections")
+    tabs.setTabBarAutoHide(True)
+    tabs.addTab(project_work, "Задания Kraken")
+    page.set_content(tabs)
+    refresh_personal_department(page, service, workers)
+
+
+def refresh_personal_department(page, service, workers):
+    from kraken_hub.presentation.qt.parts.my_work_panel import _load_on_first_show
+
+    tabs = page.findChild(QTabWidget, "myWorkSections") if page is not None else None
+    if tabs is None:
+        return
+    remote = getattr(service, "remote", None)
+    previous = tabs.widget(1)
+    if previous is not None:
+        if previous.server is remote:
+            return
+        tabs.removeTab(1)
+        previous.hide()
+        previous.retire()
+    if callable(getattr(remote, "department_my_tasks", None)):
+        panel = DepartmentPanel(remote, workers, personal=True)
+        _load_on_first_show(panel, panel.refresh)
+        tabs.addTab(panel, "Задачи отдела")

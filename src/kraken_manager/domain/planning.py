@@ -447,6 +447,11 @@ class WorkPlan:
             raise DomainValidationError("new work must be planned")
         return self._change(expected_revision, at, items=(*self.items, item))
 
+    def record_comment(self, item_id: str, *, expected_revision: int, at: datetime | None = None) -> WorkPlan:
+        """Advance the plan revision for a comment carried by the event."""
+        self.item(item_id)
+        return self._change(expected_revision, at)
+
     def apply_template(self, materialization, *, expected_revision: int, at: datetime | None = None) -> WorkPlan:
         from .planning_templates import TemplateMaterialization
 
@@ -547,6 +552,20 @@ class WorkPlan:
         if criteria is not None and any(c.satisfied for c in criteria):
             raise DomainValidationError("new criteria cannot carry acceptance evidence")
         return self._with_item(replace(item, **changes), expected_revision, at)
+
+    def redistribute(
+        self, item_id: str, assignment: WorkAssignment | None, estimate: WorkEstimate,
+        *, expected_revision: int, at: datetime | None = None, priority: int | None = None,
+    ) -> WorkPlan:
+        item = self.item(item_id)
+        if item.state in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}:
+            raise InvalidStateTransition("Завершённую или отменённую задачу нельзя перенести")
+        if assignment is None and item.state is not WorkItemState.PLANNED:
+            raise InvalidStateTransition("Без исполнителя можно оставить только запланированную задачу")
+        revised = replace(
+            item, assignment=assignment, estimate=estimate, priority=item.priority if priority is None else priority,
+        )
+        return self._with_item(revised, expected_revision, at)
 
     def move_item(
         self,

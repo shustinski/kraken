@@ -5,12 +5,14 @@ from uuid import uuid4
 from datetime import UTC, datetime
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QDialogButtonBox
+from PyQt6.QtWidgets import QApplication, QDialogButtonBox
 
 from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
 from kraken_manager.domain.planning import (
     AcceptanceCriterion, WorkAssignment, WorkItem, WorkPlan, WorkScope,
 )
+from kraken_manager.domain.work_reference import WorkReference
+from tests.test_work_planning_integration import setup_project
 
 
 def uid():
@@ -103,6 +105,45 @@ def create_plan_and_item(qtbot, dialog):
     dialog.performer.setCurrentIndex(1)
     dialog.criterion_description.setText("Reviewed against versioned artifact")
     click(qtbot, dialog, dialog.add_button)
+
+
+def test_matrix_task_saves_exact_frames_and_reopens_by_link(qtbot, tmp_path):
+    service, principal, project, layer, _ = setup_project(tmp_path)
+    plan = service.create_work_plan(
+        project_id=project.id, title="M1", principal=principal, idempotency_key="plan"
+    )
+    dialog = WorkPlanningDialog(
+        service, principal, project.id, matrix_scope=(layer.id, ((1, 1), (2, 1))),
+        language="English",
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    wait_done(qtbot, dialog)
+    assert not dialog.layer_ids.isEnabled()
+    dialog.item_title.setText("Trace selected frames")
+    click(qtbot, dialog, dialog.add_button)
+    item = dialog.selected_item()
+    assert item == service.get_work_plan(project.id, plan.id).items[0]
+    assert item.scope.layer_ids == (layer.id,)
+    assert item.scope.frame_ids == (project.frame_id_at(1, 1), project.frame_id_at(2, 1))
+    assert item.criteria[0].required
+    assert not dialog.matrix_scope_hint.isVisible()
+    click(qtbot, dialog, dialog.copy_work_link)
+    reference = WorkReference.parse(QApplication.clipboard().text())
+    assert reference == WorkReference(project.id, plan.id, item.id)
+    assert dialog.work_number.text() == reference.short_label
+
+    for item_id in (reference.item_id, uid()):
+        opened = WorkPlanningDialog(
+            service, principal, reference.project_id, initial_work=(reference.plan_id, item_id), language="English"
+        )
+        qtbot.addWidget(opened)
+        wait_done(qtbot, opened)
+        if item_id == item.id:
+            assert opened.selected_item() == item
+        else:
+            assert opened.selected_item() is None
+            assert opened.status.text() == "This work link is unavailable"
 
 
 def move(qtbot, dialog, state):

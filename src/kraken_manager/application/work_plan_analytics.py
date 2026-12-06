@@ -219,7 +219,11 @@ class WorkPlanAnalytics:
                         },
                     )
                     old = previous.get(item.id)
-                    if old != item:
+                    explicit_comment = (
+                        command.get("operation") == "record_comment"
+                        and command.get("arguments", {}).get("item_id") == item.id
+                    )
+                    if old != item or explicit_comment:
                         facts["changes"].append(
                             {
                                 "at": iso(at),
@@ -230,6 +234,18 @@ class WorkPlanAnalytics:
                                 "actor_id": field(actor, "principal_id"),
                                 "actor_name": field(actor, "display_name"),
                                 "operation": command.get("operation") or field(event, "event_type"),
+                                "performer_id": item.assignment.performer_id if item.assignment else None,
+                                "effort_delta": max(
+                                    0, item.progress.actual_effort_hours - (old.progress.actual_effort_hours if old else 0)
+                                ),
+                                "effective_at": iso(timestamp(field(event, "effective_at")))
+                                if field(event, "effective_at") else None,
+                                "department_note": payload.get("department_note")
+                                if command.get("arguments", {}).get("item_id") == item.id else None,
+                                "department_setup": bool(payload.get("department_setup")),
+                                "department_completed": bool(payload.get("department_completed")),
+                                "department_action": payload.get("department_action"),
+                                "department_comment": payload.get("department_comment"),
                             }
                         )
                         facts["event_ids"].append(event_id)
@@ -293,6 +309,7 @@ class WorkPlanAnalytics:
                         "plan_id": plan.id,
                         "plan_title": plan.title,
                         "plan_revision": plan.revision,
+                        "plan_state": str(plan.state),
                         "item_id": item.id,
                         "title": item.title,
                         "parent_id": item.parent_id,

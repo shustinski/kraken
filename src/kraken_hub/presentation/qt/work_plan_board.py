@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from PyQt6.QtCore import QDateTime, Qt, pyqtSignal
 from kraken_core.settings import QSettings
 from PyQt6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDateTimeEdit,
@@ -39,6 +40,7 @@ from math import isfinite
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 from kraken_manager.application.errors import NotFoundError
+from kraken_manager.domain.work_reference import WorkReference
 from kraken_manager.infrastructure.reports import ReportService
 from kraken_manager.infrastructure.reports.work_plans import WORK_PLAN_METRICS
 
@@ -179,7 +181,7 @@ class WorkPlanBoardWidget(QWidget):
         workload_layout.addLayout(row)
         self.search = QLineEdit()
         self.search.setPlaceholderText(
-            self._t("Поиск карточек: название, причина блокировки", "Find cards: title, blocking reason")
+            self._t("Поиск: номер, название, причина блокировки", "Search by number, title, or blocking reason")
         )
         self.search.textChanged.connect(self._render_board)
         filters_layout.addWidget(self.search)
@@ -331,6 +333,9 @@ class WorkPlanBoardWidget(QWidget):
         self.open_button = QPushButton(self._t("Открыть работу", "Open work"))
         self.open_button.clicked.connect(lambda: self._activate(self._selected_task))
         details_layout.addWidget(self.open_button)
+        self.copy_link_button = QPushButton(self._t("Копировать ссылку", "Copy work link"))
+        self.copy_link_button.clicked.connect(self._copy_link)
+        details_layout.addWidget(self.copy_link_button)
         self._selected_task = None
         splitter.addWidget(details)
         splitter.setStretchFactor(0, 3)
@@ -753,7 +758,8 @@ class WorkPlanBoardWidget(QWidget):
                 search
                 and search
                 not in (
-                    row["title"] + " " + (row["blocking_reason"] or "") + " " + " / ".join(row["hierarchy"])
+                    " ".join((self._reference(row).short_label, row["title"], row["blocking_reason"] or "",
+                              " / ".join(row["hierarchy"])))
                 ).casefold()
             ):
                 continue
@@ -837,6 +843,7 @@ class WorkPlanBoardWidget(QWidget):
         self._selected_task = row
         performer = self._performer_names.get(row["performer_id"], self._t("Не назначен", "Unassigned"))
         values = (
+            (self._t("Номер", "Number"), self._reference(row).short_label),
             (self._t("Состояние", "State"), self._state(row["state"])),
             (self._t("Причина блокировки", "Blocking reason"), row["blocking_reason"]),
             (self._t("Исполнитель", "Performer"), performer),
@@ -857,6 +864,14 @@ class WorkPlanBoardWidget(QWidget):
         )
         for criterion in row["criteria"]:
             html += f"<p>{'✓' if criterion['satisfied'] else '○'} {escape(criterion['description'])}</p>"
+        comments = [change for change in row["changes"] if change["operation"] == "record_comment"]
+        if comments:
+            html += f"<h4>{self._t('Комментарии', 'Comments')}</h4>"
+            for comment in comments:
+                who = escape(comment["actor_name"] or self._format(None))
+                at = escape(self._local_time(comment["at"]))
+                body = escape(comment["department_comment"]).replace("\n", "<br>")
+                html += f"<p><b>{who} · {at}</b><br>{body}</p>"
         self.details.setHtml(html)
         self.changes.setRowCount(len(row["changes"]))
         for r, change in enumerate(row["changes"]):
@@ -869,6 +884,13 @@ class WorkPlanBoardWidget(QWidget):
             ):
                 self.changes.setItem(r, col, QTableWidgetItem(value))
         self.detail_panel.show()
+
+    def _reference(self, row) -> WorkReference:
+        return WorkReference(self.report["project_id"], row["plan_id"], row["item_id"])
+
+    def _copy_link(self):
+        if self._selected_task and self.report and self.report["project_id"] == self.project.currentData():
+            QApplication.clipboard().setText(str(self._reference(self._selected_task)))
 
     def _activate(self, row):
         if row and self.report and self.report["project_id"] == self.project.currentData():
@@ -1005,7 +1027,11 @@ def install_works_page(shell, service, principal, background_workers):
     if page is None or not hasattr(service, "work_plan_analytics"):
         return
     board = WorkPlanBoardWidget(service, principal, background_workers=background_workers, refresh_on_init=False)
-    page.set_content(board)
+    sections = QTabWidget()
+    sections.setObjectName("worksSections")
+    sections.setTabBarAutoHide(True)
+    sections.addTab(board, "По проектам")
+    page.set_content(sections)
     _load_on_first_show(board, board.refresh)
 
     def open_plans(project_id, initial_work=None):
@@ -1026,6 +1052,35 @@ def install_works_page(shell, service, principal, background_workers):
     board.workItemActivated.connect(
         lambda plan_id, item_id: open_plans(board.project.currentData(), (plan_id, item_id))
     )
+    sections.open_department_project_work = lambda project_id, plan_id, item_id: open_plans(project_id, (plan_id, item_id))
+    refresh_works_department(shell, service, background_workers)
+
+
+def refresh_works_department(shell, service, background_workers):
+    from kraken_hub.presentation.qt.department_panel import DepartmentPanel
+    from kraken_hub.presentation.qt.parts.my_work_panel import _load_on_first_show
+    from kraken_manager.domain.identity import SystemRole
+
+    page = shell.page("works")
+    sections = page.findChild(QTabWidget, "worksSections") if page is not None else None
+    if sections is None:
+        return
+    remote = getattr(service, "remote", None)
+    account = getattr(getattr(remote, "auth", None), "principal", None)
+    admin = account is not None and SystemRole.SERVER_ADMIN in account.system_roles
+    previous = sections.widget(0)
+    if isinstance(previous, DepartmentPanel):
+        if admin and previous.server is remote:
+            return
+        sections.removeTab(0)
+        previous.hide()
+        previous.retire()
+    if admin:
+        department = DepartmentPanel(remote, background_workers)
+        department.projectWorkRequested.connect(sections.open_department_project_work)
+        _load_on_first_show(department, department.refresh)
+        sections.insertTab(0, department, "Отдел")
+        sections.setCurrentWidget(department)
 
 
 class WorkPlanBoardDialog(QDialog):

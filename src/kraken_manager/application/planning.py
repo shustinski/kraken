@@ -38,7 +38,12 @@ PLAN_COMMAND_PERMISSIONS = {
     "move_item": Permission.ASSIGN_WORK,
     "satisfy_criterion": Permission.ACCEPT_REVIEW,
 }
-PLAN_EVENT_TYPES = ("work_plan.created", *(f"work_plan.{op}" for op in PLAN_COMMAND_PERMISSIONS))
+PLAN_EVENT_TYPES = (
+    "work_plan.created",
+    "work_plan.redistribute",
+    "work_plan.record_comment",
+    *(f"work_plan.{op}" for op in PLAN_COMMAND_PERMISSIONS),
+)
 
 
 class WorkPlanningService:

@@ -100,25 +100,45 @@ class ConstructionMixin:
         )
         self._quality_dialog.show()
 
-    def open_work_planning(self) -> None:
+    def open_work_planning(self, *, matrix_scope=None, reference=None) -> None:
         from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
 
-        project_id = self._project_id
+        project_id = reference.project_id if reference else self._project_id
         if project_id is None:
             self.shell.statusBar().showMessage("Откройте проект для планирования работ", 6000)
             return
         dialog = getattr(self, "_work_planning_dialog", None)
         if dialog is not None:
             if dialog._worker is not None:
-                dialog.show()
-                dialog.raise_()
-                return
-            dialog.close()
+                if matrix_scope is None and reference is None:
+                    dialog.show()
+                    dialog.raise_()
+                    return
+                # Keep the running request alive and open the explicitly requested card or new draft.
+            else:
+                dialog.close()
         self._work_planning_dialog = WorkPlanningDialog(
             self.service, self.session.principal, str(project_id), self.shell,
             background_workers=self._background_workers,
+            initial_work=(reference.plan_id, reference.item_id) if reference else None,
+            matrix_scope=matrix_scope,
         )
         self._work_planning_dialog.show()
+
+    def open_work_reference(self) -> None:
+        from PyQt6.QtWidgets import QInputDialog
+
+        from kraken_manager.domain.work_reference import WorkReference
+
+        value, accepted = QInputDialog.getText(self.shell, "Открыть задачу", "Ссылка на задачу Kraken")
+        if not accepted:
+            return
+        try:
+            reference = WorkReference.parse(value)
+        except ValueError as exc:
+            self._error(str(exc))
+            return
+        self.open_work_planning(reference=reference)
 
     def __init__(
         self,
@@ -189,6 +209,7 @@ class ConstructionMixin:
         self.shell.thumbnailsRequested.connect(self.generate_thumbnails)
         self.shell.cziViewerRequested.connect(self.open_czi_viewer)
         self.shell.workPlanningRequested.connect(self.open_work_planning)
+        self.shell.workReferenceRequested.connect(self.open_work_reference)
         self.shell.multilayerRequested.connect(self.open_multilayer)
         self.shell.electricalRequested.connect(self.open_electrical)
         self.shell.qualityRequested.connect(self.open_quality)

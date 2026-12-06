@@ -1,0 +1,91 @@
+"""Administrator-only department routes."""
+
+from datetime import datetime
+from uuid import UUID
+
+from kraken_manager.domain.identity import SystemRole
+from kraken_manager.domain.roles import current_acting_role
+from kraken_server.interface.http.context import HttpContext
+from kraken_server.interface.http.prefix import API_PREFIX
+from kraken_server.interface.session import SessionPrincipal
+from kraken_server.services import ConflictError, ForbiddenError, ValidationError
+
+
+def register(ctx: HttpContext) -> None:
+    prefix = f"{API_PREFIX}/department"
+    backend = ctx.backend
+    Depends = ctx.Depends
+    Header = ctx.Header
+
+    def capability():
+        if not hasattr(backend, "department_timeline"):
+            raise ConflictError("Для управления отделом требуется постоянное хранилище сервера")
+
+    def is_admin(subject):
+        return SystemRole.SERVER_ADMIN in ctx.system_roles(subject) and current_acting_role() in {None, "admin"}
+
+    def require_admin(subject: SessionPrincipal) -> SessionPrincipal:
+        if not is_admin(subject):
+            raise ForbiddenError("Управление отделом доступно администратору сервера")
+        capability()
+        return subject
+
+    def reader(subject: SessionPrincipal = Depends(ctx.principal)) -> SessionPrincipal:
+        return require_admin(subject)
+
+    def writer(subject: SessionPrincipal = Depends(ctx.shared_mutation_actor)) -> SessionPrincipal:
+        return require_admin(subject)
+
+    @ctx.app.get(f"{prefix}/timeline")
+    def timeline(start: datetime, end: datetime, subject: SessionPrincipal = Depends(reader)):
+        return backend.department_timeline(subject.principal_id, start, end)
+
+    @ctx.app.put(f"{prefix}/members/{{performer_id}}", status_code=204)
+    def change_membership(performer_id: UUID, payload: dict, subject: SessionPrincipal = Depends(writer)):
+        if set(payload) != {"included"} or not isinstance(payload["included"], bool):
+            raise ValidationError("Укажите, входит ли сотрудник в отдел")
+        backend.department_set_member(subject.principal_id, str(performer_id), payload["included"])
+
+    @ctx.app.post(f"{prefix}/tasks", status_code=201)
+    def add_task(
+        payload: dict,
+        subject: SessionPrincipal = Depends(writer),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        if payload.get("project_id") is not None and not ctx.has_project_access(str(payload["project_id"]), subject):
+            raise ForbiddenError("Нет доступа к выбранному проекту")
+        return backend.department_add_task(
+            payload, ctx.command_context(subject, idempotency_key, None, revision_required=False)
+        )
+
+    @ctx.app.get(f"{prefix}/my-tasks")
+    def my_tasks(subject: SessionPrincipal = Depends(ctx.principal)):
+        capability()
+        return backend.department_my_tasks(subject.principal_id)
+
+    @ctx.app.put(f"{prefix}/members/{{performer_id}}/capacity", status_code=204)
+    def capacity(performer_id: UUID, payload: dict, subject: SessionPrincipal = Depends(writer)):
+        if set(payload) != {"hours"}:
+            raise ValidationError("Укажите доступные часы в рабочий день")
+        backend.department_set_capacity(subject.principal_id, str(performer_id), payload["hours"])
+
+    @ctx.app.post(f"{prefix}/tasks/commands")
+    def task_command(
+        payload: dict,
+        subject: SessionPrincipal = Depends(ctx.shared_mutation_actor),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ):
+        capability()
+        if payload.get("project_id") is not None and not ctx.has_project_access(str(payload["project_id"]), subject):
+            raise ForbiddenError("Нет доступа к выбранному проекту")
+        return backend.department_task_command(
+            payload,
+            ctx.command_context(subject, idempotency_key, None, revision_required=False),
+            manager=is_admin(subject),
+        )
+
+    @ctx.app.get(f"{prefix}/projects/{{project_id}}/execution-choices")
+    def execution_choices(project_id: UUID, subject: SessionPrincipal = Depends(reader)):
+        if not ctx.has_project_access(str(project_id), subject):
+            raise ForbiddenError("Нет доступа к выбранному проекту")
+        return backend.department_execution_choices(str(project_id), subject.principal_id)

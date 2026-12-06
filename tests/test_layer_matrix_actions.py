@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 pytest.importorskip("PyQt6")
@@ -8,6 +10,7 @@ from PyQt6.QtWidgets import QApplication
 
 from kraken_core.frame_matrix.qt import FrameContext, FrameMatrixWidget, FrameRect, FrameSelection
 from kraken_hub.presentation.qt.layer_matrix import LayerFrameMatrixWidget
+from kraken_hub.presentation.qt.parts.show_matrix_context_menu import ShowMatrixContextMenuMixin
 
 
 @pytest.fixture(scope="module")
@@ -58,6 +61,7 @@ def test_multi_frame_selection_hides_frame_properties(qapp):
         ("export_files", "Выгрузить файлы выбранных кадров (3)…"),
         ("open_in_contour", "Открыть в Contour"),
         ("assign_work", "Выдать работу…"),
+        ("create_planned_work", "Создать задачу по выбранным кадрам…"),
     ]
 
 
@@ -69,6 +73,26 @@ def test_assign_work_and_vector_properties_follow_host(qapp):
         "export_files",
         "open_in_contour",
         "assign_work",
+        "create_planned_work",
         "vector_properties",
         "frame_properties",
     ]
+
+
+def test_create_work_action_uses_context_selection_and_checks_permission(qapp):
+    scopes = []
+    errors = []
+    host = ShowMatrixContextMenuMixin()
+    host._project_id = "project"
+    host._workspace = SimpleNamespace(_selected_layer_id="layer")
+    host._has_permission = lambda _: False
+    host._error = errors.append
+    host.open_work_planning = lambda *, matrix_scope: scopes.append(matrix_scope)
+    view = LayerFrameMatrixWidget(4, 4)
+    selection = FrameSelection((FrameRect(1, 1, 2, 1), FrameRect(4, 4, 4, 4)))
+    context = FrameContext(1, 1, view.cell_data(1, 1), selection)
+    host._on_matrix_frame_action("create_planned_work", context)
+    assert errors and not scopes
+    host._has_permission = lambda _: True
+    host._on_matrix_frame_action("create_planned_work", context)
+    assert scopes == [("layer", ((1, 1), (2, 1), (4, 4)))]

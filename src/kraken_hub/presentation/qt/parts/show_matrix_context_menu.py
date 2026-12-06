@@ -36,6 +36,8 @@ class ShowMatrixContextMenuMixin:
             self._open_selected_frames_in_contour(context)
         elif action_id == "assign_work":
             self.send_selection_for_review()
+        elif action_id == "create_planned_work":
+            self._create_work_for_matrix_selection(context)
         elif action_id == "frame_properties":
             workspace = self._workspace
             if workspace is not None:
@@ -45,6 +47,23 @@ class ShowMatrixContextMenuMixin:
             vector_file = self.vector_file_for(context.x, context.y)
             if vector_file is not None:
                 self._show_frame_file_properties(*vector_file)
+
+    def _create_work_for_matrix_selection(self, context) -> None:
+        workspace = self._workspace
+        if not self.can_assign_work() or workspace is None:
+            self._error("Для создания задачи нужны права на назначение работ.")
+            return
+        layer_id = getattr(workspace, "_selected_layer_id", None)
+        if not layer_id:
+            self._error("Выберите слой для задачи.")
+            return
+        try:
+            selection = tuple(context.selection.coordinates(maximum=10_000))
+        except ValueError as exc:
+            self._error(str(exc))
+            return
+        if selection:
+            self.open_work_planning(matrix_scope=(str(layer_id), selection))
 
     def _open_selected_frames_in_contour(self, context) -> None:
         workspace = self._workspace

@@ -175,10 +175,13 @@ class WorkPlanBoardWidget(QWidget):
         self.capacity.setSpecialValueText(self._t("Не задана", "Unknown"))
         self.set_capacity = QPushButton(self._t("Сохранить часы", "Save hours"))
         self.set_capacity.clicked.connect(self._set_capacity)
+        self.preview_capacity = QPushButton(self._t("Оценить сценарий", "Preview scenario"))
+        self.preview_capacity.clicked.connect(self._preview_capacity)
         row.addWidget(QLabel(self._t("Доступно часов в день", "Available hours per day")))
         row.addWidget(self.capacity_performer)
         row.addWidget(self.capacity)
         row.addWidget(self.set_capacity)
+        row.addWidget(self.preview_capacity)
         workload_layout.addLayout(row)
         self.search = QLineEdit()
         self.search.setPlaceholderText(
@@ -346,6 +349,11 @@ class WorkPlanBoardWidget(QWidget):
         self.forecast = QLabel()
         self.forecast.setWordWrap(True)
         workload_layout.addWidget(self.forecast)
+        self.scenario = QLabel()
+        self.scenario.setWordWrap(True)
+        self.scenario.setTextFormat(Qt.TextFormat.PlainText)
+        self.scenario.hide()
+        workload_layout.addWidget(self.scenario)
         self.status = QLabel()
         self.status.setWordWrap(True)
         root.addWidget(self.status)
@@ -607,6 +615,7 @@ class WorkPlanBoardWidget(QWidget):
         self.project.blockSignals(False)
         self.project.setEnabled(self._fixed_project is None)
         self.report = report
+        self.scenario.hide()
         if report is None:
             self._close_details()
             self.empty_message.setText(self._t("Нет доступных проектов", "No projects available"))
@@ -964,7 +973,45 @@ class WorkPlanBoardWidget(QWidget):
             self.show_task(card)
 
     def _capacity_selected(self):
-        self.capacity.setValue(self._capacities.get(self.capacity_performer.currentData(), 0))
+        identifier = self.capacity_performer.currentData()
+        self.capacity.setValue(self._capacities.get(identifier, 0))
+        self.preview_capacity.setEnabled(bool(identifier and self.report))
+        self.scenario.hide()
+
+    def _preview_capacity(self):
+        report = self.report
+        identifier = self.capacity_performer.currentData()
+        if not report or not identifier or report["project_id"] != self.project.currentData():
+            return
+        capacities = dict(self._capacities)
+        hours = self.capacity.value()
+        if hours:
+            capacities[identifier] = hours
+        else:
+            capacities.pop(identifier, None)
+        request = {key: datetime.fromisoformat(report[key]) for key in ("as_of", "start", "end")}
+        request.update(report["filters"], capacity_by_performer=capacities)
+        person = self.capacity_performer.currentText()
+        self.scenario.hide()
+
+        def loaded(result):
+            def finish(data):
+                value = data["forecast"]["execution_finish_at"]
+                return self._local_time(value) if value else self._t("Нет данных", "Unknown")
+
+            available = (
+                self._t(f"{hours:g} ч/день", f"{hours:g} h/day")
+                if hours else self._t("доступные часы не заданы", "no declared hours")
+            )
+            self.scenario.setText(self._t(
+                f"Сценарий для {person} · {available}. Срок {finish(report)} → {finish(result)}",
+                f"Scenario for {person} · {available}. Finish {finish(report)} → {finish(result)}",
+            ))
+            self.scenario.show()
+
+        self._run(lambda: self.service.work_plan_analytics(
+            report["project_id"], principal=self.principal, **request,
+        ), loaded)
 
     def _set_capacity(self):
         identifier = self.capacity_performer.currentData()

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from uuid import uuid4
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QDateTime, Qt
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDateTimeEdit,
     QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
@@ -87,6 +90,17 @@ class WorkPlanningDialog(QDialog):
         self.board_button = self._button(row, "Доска и аналитика", "Board and analytics", self.open_board)
         self.board_button.setEnabled(hasattr(service, "work_plan_analytics"))
         layout.addLayout(row)
+        structure = QHBoxLayout()
+        self.dependency_button = self._button(
+            structure, "Добавить зависимость…", "Add dependency…", self._add_dependency,
+        )
+        self.milestone_button = self._button(
+            structure, "Добавить веху…", "Add milestone…", self._add_milestone,
+        )
+        self.structure_summary = QLabel()
+        self.structure_summary.setWordWrap(True)
+        structure.addWidget(self.structure_summary, 1)
+        layout.addLayout(structure)
         row = QHBoxLayout()
         self.templates = QComboBox()
         self.templates.setObjectName("workTemplates")
@@ -431,6 +445,9 @@ class WorkPlanningDialog(QDialog):
             self.summary.setText(self._t("Создайте план восстановления", "Create a recovery plan"))
         self.items.blockSignals(False)
         terminal = not plan or plan.state in {WorkPlanState.COMPLETED, WorkPlanState.CANCELLED}
+        self.dependency_button.setEnabled(not terminal and len(plan.items) >= 2)
+        self.milestone_button.setEnabled(not terminal and bool(plan.items))
+        self._show_structure(plan)
         for button in (self.add_button, self.assign_button, self.baseline_button, self.cancel_button):
             button.setEnabled(not terminal)
         self.apply_template_button.setEnabled(not terminal and self.templates.currentData() is not None)
@@ -444,6 +461,94 @@ class WorkPlanningDialog(QDialog):
             key = self.items.item(row, 0).data(Qt.ItemDataRole.UserRole)
             return next((item for item in self.plan.items if item.id == key), None)
         return None
+
+    def _show_structure(self, plan):
+        details = []
+        summary = []
+        if plan and plan.dependencies:
+            names = {item.id: item.title for item in plan.items}
+            details += [f"{names[edge.predecessor_id]} → {names[edge.successor_id]}" for edge in plan.dependencies]
+            summary.append(self._t(f"Зависимостей {len(plan.dependencies)}", f"Dependencies {len(plan.dependencies)}"))
+        if plan and plan.milestones:
+            for milestone in plan.milestones:
+                reached = plan.milestone_reached(milestone.id)
+                details.append(f"{'✓' if reached else '○'} {milestone.title}")
+            reached_count = sum(plan.milestone_reached(m.id) for m in plan.milestones)
+            ratio = f"{reached_count}/{len(plan.milestones)}"
+            summary.append(self._t(f"Вехи {ratio}", f"Milestones {ratio}"))
+        self.structure_summary.setText(" · ".join(summary))
+        self.structure_summary.setToolTip("\n".join(details))
+
+    def _structure_editor(self, ru, en):
+        editor = QDialog(self)
+        editor.setWindowTitle(self._t(ru, en))
+        form = QFormLayout(editor)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(editor.accept)
+        buttons.rejected.connect(editor.reject)
+        return editor, form, buttons
+
+    def _add_dependency(self):
+        editor, form, buttons = self._structure_editor("Добавить зависимость", "Add dependency")
+        predecessor, successor = QComboBox(), QComboBox()
+        for task in self.plan.items:
+            label = f"{WorkReference(self.project_id, self.plan.id, task.id).short_label} · {task.title}"
+            predecessor.addItem(label, task.id)
+            successor.addItem(label, task.id)
+        successor.setCurrentIndex(1)
+        form.addRow(self._t("Сначала выполнить", "Complete first"), predecessor)
+        form.addRow(self._t("Затем начать", "Start afterward"), successor)
+        form.addRow(buttons)
+        save = buttons.button(QDialogButtonBox.StandardButton.Save)
+
+        def update():
+            save.setEnabled(predecessor.currentData() != successor.currentData())
+
+        predecessor.currentIndexChanged.connect(update)
+        successor.currentIndexChanged.connect(update)
+        if editor.exec() == QDialog.DialogCode.Accepted:
+            self._mutate("add_dependency", {"dependency": {
+                "predecessor_id": predecessor.currentData(),
+                "successor_id": successor.currentData(),
+            }})
+        editor.deleteLater()
+
+    def _add_milestone(self):
+        editor, form, buttons = self._structure_editor("Добавить веху", "Add milestone")
+        title = QLineEdit()
+        tasks = QListWidget()
+        for work in self.plan.items:
+            row = QListWidgetItem(work.title)
+            row.setData(Qt.ItemDataRole.UserRole, work.id)
+            row.setCheckState(Qt.CheckState.Unchecked)
+            tasks.addItem(row)
+        dated = QCheckBox(self._t("Плановый срок", "Target date"))
+        deadline = QDateTimeEdit(QDateTime.currentDateTime())
+        deadline.setCalendarPopup(True)
+        deadline.setEnabled(False)
+        dated.toggled.connect(deadline.setEnabled)
+        form.addRow(self._t("Название", "Title"), title)
+        form.addRow(self._t("Задачи вехи", "Milestone tasks"), tasks)
+        form.addRow(dated, deadline)
+        form.addRow(buttons)
+        save = buttons.button(QDialogButtonBox.StandardButton.Save)
+
+        def selected():
+            return [tasks.item(i).data(Qt.ItemDataRole.UserRole) for i in range(tasks.count())
+                    if tasks.item(i).checkState() == Qt.CheckState.Checked]
+
+        def update():
+            save.setEnabled(bool(title.text().strip() and selected()))
+
+        title.textChanged.connect(update)
+        tasks.itemChanged.connect(update)
+        update()
+        if editor.exec() == QDialog.DialogCode.Accepted:
+            data = {"title": title.text().strip(), "item_ids": selected()}
+            if dated.isChecked():
+                data["due_at"] = datetime.fromtimestamp(deadline.dateTime().toMSecsSinceEpoch() / 1000, UTC).isoformat()
+            self._mutate("add_milestone", {"milestone": data})
+        editor.deleteLater()
 
     def _state_label(self, state):
         ru = {

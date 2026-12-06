@@ -174,6 +174,13 @@ def test_board_capacity_and_xlsx_export_use_real_services_in_background(qtbot, t
     wait_board(qtbot, widget)
     assert widget.report["workload"][0]["capacity_hours_per_calendar_day"] == 6
     assert "Unknown" in widget.forecast.text()
+    report = widget.report
+    widget.capacity.setValue(9)
+    qtbot.mouseClick(widget.preview_capacity, Qt.MouseButton.LeftButton)
+    wait_board(qtbot, widget)
+    assert widget.report is report
+    assert widget._capacity_preferences()[performer.id] == 6
+    assert "9" in widget.scenario.text() and "Unknown" in widget.scenario.text()
     output = tmp_path / "board.xlsx"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(output), "XLSX"))
     widget.findChild(QPushButton, "workBoardExport").menu().actions()[1].trigger()

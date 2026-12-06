@@ -10,16 +10,17 @@ from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from datetime import datetime
 from enum import Enum
+from uuid import UUID, uuid5
 
 from kraken_manager.application.authorization import AuthorizationPolicy
 from kraken_manager.application.errors import ConcurrencyError, ConflictError, NotFoundError
 from kraken_manager.application.ports import EventStore, StorageProfile
 from kraken_manager.domain.events import ActorSnapshot, EventEnvelope
 from kraken_manager.domain.identity import Permission, Principal, ProjectRole
-from kraken_manager.domain.planning import PlanRevisionConflict, WorkItem, WorkItemKind, WorkPlan
+from kraken_manager.domain.planning import PlanRevisionConflict, WorkItem, WorkItemKind, WorkPlan, WorkScope
 from kraken_manager.domain.work_orders import WorkOrder
-from kraken_manager.domain.workflows import PluginJob
-from kraken_manager.domain.common import DomainValidationError
+from kraken_manager.domain.workflows import PluginJob, PluginJobState
+from kraken_manager.domain.common import DomainValidationError, validate_uuid
 
 
 # Explicit command allowlist also fixes the permission independently of
@@ -27,6 +28,7 @@ from kraken_manager.domain.common import DomainValidationError
 PLAN_COMMAND_PERMISSIONS = {
     "add_item": Permission.ASSIGN_WORK,
     "duplicate_item": Permission.ASSIGN_WORK,
+    "add_failed_job": Permission.ASSIGN_WORK,
     "apply_template": Permission.ASSIGN_WORK,
     "revise_item": Permission.ASSIGN_WORK,
     "assign": Permission.ASSIGN_WORK,
@@ -231,7 +233,10 @@ class WorkPlanningService:
             args["work_order_id"] = order.id if order else None
             args["plugin_job_id"] = job.id if job else None
         try:
-            changed = getattr(plan, operation)(expected_revision=expected_revision, **args)
+            changed = (
+                self._add_failed_job(plan, expected_revision, **args) if operation == "add_failed_job"
+                else getattr(plan, operation)(expected_revision=expected_revision, **args)
+            )
         except PlanRevisionConflict as exc:
             raise ConcurrencyError(str(exc)) from exc
         if changed == plan:
@@ -241,6 +246,33 @@ class WorkPlanningService:
         # writers; the in-memory revision check alone is deliberately insufficient.
         self.events.append(event.stream_id, expected_revision=plan.revision + 1, events=(event,))
         return changed
+
+    def _add_failed_job(self, plan: WorkPlan, expected_revision: int, job_id: str, title: str) -> WorkPlan:
+        identifier = validate_uuid(job_id)
+        job = self.projections.get_plugin_job(identifier) if self.projections is not None else None
+        if job is None or job.project_id != plan.project_id:
+            raise NotFoundError("Вычисление не относится к выбранному проекту")
+        existing = next((item for item in plan.items if identifier in item.plugin_job_ids), None)
+        if existing is not None:
+            return plan
+        if job.state not in {PluginJobState.FAILED, PluginJobState.RECOVERY_REQUIRED}:
+            raise DomainValidationError("Задачу по сбою можно создать только для вычисления с ошибкой")
+        project = self.projections.get_project(plan.project_id)
+        layer = self.projections.get_layer(job.layer_id)
+        if project is None or layer is None or layer.project_id != plan.project_id or str(layer.state) == "archived":
+            raise DomainValidationError("Слой исходного вычисления недоступен")
+        frames = ()
+        if job.selection.cardinality() <= 10_000:
+            frames = tuple(project.frame_id_at(cell.x, cell.y) for cell in job.selection.iter_coordinates())
+        item = WorkItem(
+            id=str(uuid5(UUID(plan.id), f"failed-job:{identifier}")),
+            title=title,
+            kind=WorkItemKind.DEFECT,
+            scope=WorkScope(layer_ids=(job.layer_id,), frame_ids=frames),
+            plugin_job_ids=(identifier,),
+            description="Проверить ошибку связанного вычисления и записать результат проверки.",
+        )
+        return plan.add_item(item, expected_revision=expected_revision)
 
     @staticmethod
     def validate_execution_reference(

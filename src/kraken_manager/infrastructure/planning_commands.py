@@ -43,6 +43,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
     allowed = {
         "add_item": {"item"},
         "duplicate_item": {"item_id", "title"},
+        "add_failed_job": {"job_id", "title"},
         "apply_template": {"template_id", "version", "scope", "assignments"},
         "revise_item": {"item_id", "title", "scope", "estimate", "priority", "criteria", "kind", "description"},
         "assign": {"item_id", "assignment"},
@@ -61,6 +62,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         raise DomainValidationError("Unknown planning command")
     required = {
         "add_item": {"item"}, "duplicate_item": {"item_id", "title"}, "apply_template": {"template_id", "version"},
+        "add_failed_job": {"job_id", "title"},
         "revise_item": {"item_id"}, "assign": {"item_id", "assignment"},
         "add_dependency": {"dependency"}, "add_milestone": {"milestone"},
         "configure_workflow": {"disabled", "reason_required"},

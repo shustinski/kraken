@@ -627,7 +627,7 @@ class DepartmentWork:
             plan = plan.move_item(
                 item_id,
                 _STATES[operation],
-                reason=comment if operation == "block" else None,
+                reason=comment or None,
                 expected_revision=plan.revision,
                 at=at,
             )
@@ -770,6 +770,12 @@ class DepartmentWork:
                 "comments": comments,
                 "automation": automation,
                 "plan_closed": item.get("plan_state") in {"completed", "cancelled"},
+                "allowed_state_actions": [
+                    action for action, target in _STATES.items() if target.value in item["allowed_transitions"]
+                ],
+                "actions_requiring_reason": [
+                    action for action, target in _STATES.items() if target.value in item["transitions_requiring_reason"]
+                ],
                 "blocking_reason": item["blocking_reason"],
                 "linked": item.get("linked", ()),
                 "schedule_start": item["planned_start"],

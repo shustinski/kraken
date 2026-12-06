@@ -65,6 +65,46 @@ WORK_PLAN_TRANSITIONS = {
     WorkPlanState.CANCELLED: frozenset(),
 }
 
+Transition = tuple[WorkItemState, WorkItemState]
+
+
+@dataclass(frozen=True, slots=True)
+class WorkTransitionPolicy:
+    disabled: tuple[Transition, ...] = ()
+    reason_required: tuple[Transition, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in ("disabled", "reason_required"):
+            values = getattr(self, name)
+            if not isinstance(values, (tuple, list)) or len(values) > 20:
+                raise DomainValidationError("Передайте пары состояний из списка переходов")
+            known = set()
+            for pair in values:
+                if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+                    raise DomainValidationError("Укажите исходное и конечное состояние")
+                try:
+                    source, target = (WorkItemState(state) for state in pair)
+                except (TypeError, ValueError) as exc:
+                    raise DomainValidationError("Неизвестное состояние задачи") from exc
+                if target not in WORK_ITEM_TRANSITIONS[source]:
+                    raise DomainValidationError("Для этой пары состояний нет допустимого перехода")
+                known.add((source, target))
+            object.__setattr__(self, name, tuple(sorted(known)))
+        if set(self.disabled) & set(self.reason_required):
+            raise DomainValidationError("Отключённый переход нельзя сделать обязательным для объяснения")
+        terminal = {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}
+        reachable = set(terminal)
+        for _ in WORK_ITEM_TRANSITIONS:
+            reachable.update(state for state in WORK_ITEM_TRANSITIONS if self.available(state) & reachable)
+        if set(WORK_ITEM_TRANSITIONS) - reachable:
+            raise DomainValidationError("Из каждого открытого состояния нужен путь к приёмке или отмене")
+
+    def available(self, state: WorkItemState) -> frozenset[WorkItemState]:
+        return WORK_ITEM_TRANSITIONS[state].difference(target for source, target in self.disabled if source == state)
+
+    def requires_reason(self, source: WorkItemState, target: WorkItemState) -> bool:
+        return target is WorkItemState.BLOCKED or (source, target) in self.reason_required
+
 
 def _uuid(value: str) -> str:
     return validate_uuid(value)
@@ -351,12 +391,15 @@ class WorkPlan:
     milestones: tuple[ProjectMilestone, ...] = ()
     baselines: tuple[PlanBaseline, ...] = ()
     template_applications: tuple[AppliedPlanTemplate, ...] = ()
+    workflow: WorkTransitionPolicy = WorkTransitionPolicy()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _uuid(self.id))
         object.__setattr__(self, "project_id", _uuid(self.project_id))
         object.__setattr__(self, "title", require_non_empty(self.title, field="plan.title"))
         object.__setattr__(self, "state", WorkPlanState(self.state))
+        if not isinstance(self.workflow, WorkTransitionPolicy):
+            raise DomainValidationError("Некорректные правила переходов плана")
         _integer(self.revision, "plan.revision")
         for name in ("created_at", "updated_at"):
             object.__setattr__(self, name, as_utc(getattr(self, name), field=name))
@@ -463,6 +506,11 @@ class WorkPlan:
         if item.state is not WorkItemState.PLANNED:
             raise DomainValidationError("new work must be planned")
         return self._change(expected_revision, at, items=(*self.items, item))
+
+    def configure_workflow(
+        self, policy: WorkTransitionPolicy, *, expected_revision: int, at: datetime | None = None,
+    ) -> WorkPlan:
+        return self._change(expected_revision, at, workflow=policy)
 
     def record_comment(self, item_id: str, *, expected_revision: int, at: datetime | None = None) -> WorkPlan:
         """Advance the plan revision for a comment carried by the event."""
@@ -644,8 +692,12 @@ class WorkPlan:
             raise InvalidStateTransition("work execution requires an active plan")
         item = self.item(item_id)
         state = WorkItemState(state)
-        if state not in WORK_ITEM_TRANSITIONS[item.state]:
+        if state not in self.workflow.available(item.state):
             raise InvalidStateTransition(f"work cannot transition from {item.state} to {state}")
+        if reason is not None and (not isinstance(reason, str) or len(reason) > 4000):
+            raise DomainValidationError("Причина перехода должна содержать до 4000 символов")
+        if self.workflow.requires_reason(item.state, state):
+            reason = require_non_empty(reason or "", field="Укажите причину перехода", maximum=4000)
         now = as_utc(at or utc_now())
         progress = item.progress
         criteria = item.criteria
@@ -803,4 +855,5 @@ class WorkPlan:
             AppliedPlanTemplate(**v) for v in values.get("template_applications", ())
         )
         values["baselines"] = tuple(PlanBaseline(**collection(dates(v, ("captured_at",)))) for v in values["baselines"])
+        values["workflow"] = WorkTransitionPolicy(**values.get("workflow", {}))
         return cls(**values)

@@ -826,6 +826,10 @@ class DepartmentPanel(QWidget):
                     operations.append("link")
         if not task.get("plan_closed"):
             operations.append("comment")
+        if "allowed_state_actions" in task:
+            allowed = set(task["allowed_state_actions"])
+            operations = [operation for operation in operations
+                          if operation in allowed or operation in {"schedule", "link", "log_time", "comment"}]
         for operation in operations:
             self.action.addItem(TASK_ACTIONS[operation], operation)
         self._sync_buttons()

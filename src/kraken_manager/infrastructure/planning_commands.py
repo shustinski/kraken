@@ -19,6 +19,7 @@ from kraken_manager.domain.planning import (
     WorkPlan,
     WorkPlanState,
     WorkScope,
+    WorkTransitionPolicy,
 )
 from kraken_manager.domain.project import StructureState
 
@@ -47,6 +48,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         "assign": {"item_id", "assignment"},
         "add_dependency": {"dependency"},
         "add_milestone": {"milestone"},
+        "configure_workflow": {"disabled", "reason_required"},
         "capture_baseline": set(),
         "transition": {"state"},
         "move_item": {"item_id", "state", "reason"},
@@ -60,6 +62,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         "add_item": {"item"}, "duplicate_item": {"item_id", "title"}, "apply_template": {"template_id", "version"},
         "revise_item": {"item_id"}, "assign": {"item_id", "assignment"},
         "add_dependency": {"dependency"}, "add_milestone": {"milestone"},
+        "configure_workflow": {"disabled", "reason_required"},
         "capture_baseline": set(), "transition": {"state"}, "move_item": {"item_id", "state"},
         "record_progress": {"item_id", "fraction", "actual_effort_hours"},
         "satisfy_criterion": {"item_id", "criterion_id", "evidence_version_ids"}, "link_execution": {"item_id"},
@@ -128,6 +131,8 @@ def decode_arguments(operation, args, projections, project, performers, idempote
 
     if "item_id" in result:
         result["item_id"] = validate_uuid(result["item_id"])
+    if operation == "configure_workflow":
+        return {"policy": WorkTransitionPolicy(**result)}
     if operation in {"add_item", "revise_item"}:
         data = (
             _mapping(

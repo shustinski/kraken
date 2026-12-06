@@ -32,6 +32,7 @@ PLAN_COMMAND_PERMISSIONS = {
     "assign": Permission.ASSIGN_WORK,
     "add_dependency": Permission.ASSIGN_WORK,
     "add_milestone": Permission.ASSIGN_WORK,
+    "configure_workflow": Permission.ASSIGN_WORK,
     "capture_baseline": Permission.ASSIGN_WORK,
     "transition": Permission.ASSIGN_WORK,
     "link_execution": Permission.ASSIGN_WORK,

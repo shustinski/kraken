@@ -97,6 +97,9 @@ class WorkPlanningDialog(QDialog):
         self.milestone_button = self._button(
             structure, "Добавить веху…", "Add milestone…", self._add_milestone,
         )
+        self.workflow_button = self._button(
+            structure, "Правила переходов…", "Transition rules…", self._configure_workflow,
+        )
         self.structure_summary = QLabel()
         self.structure_summary.setWordWrap(True)
         structure.addWidget(self.structure_summary, 1)
@@ -206,7 +209,7 @@ class WorkPlanningDialog(QDialog):
         self.target_state = QComboBox()
         row.addWidget(self.target_state)
         self.reason = QLineEdit()
-        self.reason.setPlaceholderText(self._t("Причина блокировки", "Blocking reason"))
+        self.reason.setMaxLength(4000)
         row.addWidget(self.reason, 1)
         self.move_button = self._button(row, "Изменить состояние", "Change state", self.move_item)
         self.percent = QDoubleSpinBox()
@@ -239,6 +242,8 @@ class WorkPlanningDialog(QDialog):
         root.addWidget(self.buttons)
         self.plans.currentIndexChanged.connect(self.load_selected_plan)
         self.items.itemSelectionChanged.connect(self._selection_changed)
+        self.target_state.currentIndexChanged.connect(self._update_move_button)
+        self.reason.textChanged.connect(self._update_move_button)
         self.criteria.currentIndexChanged.connect(self._criterion_selected)
         self.performer.currentIndexChanged.connect(self._assignment_changed)
         self.refresh(initial_work)
@@ -447,6 +452,7 @@ class WorkPlanningDialog(QDialog):
         terminal = not plan or plan.state in {WorkPlanState.COMPLETED, WorkPlanState.CANCELLED}
         self.dependency_button.setEnabled(not terminal and len(plan.items) >= 2)
         self.milestone_button.setEnabled(not terminal and bool(plan.items))
+        self.workflow_button.setEnabled(not terminal)
         self._show_structure(plan)
         for button in (self.add_button, self.assign_button, self.baseline_button, self.cancel_button):
             button.setEnabled(not terminal)
@@ -550,6 +556,43 @@ class WorkPlanningDialog(QDialog):
             self._mutate("add_milestone", {"milestone": data})
         editor.deleteLater()
 
+    def _configure_workflow(self):
+        editor, form, buttons = self._structure_editor("Правила переходов плана", "Plan transition rules")
+        editor.resize(670, 520)
+        pairs = [(source, target) for source in WORK_ITEM_TRANSITIONS for target in sorted(WORK_ITEM_TRANSITIONS[source])]
+        table = QTableWidget(len(pairs), 4)
+        table.setHorizontalHeaderLabels((
+            self._t("Из состояния", "From"), self._t("В состояние", "To"),
+            self._t("Разрешить", "Allow"), self._t("Требовать причину", "Require reason"),
+        ))
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        controls = []
+        for index, (source, target) in enumerate(pairs):
+            table.setItem(index, 0, QTableWidgetItem(self._state_label(source)))
+            table.setItem(index, 1, QTableWidgetItem(self._state_label(target)))
+            enabled, reason = QCheckBox(), QCheckBox()
+            enabled.setChecked(target in self.plan.workflow.available(source))
+            reason.setChecked(self.plan.workflow.requires_reason(source, target))
+            mandatory = target == WorkItemState.BLOCKED
+            reason.setEnabled(enabled.isChecked() and not mandatory)
+            enabled.toggled.connect(lambda value, box=reason, always=mandatory: box.setEnabled(value and not always))
+            table.setCellWidget(index, 2, enabled)
+            table.setCellWidget(index, 3, reason)
+            controls.append((enabled, reason))
+        form.addRow(table)
+        form.addRow(buttons)
+        if editor.exec() == QDialog.DialogCode.Accepted:
+            disabled, required = [], []
+            for (source, target), (enabled, reason) in zip(pairs, controls, strict=True):
+                pair = [source.value, target.value]
+                if not enabled.isChecked():
+                    disabled.append(pair)
+                elif reason.isChecked() and target != WorkItemState.BLOCKED:
+                    required.append(pair)
+            self._mutate("configure_workflow", {"disabled": disabled, "reason_required": required})
+        editor.deleteLater()
+
     def _state_label(self, state):
         ru = {
             "draft": "Черновик",
@@ -581,7 +624,7 @@ class WorkPlanningDialog(QDialog):
         self.criteria.clear()
         active = bool(self.plan and self.plan.state is WorkPlanState.ACTIVE)
         if item:
-            for state in sorted(WORK_ITEM_TRANSITIONS[item.state]):
+            for state in sorted(self.plan.workflow.available(item.state)):
                 self.target_state.addItem(self._state_label(state), str(state))
             self.percent.setValue(item.progress.fraction * 100)
             self.effort.setValue(item.progress.actual_effort_hours)
@@ -592,7 +635,7 @@ class WorkPlanningDialog(QDialog):
                 self.criteria.setCurrentIndex(index)
         self.criteria.blockSignals(False)
         self._criterion_selected()
-        self.move_button.setEnabled(active and bool(item) and self.target_state.count() > 0)
+        self._update_move_button()
         self.progress_button.setEnabled(active and bool(item and item.state is WorkItemState.RUNNING))
         self.satisfy_button.setEnabled(
             active and bool(item and item.state is WorkItemState.IN_REVIEW) and self.criteria.count() > 0
@@ -606,6 +649,18 @@ class WorkPlanningDialog(QDialog):
         if item is not None and self.plan is not None:
             return WorkReference(self.project_id, self.plan.id, item.id)
         return None
+
+    def _update_move_button(self):
+        item = self.selected_item()
+        target = self.target_state.currentData()
+        active = self.plan is not None and self.plan.state is WorkPlanState.ACTIVE
+        required = item is not None and target is not None and self.plan.workflow.requires_reason(
+            item.state, WorkItemState(target),
+        )
+        self.reason.setPlaceholderText(
+            self._t("Обязательная причина", "Required reason") if required else self._t("Причина перехода", "Reason")
+        )
+        self.move_button.setEnabled(bool(active and item and target and (not required or self.reason.text().strip())))
 
     def _copy_work_link(self):
         reference = self._work_reference()
@@ -798,9 +853,15 @@ class WorkPlanningDialog(QDialog):
         item = self.selected_item()
         if item and self.target_state.currentData():
             arguments = {"item_id": item.id, "state": self.target_state.currentData()}
-            if arguments["state"] == "blocked":
-                arguments["reason"] = self.reason.text().strip()
-            self._mutate("move_item", arguments)
+            reason = self.reason.text().strip()
+            if reason:
+                arguments["reason"] = reason
+
+            def moved(plan):
+                self.reason.clear()
+                self._saved(plan)
+
+            self._mutate("move_item", arguments, on_saved=moved)
 
     def record_progress(self):
         item = self.selected_item()

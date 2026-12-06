@@ -224,6 +224,7 @@ class WorkPlanAnalytics:
                         and command.get("arguments", {}).get("item_id") == item.id
                     )
                     if old != item or explicit_comment:
+                        command_args = command.get("arguments", {})
                         facts["changes"].append(
                             {
                                 "at": iso(at),
@@ -247,6 +248,8 @@ class WorkPlanAnalytics:
                                 "department_completed": bool(payload.get("department_completed")),
                                 "department_action": payload.get("department_action"),
                                 "department_comment": payload.get("department_comment"),
+                                "transition_reason": command_args.get("reason") if command.get("operation") == "move_item"
+                                else None,
                                 "department_mentioned_performer_id": payload.get("department_mentioned_performer_id"),
                             }
                         )
@@ -329,6 +332,12 @@ class WorkPlanAnalytics:
                         "hierarchy": list(reversed(breadcrumb)),
                         "is_leaf": item.id not in parents,
                         "state": str(item.state),
+                        "allowed_transitions": sorted(plan.workflow.available(item.state)) if str(plan.state) == "active"
+                        else [],
+                        "transitions_requiring_reason": sorted(
+                            target for target in plan.workflow.available(item.state)
+                            if plan.workflow.requires_reason(item.state, target)
+                        ),
                         "priority": item.priority,
                         "performer_id": performer_id,
                         "layer_ids": list(item.scope.layer_ids),
@@ -347,8 +356,10 @@ class WorkPlanAnalytics:
                         if facts["created"] and item.state not in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}
                         else None,
                         "returns_in_period": len(returns) if whole_history else None,
-                        "return_reasons_in_period": [change["department_comment"] for change in returns
-                                                     if change["department_comment"]],
+                        "return_reasons_in_period": [
+                            change["department_comment"] or change["transition_reason"]
+                            for change in returns if change["department_comment"] or change["transition_reason"]
+                        ],
                         "planned_effort_hours": item.estimate.effort_hours,
                         "remaining_estimated_hours": remaining,
                         "planned_start": iso(item.estimate.planned_start),

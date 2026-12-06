@@ -265,13 +265,14 @@ class DepartmentTaskActionDialog(QDialog):
             form.addRow("Связать с", self.reference)
         self.comment = QLineEdit()
         self.comment.setMaxLength(4000)
-        form.addRow("Причина" if operation in TASK_REASON_REQUIRED else "Комментарий", self.comment)
+        requires_reason = operation in TASK_REASON_REQUIRED or operation in task.get("actions_requiring_reason", ())
+        form.addRow("Причина" if requires_reason else "Комментарий", self.comment)
         self.mention = None
         if operation == "comment" and can_mention and task["current_performer_id"]:
             self.mention = QCheckBox("Упомянуть исполнителя")
             form.addRow(self.mention)
         buttons = dialog_buttons(self, form, TASK_ACTIONS[operation])
-        if operation in TASK_REASON_REQUIRED or operation == "comment":
+        if requires_reason or operation == "comment":
             ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
             ok.setEnabled(False)
             self.comment.textChanged.connect(lambda value: ok.setEnabled(bool(value.strip())))

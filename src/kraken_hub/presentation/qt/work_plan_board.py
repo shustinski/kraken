@@ -221,6 +221,8 @@ class WorkPlanBoardWidget(QWidget):
         self.metric_drilldown_button.setEnabled(False)
         self.metric_drilldown_button.clicked.connect(lambda: self._metric_selected(self.metrics.currentRow(), 0))
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = splitter
+        splitter.setChildrenCollapsible(False)
         self.tabs = QTabWidget()
         splitter.addWidget(self.tabs)
         board = QWidget()
@@ -379,7 +381,9 @@ class WorkPlanBoardWidget(QWidget):
         details_layout.addLayout(detail_header)
         self.details = QTextBrowser()
         self.details.setOpenExternalLinks(False)
-        details_layout.addWidget(self.details)
+        self.detail_tabs = QTabWidget()
+        self.detail_tabs.addTab(self.details, self._t("Подробности", "Details"))
+        details_layout.addWidget(self.detail_tabs, 1)
         self.changes = self._table(
             [
                 self._t("Время", "Time"),
@@ -389,19 +393,26 @@ class WorkPlanBoardWidget(QWidget):
         )
         self.changes.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.changes.verticalHeader().hide()
-        details_layout.addWidget(QLabel(self._t("История", "History")))
-        details_layout.addWidget(self.changes, 1)
+        self.detail_tabs.addTab(self.changes, self._t("История", "History"))
         self.open_button = QPushButton(self._t("Открыть работу", "Open work"))
         self.open_button.clicked.connect(lambda: self._activate(self._selected_task))
-        details_layout.addWidget(self.open_button)
+        detail_actions = QHBoxLayout()
+        detail_actions.addWidget(self.open_button)
         self.copy_link_button = QPushButton(self._t("Копировать ссылку", "Copy work link"))
         self.copy_link_button.clicked.connect(self._copy_link)
-        details_layout.addWidget(self.copy_link_button)
+        detail_actions.addWidget(self.copy_link_button)
+        details_layout.addLayout(detail_actions)
+        for button in (
+            self.filters_button, self.refresh_button, export_button, self.open_view, self.save_view,
+            self.shared_views, self.close_details, self.copy_link_button,
+        ):
+            button.setProperty("boardSecondary", True)
         self._selected_task = None
         splitter.addWidget(details)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
         self.detail_panel.hide()
+        self._detail_width_initialized = False
         layout.addWidget(splitter, 1)
         self.forecast = QLabel()
         self.forecast.setWordWrap(True)
@@ -1104,17 +1115,17 @@ class WorkPlanBoardWidget(QWidget):
         self._selected_task = row
         performer = self._performer_names.get(row["performer_id"], self._t("Не назначен", "Unassigned"))
         values = (
+            (self._t("Состояние", "State"), self._state(row["state"])),
+            (self._t("Исполнитель", "Performer"), performer),
+            (self._t("Срок", "Due"), self._local_time(row["planned_finish"]) if row["planned_finish"] else self._t("Не задан", "No due date")),
+            (self._t("Причина блокировки", "Blocking reason"), row["blocking_reason"]),
             (self._t("Номер", "Number"), self._reference(row).short_label),
             (self._t("Тип", "Type"), work_kind_label(row.get("kind"), self._t)),
             (self._t("Архив", "Archive"), self._t("В архиве", "Archived") if row.get("archived") else None),
-            (self._t("Состояние", "State"), self._state(row["state"])),
-            (self._t("Причина блокировки", "Blocking reason"), row["blocking_reason"]),
-            (self._t("Исполнитель", "Performer"), performer),
             (self._t("План", "Plan"), row["plan_title"]),
             (self._t("Этап", "Stage"), " › ".join(row["hierarchy"])),
             (self._t("Слои", "Layers"), ", ".join(self._layer_names.get(i, i) for i in row["layer_ids"])),
             (self._t("Кадров в работе", "Frames in scope"), len(row["frame_ids"]) or None),
-            (self._t("Срок", "Due"), self._local_time(row["planned_finish"]) if row["planned_finish"] else None),
             (self._t("Плановые часы", "Planned hours"), row["planned_effort_hours"]),
             (self._t("Зарегистрированные часы", "Reported hours"), row["reported_effort_hours"]),
             (self._t("Учтено часов за период", "Hours logged in period"), row.get("effort_hours_in_period")),
@@ -1154,6 +1165,12 @@ class WorkPlanBoardWidget(QWidget):
             ):
                 self.changes.setItem(r, col, QTableWidgetItem(value))
         self.detail_panel.show()
+        self.detail_tabs.setCurrentWidget(self.details)
+        if not self._detail_width_initialized:
+            width = self.splitter.width()
+            detail_width = min(520, max(self.detail_panel.minimumWidth(), width // 3))
+            self.splitter.setSizes([max(1, width - detail_width), detail_width])
+            self._detail_width_initialized = True
 
     def _reference(self, row) -> WorkReference:
         return WorkReference(self.report["project_id"], row["plan_id"], row["item_id"])

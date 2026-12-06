@@ -42,6 +42,12 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
     assert performer.name in widget.details.toPlainText()
     assert widget.changes.rowCount() >= 2
     assert widget.details.isVisible()
+    summary = widget.details.toPlainText()
+    assert summary.index("Performer:") < summary.index("Due:") < summary.index("Blocking reason:") < summary.index("Number:")
+    assert not widget.changes.isVisible()
+    widget.detail_tabs.setCurrentWidget(widget.changes)
+    assert widget.changes.isVisible()
+    widget.detail_tabs.setCurrentWidget(widget.details)
     assert (
         widget.details.mapToGlobal(widget.details.rect().topLeft()).x()
         > column.mapToGlobal(column.rect().topLeft()).x()

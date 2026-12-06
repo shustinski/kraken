@@ -232,6 +232,17 @@ QToolButton:checked {
     border-color: #2e6fce;
 }
 
+*[boardSecondary="true"] {
+    background-color: #18222e;
+    color: #dbe6f2;
+    border: 1px solid #304355;
+    padding: 3px 8px;
+}
+*[boardSecondary="true"]:hover, *[boardSecondary="true"]:focus, *[boardSecondary="true"]:checked {
+    background-color: #26384c;
+    border-color: #537ba8;
+}
+
 QPushButton[presetRole="quickPreset"]:checked {
     background-color: #178f52;
     border-color: #27c26a;

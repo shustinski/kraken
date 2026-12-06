@@ -550,6 +550,16 @@ def test_postgres_employee_can_submit_only_own_department_task(database):
     assert applied.status_code == 200, applied.text
     assert applied.json()["changed"] == [late["item_id"]]
     assert client.post(automation, json=escalation, headers=request_headers).json() == applied.json()
+    policy = f"{automation}/policy"
+    assert client.put(policy, json={"enabled": True}, headers=headers("viewer")).status_code == 403
+    waiting = client.post(f"{path}/tasks", json={
+        "title": "Автоматическая просрочка", "planned_finish": (now - timedelta(hours=2)).isoformat(),
+    }, headers=headers("viewer")).json()
+    assert services.run_department_automation() == []
+    assert client.put(policy, json={"enabled": True}, headers=headers("admin")).status_code == 204
+    assert services.run_department_automation() == [waiting["item_id"]]
+    assert services.run_department_automation() == []
+    assert client.put(policy, json={"enabled": False}, headers=headers("admin")).status_code == 204
     assert client.post(
         f"{path}/tasks", json={"title": "Чужой проект", "project_id": str(uuid4())}, headers=headers("viewer"),
     ).status_code == 403

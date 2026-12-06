@@ -88,6 +88,14 @@ def register(ctx: HttpContext) -> None:
         context = ctx.command_context(subject, idempotency_key, None, revision_required=False)
         return backend.department_escalate_overdue(payload["revision"], payload["as_of"], context)
 
+    @ctx.app.put(f"{prefix}/automation/overdue/policy", status_code=204)
+    def set_overdue_automatic(payload: dict, subject: SessionPrincipal = Depends(writer)):
+        if not is_admin(subject):
+            raise ForbiddenError("Менять автоматические правила может администратор сервера")
+        if set(payload) != {"enabled"} or not isinstance(payload["enabled"], bool):
+            raise ValidationError("Укажите, включено ли автоматическое повышение приоритета")
+        backend.department_set_overdue_automatic(subject.principal_id, payload["enabled"])
+
     @ctx.app.put(f"{prefix}/members/{{performer_id}}/capacity", status_code=204)
     def capacity(performer_id: UUID, payload: dict, subject: SessionPrincipal = Depends(writer)):
         if set(payload) != {"hours"}:

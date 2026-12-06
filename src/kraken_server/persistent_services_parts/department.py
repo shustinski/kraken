@@ -82,6 +82,24 @@ class DepartmentMixin:
         with self.uow_factory() as unit:
             return DepartmentWork(unit.event_store).preview_overdue(at=utc_now())
 
+    def department_set_overdue_automatic(self, principal_id, enabled) -> None:
+        actor = self._actor(principal_id)
+        try:
+            with self.uow_factory() as unit:
+                unit.lock_project_acl(DEPARTMENT_SCOPE)
+                DepartmentWork(unit.event_store).set_overdue_automatic(enabled, actor=actor, at=utc_now())
+                unit.commit()
+        except Exception as exc:
+            self._translate_planning_error(exc)
+            raise
+
+    def run_department_automation(self) -> list[str]:
+        with self.uow_factory() as unit:
+            unit.lock_project_acl(DEPARTMENT_SCOPE)
+            changed = DepartmentWork(unit.event_store).run_overdue_cycle(at=utc_now())
+            unit.commit()
+            return changed
+
     def department_escalate_overdue(self, revision, as_of, context) -> dict:
         actor = self._actor(context.actor_id)
         try:

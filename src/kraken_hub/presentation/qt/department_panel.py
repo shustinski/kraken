@@ -839,6 +839,16 @@ class DepartmentPanel(QWidget):
         form.addRow(QLabel(f"Станут срочными {changed} из {len(ordered)} задач"))
         buttons = dialog_buttons(dialog, form, "Повысить приоритет")
         buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(changed > 0)
+        if self.can_edit_roster and hasattr(self.server, "department_set_overdue_automatic"):
+            enabled = preview.get("automatic", False)
+            policy = buttons.addButton(
+                "Выключить автопроверку" if enabled else "Включить автопроверку",
+                QDialogButtonBox.ButtonRole.ActionRole,
+            )
+            policy.clicked.connect(dialog.reject)
+            policy.clicked.connect(lambda: self._mutation(
+                lambda: self.server.department_set_overdue_automatic(not enabled),
+            ))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             key = str(uuid4())
             self._mutation(lambda: self.server.department_escalate_overdue(preview, idempotency_key=key))

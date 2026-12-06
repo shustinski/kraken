@@ -31,6 +31,7 @@ _ROSTER = "department:roster"
 _MEMBERSHIP = "department.membership_changed"
 _CAPACITY = "department.capacity_changed"
 _ESCALATION = "work_plan.escalate_overdue"
+_AUTOMATION_SETTINGS = "department:automation"
 MANAGEMENT_COMMANDS = frozenset({"schedule", "accept", "return", "reopen", "cancel", "link"})
 TASK_REASON_REQUIRED = frozenset({"block", "return", "reopen", "cancel"})
 _STATES = {
@@ -102,11 +103,46 @@ class DepartmentWork:
         return rows
 
     def preview_overdue(self, *, at):
+        options = {"as_of": at.isoformat(), "automatic": self.overdue_automatic()}
         try:
             plan = WorkPlanningService(self.events).load(_PLAN_ID)
         except NotFoundError:
-            return {"revision": None, "as_of": at.isoformat(), "tasks": []}
-        return {"revision": plan.revision, "as_of": at.isoformat(), "tasks": self._overdue_preview(plan, at)}
+            return options | {"revision": None, "tasks": []}
+        return options | {"revision": plan.revision, "tasks": self._overdue_preview(plan, at)}
+
+    def overdue_automatic(self) -> bool:
+        events = self.events.load_stream(_AUTOMATION_SETTINGS, latest_only=True)
+        return bool(events and events[0].payload["enabled"])
+
+    def set_overdue_automatic(self, enabled, *, actor, at):
+        if not isinstance(enabled, bool):
+            raise DomainValidationError("Укажите, включено ли автоматическое повышение приоритета")
+        events = self.events.load_stream(_AUTOMATION_SETTINGS, latest_only=True)
+        if bool(events and events[0].payload["enabled"]) == enabled:
+            return
+        revision = events[0].revision if events else 0
+        event = EventEnvelope.create(
+            stream_id=_AUTOMATION_SETTINGS, project_id=self.scope_id, revision=revision + 1,
+            event_type="department.overdue_policy_changed", actor=ActorSnapshot.from_principal(actor),
+            payload={"enabled": enabled}, recorded_at=at,
+        )
+        self.events.append(_AUTOMATION_SETTINGS, expected_revision=revision, events=(event,))
+
+    def run_overdue_cycle(self, *, at) -> list[str]:
+        if not self.overdue_automatic():
+            return []
+        try:
+            plan = WorkPlanningService(self.events).load(_PLAN_ID)
+        except NotFoundError:
+            return []
+        system = Principal.local(
+            subject="department-automation", display_name="Автоматизация отдела",
+            principal_id=str(uuid5(UUID(self.scope_id), "automation")),
+        )
+        result = self.escalate_overdue(
+            actor=system, at=at, revision=plan.revision, key=f"department-overdue:{plan.revision}",
+        )
+        return result["changed"]
 
     def escalate_overdue(self, *, actor, at, revision, key, cutoff=None):
         if type(revision) is not int or revision < 0:

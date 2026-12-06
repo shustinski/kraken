@@ -135,7 +135,16 @@ def build_http_context(
 
         async def pipeline_loop():
             import logging
+            clock = asyncio.get_running_loop().time
+            automation = getattr(backend, "run_department_automation", None)
+            next_automation = 0.0
             while not pipeline_stop.is_set():
+                if automation is not None and clock() >= next_automation:
+                    next_automation = clock() + 60
+                    try:
+                        await run_in_threadpool(automation)
+                    except Exception:
+                        logging.getLogger(__name__).exception("Department automation cycle failed")
                 try:
                     await run_in_threadpool(backend.run_pipeline_cycle)
                     if hasattr(backend, "run_analysis_cycle"):

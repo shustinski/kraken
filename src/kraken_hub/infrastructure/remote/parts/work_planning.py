@@ -38,6 +38,9 @@ class WorkPlanningMixin:
             idempotency_key=idempotency_key,
         )
 
+    def department_set_overdue_automatic(self, enabled):
+        self._call("PUT", "/api/v1/department/automation/overdue/policy", payload={"enabled": enabled})
+
     def department_set_capacity(self, performer_id, hours):
         self._call("PUT", f"/api/v1/department/members/{performer_id}/capacity", payload={"hours": hours})
 

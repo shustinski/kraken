@@ -328,11 +328,13 @@ class WorkPlanAnalytics:
                         "title": item.title,
                         "kind": item.kind.value,
                         "description": item.description,
+                        "archived": item.archived,
                         "parent_id": item.parent_id,
                         "hierarchy": list(reversed(breadcrumb)),
                         "is_leaf": item.id not in parents,
                         "state": str(item.state),
-                        "allowed_transitions": sorted(plan.workflow.available(item.state)) if str(plan.state) == "active"
+                        "allowed_transitions": sorted(plan.workflow.available(item.state))
+                        if str(plan.state) == "active" and not item.archived
                         else [],
                         "transitions_requiring_reason": sorted(
                             target for target in plan.workflow.available(item.state)

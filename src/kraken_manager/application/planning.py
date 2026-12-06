@@ -33,6 +33,7 @@ PLAN_COMMAND_PERMISSIONS = {
     "add_dependency": Permission.ASSIGN_WORK,
     "add_milestone": Permission.ASSIGN_WORK,
     "configure_workflow": Permission.ASSIGN_WORK,
+    "set_item_archive": Permission.ASSIGN_WORK,
     "capture_baseline": Permission.ASSIGN_WORK,
     "transition": Permission.ASSIGN_WORK,
     "link_execution": Permission.ASSIGN_WORK,
@@ -123,6 +124,8 @@ class WorkPlanningService:
                         del data["kind"]
                     if not value.description:
                         del data["description"]
+                    if not value.archived:
+                        del data["archived"]
                 return data
             if isinstance(value, Mapping):
                 return {k: encode(v) for k, v in value.items()}

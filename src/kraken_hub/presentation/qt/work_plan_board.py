@@ -153,6 +153,9 @@ class WorkPlanBoardWidget(QWidget):
         ):
             row.addWidget(QLabel(self._t(ru, en)))
             row.addWidget(combo)
+        self.include_archive = QCheckBox(self._t("Показывать архив", "Show archive"))
+        self.include_archive.toggled.connect(self._render_board)
+        row.addWidget(self.include_archive)
         filters_layout.addLayout(row)
         self.filters.hide()
         self.filters_button.toggled.connect(self.filters.setVisible)
@@ -405,6 +408,7 @@ class WorkPlanBoardWidget(QWidget):
         tab_keys = ("board", "plan", "workload", "analytics", "list")
         self._tab_keys = tab_keys
         self._restore_period(self._initial_filters)
+        self.include_archive.setChecked(self._initial_filters.get("include_archive") is True)
         saved_tab = tab_keys.index(saved_tab) if saved_tab in tab_keys else 0
         self.tabs.setCurrentIndex(saved_tab if isinstance(saved_tab, int) and 0 <= saved_tab < self.tabs.count() else 0)
         self.tabs.currentChanged.connect(self._save_preferences)
@@ -805,6 +809,8 @@ class WorkPlanBoardWidget(QWidget):
         self._matching_rows = []
         for row in self.report["items"]:
             key = (row["plan_id"], row["item_id"])
+            if row.get("archived") and not self.include_archive.isChecked() and self._drilldown is None:
+                continue
             if self._drilldown is not None and key not in self._drilldown:
                 continue
             if (
@@ -925,6 +931,7 @@ class WorkPlanBoardWidget(QWidget):
             "as_of": self.as_of.dateTime().toMSecsSinceEpoch(),
             "live": self.live_snapshot.isChecked(),
             "end_follows_now": self._end_follows_now,
+            "include_archive": self.include_archive.isChecked(),
         }
 
     def _restore_period(self, value):
@@ -986,6 +993,7 @@ class WorkPlanBoardWidget(QWidget):
             combo.setCurrentIndex(max(0, combo.findData(value.get("states"))) if combo is self.states else 0)
             combo.blockSignals(False)
         self._restore_period(value)
+        self.include_archive.setChecked(value.get("include_archive") is True)
         self._drilldown = None
         self.search.setText(str(value.get("search", "")))
         tab = value.get("view")
@@ -1004,6 +1012,7 @@ class WorkPlanBoardWidget(QWidget):
         values = (
             (self._t("Номер", "Number"), self._reference(row).short_label),
             (self._t("Тип", "Type"), work_kind_label(row.get("kind"), self._t)),
+            (self._t("Архив", "Archive"), self._t("В архиве", "Archived") if row.get("archived") else None),
             (self._t("Состояние", "State"), self._state(row["state"])),
             (self._t("Причина блокировки", "Blocking reason"), row["blocking_reason"]),
             (self._t("Исполнитель", "Performer"), performer),

@@ -528,6 +528,14 @@ def test_postgres_employee_can_submit_only_own_department_task(database):
     assert [comment["text"] for comment in row["comments"]] == ["Схема согласована", "Уточнить результат"]
     assert row["comments"][1]["mentioned_performer_id"] == performers["irina"].id
     assert [event["hours"] for event in row["events"] if event["action"] == "log_time"] == [1.25]
+    task = response.json()
+    assert command("irina", "archive").status_code == 403
+    archived = command("admin", "archive")
+    assert archived.status_code == 200, archived.text
+    task = archived.json()
+    assert client.get(f"{path}/my-tasks", headers=headers("irina")).json()["tasks"][0]["archived"]
+    restored = command("admin", "restore")
+    assert restored.status_code == 200, restored.text
 
     from kraken_admin.application.accounts import set_department_manager
 

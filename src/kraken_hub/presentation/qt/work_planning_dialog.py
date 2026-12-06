@@ -162,6 +162,7 @@ class WorkPlanningDialog(QDialog):
         self.copy_work_link = self._button(reference_row, "Копировать ссылку", "Copy work link", self._copy_work_link)
         self.duplicate_work = self._button(reference_row, "Дублировать задачу", "Duplicate work", self._duplicate_work)
         self.edit_work = self._button(reference_row, "Редактировать…", "Edit…", self._edit_work)
+        self.archive_work = self._button(reference_row, "В архив", "Archive", self._set_archive)
         reference_row.addStretch()
         layout.addLayout(reference_row)
         form = QFormLayout()
@@ -429,7 +430,7 @@ class WorkPlanningDialog(QDialog):
             for row, item in enumerate(plan.items):
                 self.items.insertRow(row)
                 values = [
-                    item.title,
+                    item.title + (self._t(" · Архив", " · Archived") if item.archived else ""),
                     self._state_label(item.state),
                     self._performer_names.get(str(item.assignment.performer_id), self._t("Недоступный исполнитель", "Unavailable performer")) if item.assignment else "—",
                     f"{item.progress.fraction * 100:g}",
@@ -614,6 +615,11 @@ class WorkPlanningDialog(QDialog):
         self.copy_work_link.setEnabled(reference is not None)
         plan_open = bool(self.plan and self.plan.state in {WorkPlanState.DRAFT, WorkPlanState.ACTIVE})
         self.duplicate_work.setEnabled(plan_open and item is not None)
+        self.archive_work.setEnabled(bool(item and item.state in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}))
+        self.archive_work.setText(
+            self._t("Восстановить из архива", "Restore from archive") if item and item.archived
+            else self._t("В архив", "Archive")
+        )
         self.edit_work.setEnabled(
             plan_open and item is not None and item.state in {WorkItemState.PLANNED, WorkItemState.BLOCKED}
             and item.progress.started_at is None
@@ -624,7 +630,7 @@ class WorkPlanningDialog(QDialog):
         self.criteria.clear()
         active = bool(self.plan and self.plan.state is WorkPlanState.ACTIVE)
         if item:
-            for state in sorted(self.plan.workflow.available(item.state)):
+            for state in sorted(self.plan.workflow.available(item.state)) if not item.archived else ():
                 self.target_state.addItem(self._state_label(state), str(state))
             self.percent.setValue(item.progress.fraction * 100)
             self.effort.setValue(item.progress.actual_effort_hours)
@@ -676,6 +682,11 @@ class WorkPlanningDialog(QDialog):
             {"item_id": item.id, "title": self._t(f"Копия · {item.title}", f"Copy · {item.title}")},
             on_saved=lambda plan: self._select_new_item(plan, item.id),
         )
+
+    def _set_archive(self):
+        item = self.selected_item()
+        if item is not None:
+            self._mutate("set_item_archive", {"item_id": item.id, "archived": not item.archived})
 
     def _select_new_item(self, plan, source_id):
         existing_ids = {item.id for item in self.plan.items}

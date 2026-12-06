@@ -33,7 +33,7 @@ _CAPACITY = "department.capacity_changed"
 _ESCALATION = "work_plan.escalate_overdue"
 _BULK_ASSIGNMENT = "work_plan.bulk_assign"
 _AUTOMATION_SETTINGS = "department:automation"
-MANAGEMENT_COMMANDS = frozenset({"schedule", "accept", "return", "reopen", "cancel", "link"})
+MANAGEMENT_COMMANDS = frozenset({"schedule", "accept", "return", "reopen", "cancel", "link", "archive", "restore"})
 TASK_REASON_REQUIRED = frozenset({"block", "return", "reopen", "cancel"})
 _STATES = {
     "start": WorkItemState.RUNNING,
@@ -560,6 +560,11 @@ class DepartmentWork:
         if operation == "comment":
             plan = plan.record_comment(item_id, expected_revision=plan.revision, at=at)
             record(plan, "record_comment")
+        elif operation in {"archive", "restore"}:
+            plan = plan.set_item_archive(
+                item_id, archived=operation == "archive", expected_revision=plan.revision, at=at,
+            )
+            record(plan, "set_item_archive")
         elif operation == "log_time":
             hours = _hours(request.get("hours"))
             if not hours:
@@ -758,6 +763,7 @@ class DepartmentWork:
                 "project_id": project_id,
                 "project_name": project_name,
                 "state": "recorded_completed" if administrative_completion else item["state"],
+                "archived": item["archived"],
                 "workflow_state": item["state"],
                 "current_performer_id": assigned,
                 "estimated_hours": item["planned_effort_hours"],

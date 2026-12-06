@@ -258,6 +258,7 @@ class WorkItem:
     plugin_job_ids: tuple[str, ...] = ()
     kind: WorkItemKind = WorkItemKind.TASK
     description: str = ""
+    archived: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _uuid(self.id))
@@ -270,6 +271,10 @@ class WorkItem:
             raise DomainValidationError("Описание задачи должно содержать до 4000 символов")
         object.__setattr__(self, "description", self.description.strip())
         object.__setattr__(self, "state", WorkItemState(self.state))
+        if type(self.archived) is not bool or (
+            self.archived and self.state not in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}
+        ):
+            raise DomainValidationError("В архиве могут быть только принятые или отменённые задачи")
         if self.parent_id is not None:
             object.__setattr__(self, "parent_id", _uuid(self.parent_id))
         _integer(self.priority, "priority")
@@ -491,11 +496,13 @@ class WorkPlan:
                 return item
         raise DomainValidationError("work item does not belong to this plan")
 
-    def _change(self, expected_revision: int, at: datetime | None, **changes: object) -> WorkPlan:
+    def _change(
+        self, expected_revision: int, at: datetime | None, *, allow_terminal: bool = False, **changes: object,
+    ) -> WorkPlan:
         _integer(expected_revision, "expected_revision")
         if expected_revision != self.revision:
             raise PlanRevisionConflict(f"expected revision {expected_revision}, found {self.revision}")
-        if self.state in {WorkPlanState.COMPLETED, WorkPlanState.CANCELLED}:
+        if not allow_terminal and self.state in {WorkPlanState.COMPLETED, WorkPlanState.CANCELLED}:
             raise InvalidStateTransition("terminal plans cannot be changed")
         now = as_utc(at or utc_now())
         if now < self.updated_at:
@@ -514,8 +521,20 @@ class WorkPlan:
 
     def record_comment(self, item_id: str, *, expected_revision: int, at: datetime | None = None) -> WorkPlan:
         """Advance the plan revision for a comment carried by the event."""
-        self.item(item_id)
+        if self.item(item_id).archived:
+            raise InvalidStateTransition("Чтобы добавить комментарий, верните задачу из архива")
         return self._change(expected_revision, at)
+
+    def set_item_archive(
+        self, item_id: str, archived: bool, *, expected_revision: int, at: datetime | None = None,
+    ) -> WorkPlan:
+        item = self.item(item_id)
+        if type(archived) is not bool:
+            raise DomainValidationError("Некорректное состояние архива")
+        if item.state not in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}:
+            raise InvalidStateTransition("В архив можно отправить только принятую или отменённую задачу")
+        items = tuple(replace(work, archived=archived) if work.id == item_id else work for work in self.items)
+        return self._change(expected_revision, at, allow_terminal=True, items=items)
 
     def escalate_items(self, item_ids: tuple[str, ...], *, expected_revision: int, at: datetime) -> WorkPlan:
         identifiers = frozenset(item_ids)
@@ -692,11 +711,13 @@ class WorkPlan:
             raise InvalidStateTransition("work execution requires an active plan")
         item = self.item(item_id)
         state = WorkItemState(state)
+        if item.archived:
+            raise InvalidStateTransition("Чтобы изменить состояние, верните задачу из архива")
         if state not in self.workflow.available(item.state):
             raise InvalidStateTransition(f"work cannot transition from {item.state} to {state}")
         if reason is not None and (not isinstance(reason, str) or len(reason) > 4000):
             raise DomainValidationError("Причина перехода должна содержать до 4000 символов")
-        if self.workflow.requires_reason(item.state, state):
+        if state is not WorkItemState.BLOCKED and self.workflow.requires_reason(item.state, state):
             reason = require_non_empty(reason or "", field="Укажите причину перехода", maximum=4000)
         now = as_utc(at or utc_now())
         progress = item.progress

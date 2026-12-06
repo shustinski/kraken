@@ -73,6 +73,8 @@ _EVENTS = {
     "submit": "Сдано на приёмку",
     "return": "Возвращено на доработку",
     "reopen": "Открыто повторно",
+    "archive": "Отправлено в архив",
+    "restore": "Восстановлено из архива",
     "accept": "Принято",
     "complete": "Выполнено",
     "block": "Работа заблокирована",
@@ -236,6 +238,7 @@ class DepartmentPanel(QWidget):
             ("Без срока", "no_due"),
             ("Вне состава", "outside"),
             ("Все открытые", "open"),
+            ("Архив", "archive"),
         ):
             self.queue_filter.addItem(title, key)
         self.queue_filter.currentIndexChanged.connect(self._fill_queue)
@@ -526,6 +529,8 @@ class DepartmentPanel(QWidget):
             )
         elif key == "overdue":
             tasks = [task for task in current if task["overdue"]]
+        elif key == "archive":
+            tasks = [task for task in current if task.get("archived")]
         elif key in {"no_due", "open"}:
             tasks = [
                 task
@@ -697,6 +702,8 @@ class DepartmentPanel(QWidget):
         self.follow_button.setText("Не следить за задачей" if self._identity(task) in self._followed else "Следить за задачей")
         self._fill_actions(task)
         details = [task["title"], task["project_name"], _STATES[task["state"]]]
+        if task.get("archived"):
+            details.append("В архиве")
         if task.get("kind") and task["kind"] != "task":
             details.append(work_kind_label(task["kind"], lambda ru, _en: ru))
         if task.get("description"):
@@ -806,7 +813,10 @@ class DepartmentPanel(QWidget):
     def _fill_actions(self, task):
         state = task["workflow_state"]
         operations = []
-        if not self.personal and state not in {"accepted", "cancelled"}:
+        if task.get("archived"):
+            if not self.personal:
+                operations.append("restore")
+        elif not self.personal and state not in {"accepted", "cancelled"}:
             operations.append("schedule")
         if task["current_performer_id"]:
             if state in {"planned", "blocked"}:
@@ -815,7 +825,9 @@ class DepartmentPanel(QWidget):
                 operations.append("block")
             if state == "running":
                 operations += ["submit", "log_time"]
-        if not self.personal:
+        if not self.personal and not task.get("archived"):
+            if state in {"accepted", "cancelled"}:
+                operations.append("archive")
             if state == "in_review":
                 operations += ["accept", "return"]
             if state == "accepted" and not task.get("plan_closed"):
@@ -824,12 +836,12 @@ class DepartmentPanel(QWidget):
                 operations.append("cancel")
                 if task["project_id"]:
                     operations.append("link")
-        if not task.get("plan_closed"):
+        if not task.get("plan_closed") and not task.get("archived"):
             operations.append("comment")
         if "allowed_state_actions" in task:
             allowed = set(task["allowed_state_actions"])
             operations = [operation for operation in operations
-                          if operation in allowed or operation in {"schedule", "link", "log_time", "comment"}]
+                          if operation in allowed or operation in {"schedule", "link", "log_time", "comment", "archive", "restore"}]
         for operation in operations:
             self.action.addItem(TASK_ACTIONS[operation], operation)
         self._sync_buttons()

@@ -483,6 +483,10 @@ class DualCatalogService(ProjectApplication):
         options = {"live_environment": live_environment} if live_environment else {}
         return self._backend(project_id).run_interactive_job(project_id, job_id, registry=registry, **options)
 
+    def recent_own_history(self, project_id, principal):
+        actor = self.project_session_principal(project_id, principal)
+        return self._backend(project_id).recent_own_history(project_id, actor)
+
     def activity_records(self, *, project_id=None, as_of: datetime | None = None):
         if project_id is not None:
             return self._backend(project_id).activity_records(project_id=project_id, as_of=as_of)

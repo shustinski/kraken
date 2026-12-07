@@ -47,6 +47,9 @@ class WorkPlanningMixin:
     def department_my_tasks(self):
         return self._call("GET", "/api/v1/department/my-tasks")["tasks"]
 
+    def department_profile_activity(self):
+        return self._call("GET", "/api/v1/department/profile-activity")
+
     def department_get_task(self, item_id):
         return self._call("GET", f"/api/v1/department/tasks/{item_id}")
 

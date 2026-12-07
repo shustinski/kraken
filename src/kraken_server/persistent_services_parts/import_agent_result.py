@@ -257,6 +257,11 @@ class ImportAgentResultMixin:
         raw = json.dumps({"position": position}, separators=(",", ":")).encode()
         return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
+    def recent_own_history(self, project_id: str, principal_id: str) -> dict[str, Any]:
+        self.get_project(project_id)
+        rows = self.events.recent_actor_events(_project_id(project_id), principal_id)
+        return {"items": [_history_item(position, event) for position, event in rows]}
+
     def history(
         self,
         project_id: str,

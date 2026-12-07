@@ -555,6 +555,36 @@ class PostgresEventStore:
                 position = int(row["position"])
                 yield _event_from_row(row)
 
+    def profile_plan_facts(self, project_id, stream_id, principal_id, item_ids):
+        """Read command metadata, never historical plan snapshots, for visible tasks."""
+        if not item_ids:
+            return {"created": (), "updated": {}, "recent": ()}
+        sa, _ = _sqlalchemy()
+        e = self.events
+        item = e.c.payload[("command", "arguments", "item_id")].as_string()
+        operation = e.c.payload[("command", "operation")].as_string()
+        scope = (e.c.project_id == str(project_id), e.c.stream_id == stream_id, item.in_(tuple(item_ids)))
+        own = e.c.actor["principal_id"].as_string() == str(principal_id)
+        with self._scope() as connection:
+            created = tuple(connection.execute(sa.select(item).where(*scope, own, operation == "add_item")).scalars())
+            updated = dict(connection.execute(sa.select(item, sa.func.max(e.c.recorded_at)).where(*scope).group_by(item)).all())
+            recent = connection.execute(sa.select(item.label("item_id"), operation.label("action"),
+                                                  e.c.recorded_at.label("updated_at")).where(*scope, own)
+                                        .order_by(e.c.recorded_at.desc(), e.c.position.desc()).limit(5)).mappings().all()
+        return {"created": created, "updated": {key: value.isoformat() for key, value in updated.items()},
+                "recent": tuple({**row, "updated_at": row["updated_at"].isoformat()} for row in recent)}
+
+    def recent_actor_events(self, project_id: ProjectId, principal_id: str) -> tuple[tuple[int, EventEnvelope], ...]:
+        """Bound profile history in SQL before copying or decoding event payloads."""
+        sa, _ = _sqlalchemy()
+        statement = sa.select(self.events).where(
+            self.events.c.project_id == str(project_id),
+            self.events.c.actor["principal_id"].as_string() == principal_id,
+        ).order_by(self.events.c.recorded_at.desc(), self.events.c.position.desc()).limit(5)
+        with self._scope() as connection:
+            rows = connection.execute(statement).mappings().all()
+        return tuple((int(row["position"]), _event_from_row(row)) for row in rows)
+
     def list_project_events(
         self,
         project_id: ProjectId,

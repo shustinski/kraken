@@ -41,6 +41,66 @@ def register(ctx: HttpContext) -> None:
         payload["system_roles"] = sorted(system_roles(subject))
         return payload
 
+    @app.get(f"{API_PREFIX}/principals/me/identity")
+    def own_identity(subject: SessionPrincipal = Depends(principal)) -> dict[str, Any]:
+        from kraken_manager.application.authorization import AuthorizationPolicy
+        from kraken_manager.domain.identity import Permission, Principal, PrincipalProvider, SystemRole, parse_project_role
+        from kraken_manager.domain.roles import current_acting_role
+        from kraken_server.persistent_services_parts.layer_source_scan import ServerStorageProfiles
+
+        actor = current_session(subject)
+        person = Principal(
+            id=subject.principal_id, provider=PrincipalProvider(actor["provider"]),
+            subject=actor["subject"], display_name=actor["display_name"], issuer=actor.get("issuer"),
+            active=actor.get("active", True), system_roles=frozenset(SystemRole(role) for role in actor["system_roles"]),
+        )
+        if not person.active:
+            raise HTTPException(status_code=403, detail="Account is inactive")
+        policy = AuthorizationPolicy(ctx.access_mode)
+        storage = ServerStorageProfiles().profile
+        projects = (
+            backend.list_projects() if ctx.access_mode == "trusted_network"
+            else backend.list_projects_for_principal(subject.principal_id)
+        )
+        role_lookup = getattr(backend, "profile_project_roles", None)
+        role_map = role_lookup(subject.principal_id) if role_lookup is not None else None
+        items = []
+        acting_role = current_acting_role()
+        for project in projects:
+            identifier = project["project_id"]
+            roles = (
+                role_map.get(identifier, ()) if role_map is not None
+                else backend.project_roles(identifier, subject.principal_id)["roles"]
+            )
+            roles = frozenset(parse_project_role(role) for role in roles)
+            permissions = [
+                permission.value for permission in Permission
+                if policy.decide(principal=person, storage=storage, permission=permission, roles=roles).allowed
+            ]
+            item = {"project_id": identifier, "name": project["name"],
+                    "roles": sorted(role.value for role in roles), "permissions": permissions}
+            if person.provider is PrincipalProvider.GITLAB:
+                conditional = [
+                    permission.value for permission in Permission if permission.value not in permissions
+                    and policy.decide(principal=person, storage=storage, permission=permission,
+                                      roles=roles, gitlab_identity_verified=True).allowed
+                ]
+                if conditional:
+                    item["conditional_permissions"] = conditional
+            if acting_role in roles or (acting_role == "admin" and SystemRole.SERVER_ADMIN in person.system_roles):
+                item["acting_role"] = acting_role
+            items.append(item)
+        membership = getattr(backend, "principal_department", None)
+        affiliations = getattr(getattr(backend, "identities", None), "directory_affiliations", None)
+        department, groups = (None, ())
+        if person.provider is PrincipalProvider.LDAP and affiliations is not None:
+            department, groups = affiliations(person.id)
+        return {
+            "principal": actor, "projects": items,
+            "department_member": membership(subject.principal_id) if membership else None,
+            "directory_department": department, "groups": list(groups),
+        }
+
     @app.patch(f"{API_PREFIX}/principals/me/profile")
     def update_own_profile(payload: dict[str, Any], subject: SessionPrincipal = Depends(principal)) -> dict[str, Any]:
         """Update the caller's own status text and manual avatar.

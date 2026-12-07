@@ -199,6 +199,13 @@ class ConstructionMixin:
         self._layer_dialog: LayerManagerDialog | None = None
         self._project_workspaces: dict[str, ProjectWorkspacePage] = {}
         self._background_workers: set[QThread] = set()
+        from kraken_hub.presentation.qt.personal_profile import PersonalProfilePage
+        from kraken_hub.presentation.qt.parts.profile_navigation import open_profile_target
+
+        self.profile_page = PersonalProfilePage(service, session, self._background_workers)
+        shell.replace_page("profile", self.profile_page).deleteLater()
+        self.profile_page.openRequested.connect(lambda row: open_profile_target(self, row))
+        shell.pageChanged.connect(lambda key: self.profile_page.refresh() if key == "profile" else None)
         self._source_preparation_keys: set[tuple[str, str]] = set()
         self._pending_wakes: dict[tuple[str, str, str, str], ProjectEventWake] = {}
         self._pending_catalog_refresh = False

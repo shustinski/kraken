@@ -149,6 +149,9 @@ class RegisterLocalMixin:
             raise RemoteServerError("Kraken Server returned an invalid session")
         return _principal_from_server_payload(payload)
 
+    def personal_identity(self) -> dict:
+        return self._call("GET", "/api/v1/principals/me/identity")
+
     def principal_names(self, project_id, identifiers) -> dict[str, str]:
         from urllib.parse import urlencode
 

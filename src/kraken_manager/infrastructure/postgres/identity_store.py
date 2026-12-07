@@ -43,6 +43,7 @@ def _identity_tables() -> tuple[Any, Any, Any]:
         sa.Column("avatar_source", sa.Text),
         sa.Column("status_text", sa.Text),
         sa.Column("profile_updated_at", sa.DateTime(timezone=True)),
+        sa.Column("directory_affiliations", sa.JSON),
     )
     sa.Index(
         "ux_principals_login_key",
@@ -168,7 +169,15 @@ class PostgresIdentityAclStore:
             rows = connection.execute(statement).mappings().all()
         return tuple(self._principal(row) for row in rows)
 
-    def save(self, principal: Principal) -> None:
+    def directory_affiliations(self, principal_id: PrincipalId) -> tuple[str | None, tuple[str, ...]]:
+        sa, _ = _sqlalchemy()
+        with self._scope() as connection:
+            value = connection.scalar(sa.select(self.principals.c.directory_affiliations).where(
+                self.principals.c.principal_id == str(principal_id), self.principals.c.provider == "ldap",
+            ))
+        return (value["department"], tuple(value["groups"])) if value else (None, ())
+
+    def save(self, principal: Principal, *, directory_affiliations: tuple[str | None, tuple[str, ...]] | None = None) -> None:
         sa, pg_insert = _sqlalchemy()
         values = {
             "principal_id": str(principal.id),
@@ -197,6 +206,16 @@ class PostgresIdentityAclStore:
             "external_key", "provider", "issuer", "subject", "display_name", "email",
             "enabled", "system_roles", "login", "login_key",
         )
+        changed_fields = [
+            getattr(p, name).is_distinct_from(values[name]) for name in updated_fields if name != "system_roles"
+        ]
+        changed_fields.append(sa.cast(p.system_roles, sa.Text).is_distinct_from(json.dumps(values["system_roles"])))
+        if directory_affiliations is not None:
+            department, groups = directory_affiliations
+            values["directory_affiliations"] = {"department": department, "groups": list(groups)}
+            updated_fields += ("directory_affiliations",)
+            changed_fields.append(sa.cast(p.directory_affiliations, sa.Text).is_distinct_from(
+                json.dumps(values["directory_affiliations"])))
         with self._scope(write=True) as connection:
             changed = connection.execute(
                 pg_insert(self.principals)
@@ -204,11 +223,7 @@ class PostgresIdentityAclStore:
                 .on_conflict_do_update(
                     index_elements=[p.principal_id],
                     set_={getattr(p, name): values[name] for name in updated_fields},
-                    where=sa.or_(
-                        *(getattr(p, name).is_distinct_from(values[name]) for name in updated_fields
-                          if name != "system_roles"),
-                        sa.cast(p.system_roles, sa.Text).is_distinct_from(json.dumps(values["system_roles"])),
-                    ),
+                    where=sa.or_(*changed_fields),
                 )
                 .returning(p.principal_id)
             ).scalar_one_or_none()
@@ -279,6 +294,18 @@ class PostgresIdentityAclStore:
                 .distinct()
             ).scalars().all()
         return frozenset(str(project_id) for project_id in project_ids)
+
+    def roles_by_project_for(self, principal_id: PrincipalId) -> dict[str, frozenset[ProjectRole]]:
+        """Read the current user's active project grants in one query."""
+        sa, _ = _sqlalchemy()
+        with self._scope() as connection:
+            rows = connection.execute(sa.select(self.acl.c.project_id, self.acl.c.role).where(
+                self.acl.c.principal_id == str(principal_id), self.acl.c.revoked_at.is_(None),
+            )).all()
+        roles: dict[str, set[ProjectRole]] = {}
+        for project_id, role in rows:
+            roles.setdefault(str(project_id), set()).add(parse_project_role(role))
+        return {project_id: frozenset(values) for project_id, values in roles.items()}
 
     def assignments_for(self, project_id: ProjectId) -> tuple[ProjectRoleAssignment, ...]:
         sa, _ = _sqlalchemy()

@@ -32,7 +32,7 @@ from kraken_manager.domain.common import (
     ProjectId,
     validate_uuid,
 )
-from kraken_manager.domain.identity import Principal, SystemRole
+from kraken_manager.domain.identity import Principal, ProjectRole, SystemRole
 from kraken_manager.domain.project import (
     GridOrientation,
 )
@@ -123,6 +123,20 @@ class CreateProjectMixin:
         if principal is None:
             return ()
         return tuple(sorted(role.value for role in principal.system_roles))
+
+    def profile_project_roles(self, principal_id: str) -> dict[str, frozenset[ProjectRole]]:
+        return self.identities.roles_by_project_for(PrincipalId(principal_id))
+
+    def principal_department(self, principal_id: str) -> bool | None:
+        from kraken_manager.application.department_work import DepartmentWork
+
+        if self.performer_store is None:
+            return None
+        performer = self.performer_store.get_by_principal(PrincipalId(principal_id))
+        if performer is None or not performer.active:
+            return False
+        with self.uow_factory() as unit:
+            return bool(DepartmentWork(unit.event_store).is_current_member(performer.id))
 
     def principal_has_project_access(self, project_id: str, principal_id: str) -> bool:
         try:

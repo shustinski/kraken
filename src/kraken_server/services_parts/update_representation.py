@@ -119,6 +119,18 @@ class UpdateRepresentationMixin:
             raise ValidationError("Invalid history cursor")
         return offset
 
+    def recent_own_history(self, project_id: str, principal_id: str) -> dict[str, Any]:
+        from heapq import nlargest
+
+        self.get_project(project_id)
+        with self._lock:
+            selected = (item for item in self._events[project_id]
+                        if (item.get("actor") or {}).get("principal_id") == principal_id)
+            rows = nlargest(5, selected, key=lambda item: (
+                datetime.fromisoformat(str(item["recorded_at"])), str(item.get("event_id", "")),
+            ))
+            return {"items": [dict(item) for item in rows]}
+
     def history(
         self,
         project_id: str,

@@ -73,6 +73,11 @@ def register(ctx: HttpContext) -> None:
         capability()
         return backend.department_my_tasks(subject.principal_id)
 
+    @ctx.app.get(f"{prefix}/profile-activity")
+    def profile_activity(subject: SessionPrincipal = Depends(ctx.principal)):
+        capability()
+        return backend.department_profile_activity(subject.principal_id, manager=is_manager(subject))
+
     @ctx.app.get(f"{prefix}/tasks/{{item_id}}")
     def get_task(item_id: UUID, subject: SessionPrincipal = Depends(ctx.principal)):
         capability()

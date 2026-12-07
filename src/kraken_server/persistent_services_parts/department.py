@@ -78,6 +78,17 @@ class DepartmentMixin:
         now = utc_now()
         return self.department_timeline(principal_id, now - timedelta(days=30), now + timedelta(days=31), own=True)
 
+    def department_profile_activity(self, principal_id: str, *, manager: bool = False) -> dict:
+        actor = self._actor(principal_id)
+        try:
+            with self.uow_factory() as unit:
+                return DepartmentWork(unit.event_store).profile_activity(
+                    actor=actor, manager=manager, performer=self.performer_store.get_by_principal(actor.id),
+                )
+        except Exception as exc:
+            self._translate_planning_error(exc)
+            raise
+
     def department_get_task(self, principal_id: str, item_id: str, *, manager: bool = False) -> dict:
         actor = self._actor(principal_id)
         try:

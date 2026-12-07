@@ -127,6 +127,8 @@ class AssignProjectRoleMixin(Protocol):
         x1: int, y1: int, x2: int, y2: int, lod: int, include_missing: bool = True
     ) -> dict[str, Any]: ...
 
+    def recent_own_history(self, project_id: str, principal_id: str) -> dict[str, Any]: ...
+
     def history(
         self,
         project_id: str,

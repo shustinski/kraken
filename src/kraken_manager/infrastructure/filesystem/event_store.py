@@ -479,6 +479,46 @@ class FilesystemEventStore:
                 continue
             yield copy.deepcopy(data)
 
+    def profile_plan_facts(self, project_id, stream_id, principal_id, item_ids):
+        """Read only compact command metadata for the selected visible plan items."""
+        from heapq import nlargest
+
+        result = {"created": set(), "updated": {}, "recent": []}
+        if str(project_id) != self.project_id or not item_ids:
+            return result
+        selected = frozenset(item_ids)
+        recent = []
+        for stored in self._verified_log().streams.get(stream_id, ()):
+            event = stored.data
+            command = event.get("payload", {}).get("command", {})
+            item_id = command.get("arguments", {}).get("item_id")
+            if item_id not in selected:
+                continue
+            at = _parse_datetime(event["recorded_at"])
+            previous = result["updated"].get(item_id)
+            if previous is None or at > _parse_datetime(previous):
+                result["updated"][item_id] = at.isoformat()
+            if (event.get("actor") or {}).get("principal_id") != str(principal_id):
+                continue
+            operation = command.get("operation", "")
+            if operation == "add_item":
+                result["created"].add(item_id)
+            recent.append((at, stored.global_position, item_id, operation))
+        result["recent"] = [{"item_id": item_id, "action": operation, "updated_at": at.isoformat()}
+                            for at, _, item_id, operation in nlargest(5, recent)]
+        return result
+
+    def recent_actor_events(self, principal_id: str) -> tuple[StoredEvent, ...]:
+        """Select profile events before copying/decoding their payloads."""
+        from heapq import nlargest
+
+        selected = (event for event in self._verified_log().events
+                    if (event.data.get("actor") or {}).get("principal_id") == principal_id)
+        ordered = nlargest(5, selected, key=lambda event: (
+            _parse_datetime(event.data["recorded_at"]), event.global_position,
+        ))
+        return tuple(copy.deepcopy(event) for event in ordered)
+
     def recent_audit_rows(self, limit: int) -> tuple[tuple[datetime, str, str], ...]:
         """Read only the display metadata of the most recent audit entries."""
         from heapq import nlargest

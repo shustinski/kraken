@@ -10,7 +10,7 @@ from math import isfinite
 from uuid import UUID, uuid5
 
 from kraken_manager.application.errors import AuthorizationError, ConflictError, NotFoundError
-from kraken_manager.application.planning import WorkPlanningService
+from kraken_manager.application.planning import PLAN_EVENT_TYPES, WorkPlanningService
 from kraken_manager.application.ports import EventStore
 from kraken_manager.application.work_plan_analytics import WorkPlanAnalytics
 from kraken_manager.domain.common import DomainValidationError, ProjectId, as_utc, require_non_empty, validate_uuid
@@ -129,6 +129,37 @@ class DepartmentWork:
         if task is None:
             raise NotFoundError("Задача отдела не найдена")
         return {**task, "project_id": None, "project_name": "Задачи отдела"}
+
+    def profile_activity(self, *, actor: Principal, manager: bool, performer: Performer | None) -> dict:
+        """All own manual tasks, subject to the same current visibility as get_task."""
+        stream_id = WorkPlanningService.stream_id(_PLAN_ID)
+        payloads = self.events.latest_project_payloads(self.scope_id, stream_prefix=stream_id, event_types=PLAN_EVENT_TYPES)
+        result = {"assigned": [], "issued": [], "recent": []}
+        if not payloads:
+            return result
+        plan = WorkPlan.from_dict(payloads[0])
+        if plan.id != _PLAN_ID or plan.project_id != self.scope_id:
+            raise DomainValidationError("План не относится к задачам отдела")
+        member = bool(performer and performer.active and performer.principal_id == actor.id
+                      and self.is_current_member(performer.id))
+        visible = {}
+        for item in plan.items:
+            assigned = bool(member and item.assignment and item.assignment.performer_id == performer.id
+                            and item.assignment.principal_id == actor.id)
+            if not manager and not assigned:
+                continue
+            row = {"item_id": item.id, "title": item.title, "state": item.state.value,
+                   "updated_at": plan.created_at.isoformat()}
+            visible[item.id] = row
+            if assigned:
+                result["assigned"].append(row)
+        facts = self.events.profile_plan_facts(self.scope_id, stream_id, actor.id, tuple(visible))
+        for item_id, row in visible.items():
+            row["updated_at"] = facts["updated"].get(item_id, row["updated_at"])
+            if item_id in facts["created"]:
+                result["issued"].append(row)
+        result["recent"] = [{**visible[event["item_id"]], **event} for event in facts["recent"]]
+        return result
 
     @staticmethod
     def _overdue_preview(plan, at):

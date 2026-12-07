@@ -47,15 +47,14 @@ class LayerFrameMatrixWidget(FrameMatrixWidget):
             FrameMatrixAction("topology", "Геометрия · выбранные кадры", self._can_open_in_contour),
             FrameMatrixAction("compare_cif", "Сравнить версии CIF кадра…",
                               lambda ctx: _selected_count(ctx) == 1 and self._can_open_in_contour(ctx)),
-            FrameMatrixAction("assign_work", "Выдать работу…", self._can_assign_work),
-            FrameMatrixAction("create_planned_work", "Создать задачу по выбранным кадрам…", self._can_assign_work),
+            FrameMatrixAction("create_work", "Создать работу по кадрам…", self._can_assign_work),
             FrameMatrixAction("vector_properties", "Свойства вектора…", self._has_vector_file),
             FrameMatrixAction("frame_properties", "Свойства кадра…", lambda ctx: _selected_count(ctx) == 1),
         )
 
     def _can_assign_work(self, context: FrameContext) -> bool:
         host = self._action_host
-        return bool(_selected_count(context) and host is not None and host.can_assign_work())
+        return not context.selection.is_empty and host is not None and host.can_assign_work()
 
     def _can_open_in_contour(self, context: FrameContext) -> bool:
         host = self._action_host

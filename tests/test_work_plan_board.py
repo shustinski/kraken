@@ -416,3 +416,118 @@ def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, 
     expected_end = datetime.fromtimestamp(selected[2].toSecsSinceEpoch(), UTC)
     expected_end = expected_end.replace(second=59, microsecond=999999)
     assert requests == [(str(project.id), expected_end)]
+
+@pytest.mark.parametrize("via_board", [True, False], ids=["board", "plan"])
+def test_issue_exact_task_and_reload_linked_card(qtbot, tmp_path, monkeypatch, via_board):
+    from kraken_manager.domain.identity import Performer, Principal, ProjectRole
+    from tests.test_work_orders import _project_with_frames, _service
+
+    service = _service(tmp_path)
+    owner, performer, project, layer, images, _ = _project_with_frames(service, tmp_path / "source")
+    principal = Principal.local(subject="issuer", display_name="Task issuer")
+    service.identities.save(principal)
+    service.assign_project_role(
+        principal=owner.principal, project=project, target_principal_id=principal.id, role=ProjectRole.VIEWER,
+        expected_revision=0, idempotency_key="issuer-role",
+    )
+    issuer = service.performers.create(Performer.create(name="Supervisor", color="#224488", principal_id=principal.id))
+    assignment = {"assignment": {"performer_id": performer.id}, "responsible": {"performer_id": issuer.id}} if via_board else {
+        "assignment": {"performer_id": issuer.id},
+    }
+    receiver = service.create_manual_performer(name="Mask specialist", color="#778899")
+    plan = service.create_work_plan(project_id=project.id, title="Masks", principal=owner.principal, idempotency_key="plan")
+    for title, scope in (
+        ("Whole project", {}),
+        ("Frame 2", {"layer_ids": [layer.id], "frame_coordinates": [[2, 1]]}),
+    ):
+        plan = service.mutate_work_plan(
+            project_id=project.id, plan_id=plan.id, principal=owner.principal, expected_revision=plan.revision,
+            operation="add_item", idempotency_key=title,
+            arguments={"item": {"title": title, "scope": scope, **assignment}},
+        )
+    target = plan.items[1]
+    issued = []
+    destination = tmp_path / "usb"
+    destination.mkdir()
+
+    def issue(reference):
+        assert reference == WorkReference(project.id, plan.id, target.id)
+        issued.append(service.issue_work(
+            principal=principal, project_id=project.id, layer_id=layer.id, kind="vectorize",
+            placement="external", assignee_id=receiver.id, coordinates=((2, 1),),
+            image_representation_id=str(images.id), destination_parent=destination,
+            idempotency_key="issue-selected", work_reference=reference,
+        ))
+        return True
+
+    dialog = WorkPlanningDialog(service, principal, project.id, language="English", issue_planned_frames=issue)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog._worker is None)
+    assert not dialog.issue_button.isEnabled()
+    dialog._select_work_item(target.id)
+    assert dialog.issue_button.isEnabled()
+    if via_board:
+        dialog.open_board()
+        board = dialog._board_dialog.board
+        wait_board(qtbot, board)
+        card = board.columns["planned"].findItems("Frame 2", Qt.MatchFlag.MatchStartsWith)[0]
+        board.show_task(card)
+        assert "Responsible person: Supervisor" in board.details.toPlainText()
+        assert board.issue_button.isEnabled()
+        qtbot.mouseClick(board.issue_button, Qt.MouseButton.LeftButton)
+        wait_board(qtbot, board)
+        assert board.columns["issued"].count() == 1
+        board.show_task(board.columns["issued"].item(0))
+        assert not board.issue_button.isEnabled()
+        assert "Frame issuance: Issued" in board.details.toPlainText()
+        assert f"Issued by: {principal.display_name} · Recipient: {receiver.name}" in board.details.toPlainText()
+        dialog._board_dialog.close()
+    else:
+        qtbot.mouseClick(dialog.issue_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: dialog._worker is None)
+    assert len(issued) == 1
+    assert dialog.selected_item().id == target.id
+    assert dialog.selected_item().work_order_ids == (issued[0].id,)
+    assert dialog.selected_item().state == "planned"
+    assert "Frames issued" in dialog.items.item(dialog.items.currentRow(), 1).text()
+    assert not dialog.issue_button.isEnabled()
+    assert f"Issued by: {principal.display_name} · Recipient: {receiver.name}" in dialog.issue_participants.text()
+
+    reference = WorkReference(project.id, plan.id, target.id)
+    pending = {reference}
+    monkeypatch.setattr(service, "pending_frame_issue", pending.__contains__, raising=False)
+    resumed = []
+
+    def resume(selected):
+        resumed.append(selected)
+        pending.remove(selected)
+        return True
+
+    if via_board:
+        dialog.open_board()
+        view = dialog._board_dialog.board
+        wait_board(qtbot, view)
+        view._issue_planned_frames = resume
+        linked_card = view.columns["issued"].item(0)
+        view.live_snapshot.setChecked(False)
+        view.show_task(linked_card)
+        assert not view.issue_button.isEnabled()
+        view.live_snapshot.setChecked(True)
+        view.show_task(linked_card)
+    else:
+        view = dialog
+        view._issue_planned_frames = resume
+        dialog._select_work_item(plan.items[0].id)
+        assert dialog.issue_button.text() == "Issue work…"
+        dialog._select_work_item(target.id)
+    assert view.issue_button.isEnabled()
+    assert view.issue_button.text() == "Resume writing to drive…"
+    qtbot.mouseClick(view.issue_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: view._worker is None and dialog._worker is None)
+    assert resumed == [reference]
+    assert service.get_work_plan(project.id, plan.id).item(target.id).work_order_ids == (issued[0].id,)
+    if via_board:
+        view.show_task(view.columns["issued"].item(0))
+    assert view.issue_button.text() == "Issue work…"
+    assert not view.issue_button.isEnabled()

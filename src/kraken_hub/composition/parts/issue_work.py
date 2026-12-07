@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import datetime
 from dataclasses import replace
+from functools import wraps
 from pathlib import Path
 
 from kraken_manager.application.authorization import AuthorizationPolicy
 from kraken_manager.application.errors import AuthorizationError
+from kraken_manager.application.planned_work_issue import PlannedWorkIssue, authorize_planned_issue
 from kraken_manager.application.work_order_lifecycle import record_work_order
 from kraken_manager.infrastructure.work_package import (
     WorkIssueRequest,
@@ -20,7 +22,27 @@ from kraken_manager.domain.common import PerformerId, new_uuid
 from kraken_manager.domain.identity import Permission, Principal
 from kraken_manager.domain.project import RepresentationKind
 from kraken_manager.domain.work_orders import WorkKind, WorkOrder, WorkOrderState, WorkPlacement
+from kraken_manager.domain.work_reference import WorkReference
 from kraken_manager.infrastructure.filesystem._codec import decode_model, encode_model
+from kraken_manager.infrastructure.filesystem.layout import FileProjectLayout
+from kraken_manager.infrastructure.filesystem.locking import ProjectFileLock
+
+
+def _serialize_card_issue(method):
+    """Hold the same card lock across review creation, file export and final registration."""
+    @wraps(method)
+    def issue(self, *, work_reference=None, **request):
+        if work_reference is None:
+            return method(self, **request)
+        if not isinstance(work_reference, WorkReference) or work_reference.project_id != str(request["project_id"]):
+            raise ValueError("Карточка не относится к выбранному проекту")
+        layout = FileProjectLayout(self.catalog_root, work_reference.project_id)
+        if not layout.descriptor_path.is_file():
+            raise ValueError("Проект не найден")
+        lock = ProjectFileLock(layout.staging_dir / "work-issue-locks" / work_reference.item_id)
+        with lock.hold():
+            return method(self, work_reference=work_reference, **request)
+    return issue
 
 
 class IssueWorkMixin:
@@ -55,6 +77,7 @@ class IssueWorkMixin:
                 orders[str(order.id)] = order
         return tuple(sorted(orders.values(), key=lambda item: (item.updated_at, item.id), reverse=True))
 
+    @_serialize_card_issue
     def issue_work(
         self,
         *,
@@ -73,6 +96,7 @@ class IssueWorkMixin:
         idempotency_key: str,
         transport: str | None = None,
         companion_representations: tuple[tuple[str, str], ...] | None = None,
+        work_reference: WorkReference | None = None,
     ) -> WorkOrder:
         project = self.get_project(project_id)
         if project is None:
@@ -80,10 +104,33 @@ class IssueWorkMixin:
         layer = self.get_layer(project.id, layer_id)
         if layer is None:
             raise ValueError("Слой не найден")
-        self._authorize_work(principal, project)
+        planned = None
+        issue_command = None
+        if work_reference is None:
+            self._authorize_work(principal, project)
+        else:
+            planned = PlannedWorkIssue(work_reference, str(layer.id), WorkKind(kind), str(assignee_id), tuple(coordinates))
+            issue_command = {
+                "reference": str(work_reference), "layer_id": str(layer.id), "kind": kind, "placement": placement,
+                "assignee_id": str(assignee_id), "coordinates": coordinates,
+                "image_representation_id": image_representation_id, "vector_representation_id": vector_representation_id,
+                "instructions": instructions, "due_at": None if due_at is None else due_at.isoformat(),
+                "destination_parent": None if destination_parent is None else str(destination_parent),
+                "transport": transport, "companions": companion_representations,
+            }
+            with self._uow(str(project.id))() as unit:
+                authorize_planned_issue(unit, project, planned, principal=principal,
+                                        storage=self.profiles.get(project.storage_profile), performers=self.performers,
+                                        idempotency_key=idempotency_key)
+            for _, identifier in companion_representations or ():
+                companion = self.get_representation(project.id, identifier)
+                if companion is None or companion.project_id != project.id or companion.kind is not RepresentationKind.IMAGE:
+                    raise ValueError("Дополнительные изображения должны относиться к выбранному проекту")
         existing = self._work_order_for_key(project.id, idempotency_key)
         if existing is not None:
-            self._register_external_vector_job(principal, existing)
+            if planned is not None:
+                self._record_work_order(principal, existing, idempotency_key, "issue", planned, issue_command)
+            self._register_external_vector_job(principal, existing, planned)
             return existing
         performer = self.performers.get(PerformerId(str(assignee_id)))
         if performer is None or not performer.active:
@@ -105,6 +152,7 @@ class IssueWorkMixin:
                 destination_parent=None if destination_parent is None else Path(destination_parent),
                 idempotency_key=idempotency_key,
                 companion_representations=companion_representations,
+                planned_issue=planned, issue_command=issue_command,
             )
         if work_kind is not WorkKind.TRAIN:
             image = self.get_representation(project.id, image_representation_id, layer_id=layer.id)
@@ -121,13 +169,17 @@ class IssueWorkMixin:
                 from kraken_manager.domain.layer_board import next_cif_representation_name
 
                 representations = self.list_representations(project.id, layer.id)
+                target_key = (
+                    f"{planned.reference}:vector-target:{image.id}" if planned else f"{idempotency_key}:vector-target"
+                )
                 target = self.create_representation(
                     principal=principal, project=project, layer=layer,
                     name=next_cif_representation_name(
                         (item.name for item in representations if item.kind is RepresentationKind.VECTOR), image.name,
                     ),
                     kind=RepresentationKind.VECTOR, source_image_representation_id=image.id,
-                    idempotency_key=f"{idempotency_key}:vector-target", active=True,
+                    idempotency_key=target_key, active=planned is None,
+                    **({"planned_issue": planned} if planned is not None else {}),
                 )
             elif target.source_image_representation_id not in {None, image.id}:
                 raise ValueError("Выбранные CIF принадлежат другим исходным изображениям")
@@ -154,38 +206,64 @@ class IssueWorkMixin:
             rows = self.artifact_version_catalog(project.id, "dataset", layer_id=layer.id)
             return rows[0][2] if rows else None
 
-        order = place_work_order(
-            WorkIssueRequest(
-                project=project,
-                layer=layer,
-                kind=work_kind,
-                placement=work_placement,
-                assignee_id=str(assignee_id),
-                created_by=str(principal.id),
-                coordinates=tuple(coordinates),
-                image_representation_id=image_representation_id,
-                vector_representation_id=vector_representation_id,
-                instructions=instructions,
-                due_at=due_at,
-                destination_parent=None if destination_parent is None else Path(destination_parent),
-                server_directory_for=lambda order_id: self._server_work_directory(project.id, order_id),
-                idempotency_key=idempotency_key,
-                transport=transport,
-                remote=bool(getattr(self, "is_remote_project", lambda _value: False)(project.id)),
-                now=now,
-                companion_representations=companions,
-            ),
-            active_version=active_version,
-            read_bytes=read_bytes,
-            dataset_version=dataset,
-        )
-        if order.kind is WorkKind.VECTORIZE and order.transport == "files":
-            order = replace(order, related_job_id=order.id)
-        order = self._record_work_order(principal, order, idempotency_key, "issue")
-        self._register_external_vector_job(principal, order)
+        def prepare_order(_projections):
+            order = place_work_order(
+                WorkIssueRequest(
+                    project=project,
+                    layer=layer,
+                    kind=work_kind,
+                    placement=work_placement,
+                    assignee_id=str(assignee_id),
+                    created_by=str(principal.id),
+                    coordinates=tuple(coordinates),
+                    image_representation_id=image_representation_id,
+                    vector_representation_id=vector_representation_id,
+                    instructions=instructions,
+                    due_at=due_at,
+                    destination_parent=None if destination_parent is None else Path(destination_parent),
+                    server_directory_for=lambda order_id: self._server_work_directory(project.id, order_id),
+                    idempotency_key=idempotency_key,
+                    transport=transport,
+                    remote=bool(getattr(self, "is_remote_project", lambda _value: False)(project.id)),
+                    now=now,
+                    companion_representations=companions,
+                ),
+                active_version=active_version,
+                read_bytes=read_bytes,
+                dataset_version=dataset,
+            )
+            if order.kind is WorkKind.VECTORIZE and order.transport == "files":
+                order = replace(order, related_job_id=order.id)
+            return order
+
+        if planned is None:
+            order = self._record_work_order(principal, prepare_order(projection), idempotency_key, "issue")
+            self._register_external_vector_job(principal, order)
+        else:
+            def stage_job(unit, order):
+                if order.kind is not WorkKind.VECTORIZE or order.transport != "files":
+                    return
+                try:
+                    self._register_external_vector_job(principal, order, planned, unit=unit)
+                except Exception:
+                    # This package was exclusively created inside our project transaction.
+                    # No order or job has been committed yet.
+                    import shutil
+                    from kraken_core.safe_files import ensure_regular_directory
+
+                    shutil.rmtree(ensure_regular_directory(Path(order.destination)))
+                    raise
+
+            order = record_work_order(
+                uow_factory=self._uow(str(project.id)), profiles=self.profiles, principal=principal,
+                project_id=project.id, idempotency_key=idempotency_key, operation="issue-card",
+                command=issue_command, planned_issue=planned, performers=self.performers,
+                change=prepare_order, encode=encode_model, decode=decode_model,
+                stage_related_job=stage_job,
+            )
         return order
 
-    def _register_external_vector_job(self, principal, order) -> None:
+    def _register_external_vector_job(self, principal, order, planned_issue=None, *, unit=None) -> None:
         if order.kind is not WorkKind.VECTORIZE or order.transport != "files":
             return
         from kraken_manager.application.dto import CommandContext, SubmitPluginJobCommand
@@ -194,7 +272,8 @@ class IssueWorkMixin:
         from kraken_manager.domain.workflows import PluginInputV1
         from kraken_manager.infrastructure.work_package import WorkPackagePluginGateway
 
-        if self._projection(order.project_id).get_plugin_job(PluginJobId(order.id)) is not None:
+        projections = unit.projections if unit is not None else self._projection(order.project_id)
+        if projections.get_plugin_job(PluginJobId(order.id)) is not None:
             return
         # Issue is recoverable if interrupted between persisting the order and
         # registering the exported job. Retrying uses the same package and ID.
@@ -215,7 +294,7 @@ class IssueWorkMixin:
                     sha256=item.sha256, relative_path=item.relative_path,
                 ) for item in manifest.inputs),
                 parameters=manifest.parameters, job_id=PluginJobId(order.id),
-            )
+            ), planned_issue=planned_issue, performers=self.performers, unit=unit,
         )
 
     def mark_work_running(self, order: WorkOrder, *, job_id: str = "", idempotency_key: str, principal=None) -> WorkOrder:
@@ -275,11 +354,11 @@ class IssueWorkMixin:
             return current.complete(at=self.clock.now())
         return self._mutate_work_order(order, principal, idempotency_key, "complete", change)
 
-    def _record_work_order(self, principal, order, key, operation):
+    def _record_work_order(self, principal, order, key, operation, planned_issue=None, issue_command=None):
         return record_work_order(
             uow_factory=self._uow(str(order.project_id)), profiles=self.profiles, principal=principal,
-            project_id=order.project_id, idempotency_key=key, operation=f"{operation}:{order.id}",
-            command={"order_id": order.id},
+            project_id=order.project_id, idempotency_key=key, operation="issue-card" if planned_issue else f"{operation}:{order.id}",
+            command=issue_command or {"order_id": order.id}, planned_issue=planned_issue, performers=self.performers,
             change=lambda _projections: order, encode=encode_model, decode=decode_model,
         )
 
@@ -307,7 +386,7 @@ class IssueWorkMixin:
         )
 
     def _issue_vector_review(self, **kwargs) -> WorkOrder:
-        from kraken_manager.infrastructure.work_package import external_package_directory
+        from kraken_manager.infrastructure.work_package import external_package_directory, safe_folder_name
 
         project = kwargs["project"]
         layer = kwargs["layer"]
@@ -316,15 +395,17 @@ class IssueWorkMixin:
         selection = selection_from_coordinates(tuple(coordinates))
         selection.validate_bounds(width=project.width, height=project.height)
         now = self.clock.now()
+        planned = kwargs.get("planned_issue")
         if placement is WorkPlacement.EXTERNAL:
             parent = kwargs["destination_parent"]
-            if parent is None:
+            if parent is None or not parent.is_dir():
                 raise ValueError("Выберите каталог внешнего накопителя")
-            destination = external_package_directory(
-                parent, project_name=project.name, kind=WorkKind.VECTOR_REVIEW, now=now
-            )
-            destination.rmdir()
-        else:
+            if planned is None:
+                destination = external_package_directory(
+                    parent, project_name=project.name, kind=WorkKind.VECTOR_REVIEW, now=now
+                )
+                destination.rmdir()
+        elif planned is None:
             destination = self._server_work_directory(project.id, new_uuid())
         batch = self.create_review_batch(
             principal=kwargs["principal"],
@@ -337,12 +418,25 @@ class IssueWorkMixin:
             instructions=kwargs["instructions"],
             due_at=kwargs["due_at"],
             idempotency_key=f"{kwargs['idempotency_key']}:review",
+            **({"planned_issue": kwargs["planned_issue"]} if kwargs.get("planned_issue") else {}),
         )
+        if planned is not None:
+            destination = (
+                parent / f"Проверка_{safe_folder_name(project.name)}_{batch.id}"
+                if placement is WorkPlacement.EXTERNAL else self._server_work_directory(project.id, batch.id)
+            )
+            if batch.state.value == "issued":
+                from kraken_manager.infrastructure.review import ReviewPackageReader
+
+                manifest = ReviewPackageReader(self._review_keys().public_key).verify_files(destination)
+                if manifest.batch_id != batch.id or manifest.package_id != batch.id:
+                    raise ValueError("В каталоге находится другой пакет проверки")
         issued = self.export_review_batch(
             principal=kwargs["principal"],
             batch=batch,
             destination=destination,
             idempotency_key=f"{kwargs['idempotency_key']}:export",
+            **({"planned_issue": kwargs["planned_issue"]} if kwargs.get("planned_issue") else {}),
         )
         companions = self._review_companion_plan(
             project.id,
@@ -368,6 +462,7 @@ class IssueWorkMixin:
                 selection=selection,
                 active_version=active_version,
                 read_bytes=read_bytes,
+                resume=planned is not None,
             )
         order = WorkOrder.create(
             project_id=project.id,
@@ -390,7 +485,8 @@ class IssueWorkMixin:
             idempotency_key=kwargs["idempotency_key"],
             created_at=now,
         )
-        return self._record_work_order(kwargs["principal"], order, kwargs["idempotency_key"], "issue")
+        return self._record_work_order(kwargs["principal"], order, kwargs["idempotency_key"], "issue",
+                                       kwargs.get("planned_issue"), kwargs.get("issue_command"))
 
     def _review_companion_plan(self, project_id, vector_representation_id: str, primary_image_id: str):
         from kraken_manager.domain.layer_board import companion_export_plan, review_image_ids

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from contextvars import copy_context
 from datetime import UTC, datetime
+from functools import partial
 
 from PyQt6.QtCore import QDate, QDateTime, Qt, pyqtSignal
 from kraken_core.settings import QSettings
@@ -42,6 +44,9 @@ from math import isfinite
 from uuid import uuid4
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+from kraken_hub.presentation.qt.work_frame_issue import (
+    IssuePlannedFrames, issuable_frame_scope, issue_participant_text, issue_recipients, issued_frame_participants, update_issue_button,
+)
 from kraken_hub.presentation.qt.work_kind_labels import work_kind_label
 from kraken_hub.presentation.qt.work_plan_calendar import WorkPlanCalendarWidget
 from kraken_manager.application.errors import NotFoundError
@@ -55,6 +60,7 @@ STATES = ("planned", "running", "blocked", "in_review", "accepted", "cancelled")
 class WorkPlanBoardWidget(QWidget):
     workItemActivated = pyqtSignal(str, str)
     workPlansRequested = pyqtSignal(str)
+    framesIssued = pyqtSignal()
 
     def __init__(
         self,
@@ -67,9 +73,13 @@ class WorkPlanBoardWidget(QWidget):
         background_workers=None,
         settings=None,
         refresh_on_init: bool = True,
+        issue_planned_frames: IssuePlannedFrames | None = None,
     ):
         super().__init__(parent)
         self.service, self.principal = service, principal
+        self._issue_planned_frames = issue_planned_frames
+        self._issue_recipients = frozenset()
+        self._issued_participants = {}
         self.language, self._fixed_project = language, str(project_id) if project_id else None
         self._background_workers, self._worker = background_workers, None
         self._settings = settings or QSettings("Kraken", "KrakenHub")
@@ -254,7 +264,7 @@ class WorkPlanBoardWidget(QWidget):
         self._column_labels = {}
         self.columns = {}
         self._column_widgets = {}
-        for state in STATES:
+        for state in ("planned", "issued", *STATES[1:]):
             column = QWidget()
             column_layout = QVBoxLayout(column)
             label = QLabel(self._state(state))
@@ -402,6 +412,12 @@ class WorkPlanBoardWidget(QWidget):
         self.copy_link_button.clicked.connect(self._copy_link)
         detail_actions.addWidget(self.copy_link_button)
         details_layout.addLayout(detail_actions)
+        self.issue_button = QPushButton(self._t("Выдать работу…", "Issue work…"))
+        self.issue_button.clicked.connect(self._issue_selected)
+        self.issue_button.setVisible(issue_planned_frames is not None)
+        self.issue_button.setEnabled(False)
+        details_layout.addWidget(self.issue_button)
+        self.live_snapshot.toggled.connect(self._close_details)
         for button in (
             self.filters_button, self.refresh_button, export_button, self.open_view, self.save_view,
             self.shared_views, self.close_details, self.copy_link_button,
@@ -461,6 +477,7 @@ class WorkPlanBoardWidget(QWidget):
     def _state(self, value):
         ru = {
             "planned": "Запланировано",
+            "issued": "Выдано",
             "running": "В работе",
             "blocked": "Заблокировано",
             "in_review": "На приёмке",
@@ -489,6 +506,7 @@ class WorkPlanBoardWidget(QWidget):
 
     def _close_details(self):
         self._selected_task = None
+        self.issue_button.setEnabled(False)
         self.detail_panel.hide()
         for column in self.columns.values():
             column.clearSelection()
@@ -539,7 +557,7 @@ class WorkPlanBoardWidget(QWidget):
             return
         if disable_controls:
             self.controls.setEnabled(False)
-        worker = _BackgroundCallThread(call, parent=self)
+        worker = _BackgroundCallThread(partial(copy_context().run, call), parent=self)
         self._worker = worker
         if self._background_workers is not None:
             self._background_workers.add(worker)
@@ -632,6 +650,7 @@ class WorkPlanBoardWidget(QWidget):
         request = self._request()
         project_id = self._fixed_project or self._initial_filters.get("project_id") or self.project.currentData()
 
+        live = self.live_snapshot.isChecked()
         needed = self._needed_catalogs()
         if request.get("layer_ids"):
             needed.add("layers")
@@ -649,7 +668,7 @@ class WorkPlanBoardWidget(QWidget):
                 raise NotFoundError("The selected project is no longer available")
             chosen = project_id if project_id in known_projects else (str(projects[0].id) if projects else None)
             if not chosen:
-                return projects, (), (), None, None
+                return projects, (), (), None, None, (), {}
             plans = self.service.work_plan_choices(chosen)
             catalogs = self._read_catalogs(chosen, needed)
             for key, identifiers in (
@@ -667,7 +686,14 @@ class WorkPlanBoardWidget(QWidget):
                 if kind not in catalogs and field not in report
             }
             catalogs.update(self._read_catalogs(chosen, missing))
-            return projects, plans, catalogs, chosen, report
+            recipients = ()
+            project = next(p for p in projects if str(p.id) == chosen)
+            if self._issue_planned_frames and live and project.state == "active" and any(self._issuable_scope(row) for row in report["items"]):
+                recipients = issue_recipients(self.service, self.principal, chosen)
+            linked = {identifier for row in report["items"] for identifier in row.get("work_order_ids", ())}
+            names = catalogs.get("performers", report.get("performer_names", {}))
+            participants = issued_frame_participants(self.service, project, linked, names)
+            return projects, plans, catalogs, chosen, report, recipients, participants
 
         self._run(load, self._loaded)
 
@@ -685,7 +711,7 @@ class WorkPlanBoardWidget(QWidget):
         combo.blockSignals(False)
 
     def _loaded(self, result):
-        projects, plans, catalogs, chosen, report = result
+        projects, plans, catalogs, chosen, report, self._issue_recipients, self._issued_participants = result
         self._fill(self.project, [(p.name, str(p.id)) for p in projects])
         self.project.blockSignals(True)
         self.project.setCurrentIndex(self.project.findData(chosen))
@@ -841,7 +867,7 @@ class WorkPlanBoardWidget(QWidget):
         search = self.search.text().strip().casefold()
         for column in self.columns.values():
             column.clear()
-        counts = {state: 0 for state in STATES}
+        counts = dict.fromkeys(self.columns, 0)
         self._matching_rows = []
         for row in self.report["items"]:
             key = (row["plan_id"], row["item_id"])
@@ -858,11 +884,14 @@ class WorkPlanBoardWidget(QWidget):
                 ).casefold()
             ):
                 continue
-            counts[row["state"]] += 1
+            column = "issued" if row["state"] == "planned" and row.get("work_order_ids") else row["state"]
+            counts[column] += 1
             self._matching_rows.append(row)
-            if self.columns[row["state"]].count() >= 250:
+            if self.columns[column].count() >= 250:
                 continue
             text = row["title"]
+            if row.get("work_order_ids") and column != "issued":
+                text += "\n" + self._t("Кадры выданы", "Frames issued")
             performer = self._performer_names.get(row["performer_id"])
             if performer:
                 text += "\n" + performer
@@ -872,7 +901,9 @@ class WorkPlanBoardWidget(QWidget):
                 text += "\n" + row["blocking_reason"]
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, row)
-            self.columns[row["state"]].addItem(item)
+            self.columns[column].addItem(item)
+        if self._selected_task and self._selected_task not in self._matching_rows:
+            self._close_details()
         self.list_page.blockSignals(True)
         self.list_page.setRange(1, max(1, (len(self._matching_rows) + 199) // 200))
         self.list_page.setValue(1)
@@ -1113,10 +1144,13 @@ class WorkPlanBoardWidget(QWidget):
         if not row:
             return
         self._selected_task = row
+        responsible = row.get("responsible_performer_id")
+        self._update_issue_action(row)
         performer = self._performer_names.get(row["performer_id"], self._t("Не назначен", "Unassigned"))
         values = (
             (self._t("Состояние", "State"), self._state(row["state"])),
             (self._t("Исполнитель", "Performer"), performer),
+            (self._t("Ответственный", "Responsible person"), self._performer_names.get(responsible, responsible)),
             (self._t("Срок", "Due"), self._local_time(row["planned_finish"]) if row["planned_finish"] else self._t("Не задан", "No due date")),
             (self._t("Причина блокировки", "Blocking reason"), row["blocking_reason"]),
             (self._t("Номер", "Number"), self._reference(row).short_label),
@@ -1125,6 +1159,7 @@ class WorkPlanBoardWidget(QWidget):
             (self._t("План", "Plan"), row["plan_title"]),
             (self._t("Этап", "Stage"), " › ".join(row["hierarchy"])),
             (self._t("Слои", "Layers"), ", ".join(self._layer_names.get(i, i) for i in row["layer_ids"])),
+            (self._t("Выдача кадров", "Frame issuance"), self._t("Выданы", "Issued") if row.get("work_order_ids") else None),
             (self._t("Кадров в работе", "Frames in scope"), len(row["frame_ids"]) or None),
             (self._t("Плановые часы", "Planned hours"), row["planned_effort_hours"]),
             (self._t("Зарегистрированные часы", "Reported hours"), row["reported_effort_hours"]),
@@ -1138,6 +1173,9 @@ class WorkPlanBoardWidget(QWidget):
             for label, value in values
             if value is not None and value != ""
         )
+        participants = issue_participant_text(row.get("work_order_ids", ()), self._issued_participants, self._t)
+        if participants:
+            html += f"<p>{escape(participants).replace(chr(10), '<br>')}</p>"
         for criterion in row["criteria"]:
             html += f"<p>{'✓' if criterion['satisfied'] else '○'} {escape(criterion['description'])}</p>"
         if row.get("description"):
@@ -1174,6 +1212,37 @@ class WorkPlanBoardWidget(QWidget):
 
     def _reference(self, row) -> WorkReference:
         return WorkReference(self.report["project_id"], row["plan_id"], row["item_id"])
+
+    @staticmethod
+    def _issuable_scope(row):
+        return issuable_frame_scope(
+            row.get("plan_state"), row["state"], row.get("archived"), row["layer_ids"], row["frame_ids"],
+            row.get("work_order_ids", ()),
+        )
+
+    def _update_issue_action(self, row):
+        responsible = row.get("responsible_performer_id")
+        can_issue = bool(
+            self._issue_planned_frames and self.live_snapshot.isChecked()
+            and self._issuable_scope(row) and (
+                row["performer_id"] in self._issue_recipients or (responsible and responsible in self._issue_recipients)
+            )
+        )
+        update_issue_button(
+            self.issue_button, self.service, self._reference(row) if self._issue_planned_frames and self.live_snapshot.isChecked() else None,
+            can_issue=can_issue, translate=self._t,
+        )
+
+    def _issue_selected(self):
+        row = self._selected_task
+        if not (row and self.issue_button.isEnabled() and self.live_snapshot.isChecked()
+                and self.report and self.report["project_id"] == self.project.currentData()):
+            return
+        if self._issue_planned_frames(self._reference(row)):
+            self.framesIssued.emit()
+            self.refresh()
+        else:
+            self._update_issue_action(row)
 
     def _copy_link(self):
         if self._selected_task and self.report and self.report["project_id"] == self.project.currentData():
@@ -1352,14 +1421,19 @@ class WorkPlanBoardWidget(QWidget):
             )
 
 
-def install_works_page(shell, service, principal, background_workers):
+def install_works_page(
+    shell, service, principal, background_workers, *, issue_planned_frames: IssuePlannedFrames | None = None,
+):
     from kraken_hub.presentation.qt.parts.my_work_panel import _load_on_first_show
     from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
 
     page = shell.page("works")
     if page is None or not hasattr(service, "work_plan_analytics"):
         return
-    board = WorkPlanBoardWidget(service, principal, background_workers=background_workers, refresh_on_init=False)
+    board = WorkPlanBoardWidget(
+        service, principal, background_workers=background_workers, refresh_on_init=False,
+        issue_planned_frames=issue_planned_frames,
+    )
     sections = QTabWidget()
     sections.setObjectName("worksSections")
     sections.setTabBarAutoHide(True)
@@ -1374,7 +1448,7 @@ def install_works_page(shell, service, principal, background_workers):
             project_id,
             shell,
             background_workers=background_workers,
-            initial_work=initial_work,
+            initial_work=initial_work, issue_planned_frames=issue_planned_frames,
         )
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -1418,13 +1492,17 @@ def refresh_works_department(shell, service, background_workers):
 
 
 class WorkPlanBoardDialog(QDialog):
-    def __init__(self, service, principal, project_id, parent=None, *, language="Русский", background_workers=None):
+    def __init__(
+        self, service, principal, project_id, parent=None, *, language="Русский", background_workers=None,
+        issue_planned_frames: IssuePlannedFrames | None = None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("Work board" if language == "English" else "Доска инженерных работ")
         self.resize(1300, 900)
         layout = QVBoxLayout(self)
         self.board = WorkPlanBoardWidget(
-            service, principal, project_id, self, language=language, background_workers=background_workers
+            service, principal, project_id, self, language=language, background_workers=background_workers,
+            issue_planned_frames=issue_planned_frames,
         )
         layout.addWidget(self.board)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)

@@ -238,6 +238,12 @@ _ACTION_TITLES = {
 
 
 def action_for_request(method: str, path: str) -> str:
+    parts = path.strip("/").split("/")
+    if (method.upper() == "POST" and parts[:3] == ["api", "v1", "projects"] and parts[4:5] == ["planned-work"]
+            and ((len(parts) == 8 and parts[7] in {"preflight", "issue", "review-batches"})
+                 or (len(parts) == 9 and parts[7] == "package"))):
+        # These task-scoped endpoints check the acting role and card assignment in the transaction.
+        return ""
     if path.rstrip("/").endswith("/work-orders/legacy-migration"):
         return "migrate_project"
     if "/quality-issues" in path:

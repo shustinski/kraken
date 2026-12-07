@@ -6,7 +6,10 @@ import urllib.parse
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from functools import partial
+from uuid import uuid4
 
+from kraken_hub.application.remote_error import RemoteServerError
 from kraken_manager.infrastructure.work_package import (
     WorkIssueRequest,
     external_package_directory,
@@ -15,10 +18,44 @@ from kraken_manager.infrastructure.work_package import (
 from kraken_manager.domain.common import PerformerId
 from kraken_manager.domain.identity import Principal
 from kraken_manager.domain.work_orders import WorkKind, WorkOrder, WorkPlacement
+from kraken_manager.domain.work_reference import WorkReference
 from kraken_manager.infrastructure.filesystem._codec import decode_model, encode_model
+from .planned_usb_package import issue_external_card, read_receipt, receipt_path
+
+
+def planned_work_path(reference: WorkReference, project_id: object, principal: Principal, actor: Principal) -> str:
+    if reference.project_id != str(project_id):
+        raise ValueError("Задача относится к другому проекту.")
+    if principal.id != actor.id:
+        raise ValueError("Для выдачи работы используйте текущую учётную запись.")
+    return f"/api/v1/projects/{reference.project_id}/planned-work/{reference.plan_id}/{reference.item_id}"
 
 
 class IssueWorkMixin:
+    def _frame_issue_receipt(self, reference: WorkReference) -> Path:
+        return receipt_path(self.data_dir / "pending-work-issues", reference, self.base_url, self.auth.principal.id)
+
+    def pending_frame_issue(self, reference: WorkReference) -> bool:
+        return self._frame_issue_receipt(reference).is_file()
+
+    def resume_frame_issue(self, reference: WorkReference) -> WorkOrder:
+        journal = self._frame_issue_receipt(reference)
+        receipt = read_receipt(journal, reference, self.base_url, self.auth.principal.id)
+        command = receipt["command"]
+        body = command["body"]
+        if body["placement"] != "external":
+            raise ValueError("В журнале нет выдачи на внешний накопитель.")
+        return self.issue_work(
+            principal=self.auth.principal, project_id=reference.project_id, work_reference=reference,
+            idempotency_key=command["key"], destination_parent=command["parent"], layer_id=body["layer_id"],
+            kind=body["kind"], placement=body["placement"], assignee_id=body["assignee_id"],
+            coordinates=tuple((x, y) for x, y in body["coordinates"]),
+            image_representation_id=body["image_representation_id"], vector_representation_id=body["vector_representation_id"],
+            instructions=body["instructions"], due_at=datetime.fromisoformat(body["due_at"]) if body["due_at"] else None,
+            transport=body["transport"],
+            companion_representations=tuple((row["folder"], row["representation_id"]) for row in body["companion_representations"]),
+        )
+
     def plan_legacy_work_order_migration(self, *, principal, project_id):
         return self._call("GET", f"/api/v1/projects/{project_id}/work-orders/legacy-migration")
 
@@ -81,7 +118,11 @@ class IssueWorkMixin:
         idempotency_key: str,
         transport: str | None = None,
         companion_representations: tuple[tuple[str, str], ...] | None = None,
+        work_reference: WorkReference | None = None,
     ) -> WorkOrder:
+        prefix = (planned_work_path(work_reference, project_id, principal, self.auth.principal)
+                  if work_reference is not None else None)
+        issue_path = f"{prefix}/issue" if prefix else f"/api/v1/projects/{project_id}/work-orders"
         work_placement = WorkPlacement(placement)
         if WorkKind(kind) is WorkKind.VECTORIZE and work_placement is WorkPlacement.EXTERNAL:
             raise ValueError("Для серверного проекта векторизация доступна по HTTP. Выберите размещение на сервере.")
@@ -109,11 +150,61 @@ class IssueWorkMixin:
         if work_placement is WorkPlacement.SERVER:
             payload = self._call(
                 "POST",
-                f"/api/v1/projects/{project_id}/work-orders",
+                issue_path,
                 payload=body,
                 idempotency_key=idempotency_key,
             )
             return decode_model(WorkOrder, payload)
+
+        prepare = partial(
+            self._external_work, principal=principal, project_id=project_id, layer_id=layer_id,
+            kind=kind, assignee_id=assignee_id, coordinates=coordinates, companions=companions,
+            image_representation_id=image_representation_id, vector_representation_id=vector_representation_id,
+            instructions=instructions, due_at=due_at, idempotency_key=idempotency_key,
+            work_reference=work_reference, transport=transport,
+        )
+        if work_reference is None:
+            return prepare(destination_parent)
+
+        def preflight() -> WorkOrder | None:
+            try:
+                reply = self._call("POST", f"{prefix}/preflight", payload=body, idempotency_key=idempotency_key)
+            except RemoteServerError as exc:
+                if exc.status != 409 or not self.pending_frame_issue(work_reference):
+                    raise
+                # Read back the card to distinguish another winner from a change
+                # in settings or state. Only a proven winner retires our staging.
+                plan = self.get_work_plan(project_id, work_reference.plan_id)
+                links = plan.item(work_reference.item_id).work_order_ids if plan else ()
+                if len(links) == 1:
+                    winner = self._work_order_by_id(project_id, links[0])
+                    if winner and (winner.created_by != principal.id or winner.idempotency_key != idempotency_key):
+                        return winner
+                raise
+            if reply["order"] is None:
+                return None
+            order = decode_model(WorkOrder, reply["order"])
+            if (str(order.project_id) != str(project_id) or order.created_by != principal.id
+                    or order.idempotency_key != idempotency_key):
+                raise ValueError("Сервер вернул выдачу другого проекта или пользователя.")
+            return order
+
+        def register(order):
+            reply = self._call("POST", issue_path, payload={**body, "record": encode_model(order)}, idempotency_key=idempotency_key)
+            return decode_model(WorkOrder, reply)
+
+        return issue_external_card(
+            cache=self.data_dir / "pending-work-issues", server=self.base_url, actor=principal.id,
+            reference=work_reference, body=body, key=idempotency_key, parent=destination_parent,
+            preflight=preflight, prepare=prepare, register=register,
+        )
+
+    def _external_work(
+        self, destination_parent, *, principal, project_id, layer_id, kind, assignee_id, coordinates,
+        companions, image_representation_id, vector_representation_id, instructions, due_at, idempotency_key,
+        work_reference, transport,
+    ):
+        issue_path = f"/api/v1/projects/{project_id}/work-orders"
         project = self.get_project(project_id)
         layer = self.get_layer(project_id, layer_id)
         if project is None or layer is None:
@@ -130,6 +221,7 @@ class IssueWorkMixin:
                 vector_representation_id=vector_representation_id, coordinates=coordinates,
                 assignee_id=assignee_id, instructions=instructions, due_at=due_at,
                 idempotency_key=f"{idempotency_key}:review",
+                **({"work_reference": work_reference} if work_reference else {}),
             )
             registering = False
             issued = batch
@@ -141,7 +233,8 @@ class IssueWorkMixin:
                 destination.rmdir()  # The signed-package exporter owns destination creation.
                 issued = self.export_review_batch(
                     principal=principal, batch=batch, destination=destination,
-                    idempotency_key=f"{idempotency_key}:export",
+                    idempotency_key=str(uuid4()) if work_reference else f"{idempotency_key}:export",
+                    **({"work_reference": work_reference} if work_reference else {}),
                 )
                 if companions:
                     from kraken_manager.infrastructure.work_package import write_companion_images
@@ -167,13 +260,17 @@ class IssueWorkMixin:
                     launch_mode="review-package", related_batch_id=str(issued.id),
                     idempotency_key=idempotency_key, created_at=now,
                 )
+                if work_reference is not None:
+                    return order
                 registering = True
                 payload = self._call(
-                    "POST", f"/api/v1/projects/{project_id}/work-orders",
+                    "POST", issue_path,
                     payload={"record": encode_model(order)}, idempotency_key=idempotency_key,
                 )
                 return decode_model(WorkOrder, payload)
             except Exception as error:
+                if work_reference is not None:
+                    raise
                 if registering:
                     try:
                         recorded = self._work_order_by_id(project.id, batch.id)
@@ -225,9 +322,11 @@ class IssueWorkMixin:
                 project.id, "dataset", layer_id=layer.id,
             )), None),
         )
+        if work_reference is not None:
+            return order
         payload = self._call(
             "POST",
-            f"/api/v1/projects/{project_id}/work-orders",
+            issue_path,
             payload={"record": encode_model(order)},
             idempotency_key=idempotency_key,
         )

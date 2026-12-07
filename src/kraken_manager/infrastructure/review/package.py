@@ -9,7 +9,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from collections.abc import Callable, Iterator
@@ -152,8 +152,9 @@ def _expected_hashes(manifest: ReviewPackageManifestV1) -> dict[str, str]:
 class ReviewPackageWriter:
     """Write a signed folder or encrypted ``.kraken-review`` archive."""
 
-    def __init__(self, private_key: bytes) -> None:
+    def __init__(self, private_key: bytes, *, resume_public_key: bytes | None = None) -> None:
         self.private_key = private_key
+        self.resume_public_key = resume_public_key
 
     @staticmethod
     def validate_sources(manifest: ReviewPackageManifestV1, sources: Mapping[str, Path | str]) -> None:
@@ -255,9 +256,15 @@ class ReviewPackageWriter:
         expected = _expected_hashes(manifest)
         if set(files) != set(expected):
             raise ValueError("Review package streams do not match manifest paths")
-        target = Path(destination).resolve()
+        target = Path(destination)
         if target.exists():
+            if self.resume_public_key is not None:
+                reader = ReviewPackageReader(self.resume_public_key)
+                saved = reader.verify_files(target)
+                if saved == replace(manifest, issued_at=saved.issued_at):
+                    return
             raise FileExistsError(target)
+        target = target.resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}-", dir=target.parent))
         try:
@@ -406,6 +413,16 @@ class ReviewPackageReader:
         except UnicodeDecodeError as exc:
             raise UnsafeReviewPackage("Review manifest is not UTF-8") from exc
         _expected_hashes(manifest)
+        return manifest
+
+    def verify_files(self, folder: Path) -> ReviewPackageManifestV1:
+        manifest = self.read_manifest(folder)
+        for relative, expected in _expected_hashes(manifest).items():
+            digest = hashlib.sha256()
+            for chunk in self.iter_file(str(folder), relative):
+                digest.update(chunk)
+            if digest.hexdigest() != expected:
+                raise ValueError(f"Review package file differs from its signed manifest: {relative}")
         return manifest
 
     def iter_file(self, source: str, relative_path: str) -> Iterator[bytes]:

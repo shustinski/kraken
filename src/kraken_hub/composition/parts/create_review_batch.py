@@ -44,6 +44,7 @@ class CreateReviewBatchMixin:
         instructions: str = "",
         due_at: datetime | None = None,
         idempotency_key: str,
+        planned_issue=None,
     ) -> ReviewBatch:
         project = self.get_project(project_id)
         if project is None:
@@ -124,5 +125,5 @@ class CreateReviewBatchMixin:
                 expected_layer_revision=layer.revision,
                 instructions=instructions,
                 due_at=due_at,
-            )
+            ), planned_issue=planned_issue,
         )

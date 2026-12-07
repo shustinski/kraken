@@ -220,7 +220,8 @@ class AssignProjectRoleMixin(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     def create_review_batch(
-        self, project_id: str, payload: Mapping[str, Any], context: CommandContext
+        self, project_id: str, payload: Mapping[str, Any], context: CommandContext, *,
+        work_reference: WorkReference | None = None,
     ) -> dict[str, Any]: ...
 
     def mutate_review_batch(
@@ -230,7 +231,16 @@ class AssignProjectRoleMixin(Protocol):
 
     def export_review_package(
         self, project_id: str, batch_id: str, destination: str,
-        context: CommandContext,
+        context: CommandContext, *, work_reference: WorkReference | None = None,
+    ) -> dict[str, Any]: ...
+
+    def preflight_planned_issue(
+        self, reference: WorkReference, payload: Mapping[str, Any], context: CommandContext,
+    ) -> dict[str, Any]: ...
+
+    def issue_work_order(
+        self, project_id: str, payload: Mapping[str, Any], context: CommandContext, *,
+        work_reference: WorkReference | None = None,
     ) -> dict[str, Any]: ...
 
     def inspect_review_return(
@@ -264,4 +274,5 @@ class AssignProjectRoleMixin(Protocol):
     def import_agent_result(self, job_id: str, agent: Any) -> dict[str, Any]: ...
 
 if TYPE_CHECKING:
+    from kraken_manager.domain.work_reference import WorkReference
     from kraken_server.services_parts.command_context import CommandContext

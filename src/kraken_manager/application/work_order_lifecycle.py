@@ -6,15 +6,19 @@ from collections.abc import Callable
 
 from kraken_manager.application.authorization import AuthorizationPolicy
 from kraken_manager.application.errors import ConcurrencyError, NotFoundError
+from kraken_manager.application.planned_work_issue import (
+    PlannedWorkIssue, authorize_planned_issue, link_issued_order, require_planned_batch,
+)
 from kraken_manager.domain.events import ActorSnapshot, EventEnvelope, ProgramSnapshot
 from kraken_manager.domain.identity import Permission
-from kraken_manager.domain.work_orders import WorkOrder
+from kraken_manager.domain.work_orders import WorkKind, WorkOrder
 
 
 def record_work_order(
     *, uow_factory, profiles, principal, project_id, idempotency_key: str,
     operation: str, command: object, change: Callable[[object], WorkOrder], encode: Callable, decode: Callable,
-    gitlab_identity_verified: bool = False,
+    gitlab_identity_verified: bool = False, planned_issue: PlannedWorkIssue | None = None, performers=None,
+    stage_related_job: Callable | None = None,
 ) -> WorkOrder:
     """Authorize, deduplicate, append, and project one work-order change.
 
@@ -26,12 +30,19 @@ def record_work_order(
         project = unit.projections.get_project(project_id)
         if project is None:
             raise NotFoundError("Project was not found")
-        AuthorizationPolicy().require(
-            principal=principal, storage=profiles.get(project.storage_profile),
-            permission=Permission.ASSIGN_WORK,
-            roles=unit.acl.roles_for(project.id, principal.id),
-            gitlab_identity_verified=gitlab_identity_verified,
-        )
+        storage = profiles.get(project.storage_profile)
+        if planned_issue is None:
+            AuthorizationPolicy().require(
+                principal=principal, storage=storage,
+                permission=Permission.ASSIGN_WORK,
+                roles=unit.acl.roles_for(project.id, principal.id),
+                gitlab_identity_verified=gitlab_identity_verified,
+            )
+        else:
+            plan, item = authorize_planned_issue(
+                unit, project, planned_issue, principal=principal, storage=storage,
+                gitlab_identity_verified=gitlab_identity_verified, performers=performers, idempotency_key=idempotency_key,
+            )
         prior = unit.event_store.find_by_idempotency_key(project.id, idempotency_key)
         if prior:
             event = prior[-1]
@@ -53,6 +64,17 @@ def record_work_order(
             raise ConcurrencyError("Work order revision changed")
         if current is None and order.revision != 0:
             raise ConcurrencyError("A new work order must start at revision zero")
+        if planned_issue is not None:
+            if current is not None or order.revision != 0 or order.created_by != principal.id:
+                raise ConcurrencyError("Из карточки можно только выдать новое задание")
+            planned_issue.validate_selection(layer_id=order.layer_id, kind=order.kind,
+                                            assignee_id=order.assignee_id, selection=order.selection)
+            if order.kind is WorkKind.VECTOR_REVIEW:
+                batch = unit.projections.get_review_batch(order.related_batch_id)
+                if batch is None or batch.project_id != project.id:
+                    raise NotFoundError("Пакет проверки не найден")
+                require_planned_batch(unit, planned_issue, batch, principal)
+            link_issued_order(unit.event_store, plan, item, order, principal)
         event = EventEnvelope.create(
             stream_id=stream, project_id=project.id, revision=revision + 1,
             event_type="WorkOrderRecordedV1",
@@ -62,5 +84,7 @@ def record_work_order(
         )
         unit.event_store.append(stream, expected_revision=revision, events=(event,))
         unit.projections.save_work_order(order)
+        if stage_related_job is not None:
+            stage_related_job(unit, order)
         unit.commit()
         return order

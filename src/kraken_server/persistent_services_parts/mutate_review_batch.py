@@ -78,10 +78,22 @@ class MutateReviewBatchMixin:
         batch_id: str,
         destination: str,
         context: CommandContext,
+        *, work_reference=None,
     ) -> dict[str, Any]:
         if self._export_review_package is None:
             raise ConflictError("Server review-package signing is not configured")
         try:
+            scoped_kwargs = {}
+            if work_reference:
+                from kraken_manager.application.planned_work_issue import PlannedWorkIssue
+                from kraken_manager.domain.work_orders import WorkKind
+
+                batch = self.projections.get_review_batch(ReviewBatchId(validate_uuid(batch_id)))
+                if batch is None or str(batch.project_id) != project_id:
+                    raise ValueError("Пакет проверки не найден в проекте задачи")
+                scope = PlannedWorkIssue(work_reference, batch.layer_id, WorkKind.VECTOR_REVIEW, batch.assignee_id,
+                                         tuple((c.x, c.y) for c in batch.selection.iter_coordinates()))
+                scoped_kwargs = {"planned_issue": scope, "performers": self.performer_store}
             value = self._export_review_package(
                 ExportReviewPackageCommand(
                     context=self._application_context(context),
@@ -92,7 +104,8 @@ class MutateReviewBatchMixin:
                     expected_batch_revision=self._require_revision(context),
                     destination=destination,
                     include_images=True,
-                )
+                ),
+                **scoped_kwargs,
             )
             return encode_model(value)
         except Exception as exc:

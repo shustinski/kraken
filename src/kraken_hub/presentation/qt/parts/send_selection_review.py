@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 from hashlib import sha256
+from contextvars import copy_context
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
+
+from kraken_manager.domain.project import RepresentationKind, primary_cif
+from kraken_manager.domain.work_orders import WorkOrder
+from kraken_manager.domain.work_reference import WorkReference
 
 
 def _issued_work_message(order) -> str:
@@ -27,6 +33,38 @@ _PLACEMENT_CHOICES = (
     ("Внешний накопитель", "external"),
     ("На сервере", "server"),
 )
+
+
+def _run_issue_io(controller, label, operation):
+    """Keep the modal caller and its card alive while package I/O runs."""
+    from PyQt6.QtCore import QEventLoop, Qt
+    from PyQt6.QtWidgets import QProgressDialog
+    from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+
+    progress = QProgressDialog(label, "", 0, 0, controller.shell)
+    progress.setWindowTitle("Выдача работы")
+    progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+    progress.setCancelButton(None)
+    progress.setMinimumDuration(0)
+    loop = QEventLoop()
+    worker = _BackgroundCallThread(partial(copy_context().run, operation), parent=controller.shell)
+    results, failures = [], []
+    worker.succeeded.connect(results.append)
+    worker.failed.connect(failures.append)
+    worker.finished.connect(loop.quit)
+    workers = controller.__dict__.setdefault("_background_workers", set())
+    workers.add(worker)
+    progress.show()
+    worker.start()
+    loop.exec()
+    worker.wait()
+    workers.discard(worker)
+    worker.deleteLater()
+    progress.close()
+    progress.deleteLater()
+    if failures:
+        raise RuntimeError(failures[0])
+    return results[0]
 
 
 class SendSelectionReviewMixin:
@@ -123,9 +161,62 @@ class SendSelectionReviewMixin:
     def send_selection_for_review(self) -> None:
         self.issue_work_dialog(preset_kind="vector_review")
 
+    def issue_planned_frames(self, reference: WorkReference) -> bool:
+        """Open the card's own layer even when another project is on screen."""
+        try:
+            if getattr(self.service, "pending_frame_issue", lambda _ref: False)(reference):
+                from PyQt6.QtWidgets import QMessageBox
+
+                order = _run_issue_io(
+                    self, "Завершение записи ранее подготовленного пакета на накопитель…",
+                    partial(self.service.resume_frame_issue, reference),
+                )
+                QMessageBox.information(self.shell, "Работа выдана", _issued_work_message(order))
+                return True
+            plan = self.service.get_work_plan(reference.project_id, reference.plan_id)
+            if plan is None:
+                raise ValueError("План не найден")
+            item = plan.item(reference.item_id)
+            if item.work_order_ids:
+                raise ValueError("Работа по этой карточке уже выдана")
+            if len(item.scope.layer_ids) != 1 or not item.scope.frame_ids:
+                raise ValueError("Для выдачи выберите задачу с кадрами одного слоя")
+            layer_id = item.scope.layer_ids[0]
+            representations = self.service.list_representations(reference.project_id, layer_id)
+            vector = primary_cif(r for r in representations if r.kind is RepresentationKind.VECTOR)
+            images = [r for r in representations if r.kind is RepresentationKind.IMAGE]
+            image = next((r for r in images if vector and r.id == vector.source_image_representation_id), None)
+            if image is None:
+                image = next((r for r in images if r.active), None)
+            if image is None and len(images) == 1:
+                image = images[0]
+            if image is None:
+                raise ValueError("Выберите текущее представление изображений в слое задачи")
+            wanted = set(item.scope.frame_ids)
+            query = partial(self.service.frame_cells, reference.project_id, layer_id, image.id)
+            if len(wanted) == 1:
+                query = partial(query, frame_id=item.scope.frame_ids[0])
+            cells = _run_issue_io(self, "Подготовка выбранных кадров…", query)
+            positions = {c.frame_id: (c.x, c.y) for c in cells if c.frame_id in wanted and c.artifact_version_id}
+            if missing := len(wanted - positions.keys()):
+                raise ValueError(f"В представлении «{image.name}» нет исходных изображений для {missing} кадров задачи")
+            return bool(self.issue_work_dialog(
+                work_reference=reference, layer_id=layer_id,
+                coordinates=tuple(positions[f] for f in item.scope.frame_ids),
+                image_representation_id=str(image.id), vector_representation_id=str(vector.id) if vector else "",
+                preset_kind="vector_review" if vector else "vectorize",
+                initial_assignee=item.assignment.performer_id if item.assignment else "",
+                initial_instructions=item.description or item.title,
+            ))
+        except Exception as exc:
+            self._error(str(exc))
+            return False
+
     def issue_work_dialog(
         self, *, preset_kind: str = "vector_review", layer_id: str = "", vector_representation_id: str = "",
-    ) -> None:
+        image_representation_id: str = "", coordinates: tuple[tuple[int, int], ...] | None = None,
+        work_reference: WorkReference | None = None, initial_assignee: str = "", initial_instructions: str = "",
+    ) -> WorkOrder | None:
         from datetime import UTC
 
         from PyQt6.QtCore import QDateTime
@@ -138,6 +229,7 @@ class SendSelectionReviewMixin:
             QFileDialog,
             QFormLayout,
             QLineEdit,
+            QLabel,
             QMessageBox,
             QPushButton,
             QVBoxLayout,
@@ -145,9 +237,9 @@ class SendSelectionReviewMixin:
         )
 
         workspace = self._workspace
-        project_id = str(self._project_id or "")
+        project_id = work_reference.project_id if work_reference else str(self._project_id or "")
         selected_layer = layer_id or str(getattr(workspace, "_selected_layer_id", "") if workspace else "")
-        if workspace is None or not project_id or not selected_layer:
+        if (workspace is None and not work_reference) or not project_id or not selected_layer:
             self._error("Сначала откройте проект и выберите слой.")
             return
         performer_reader = getattr(self.service, "list_project_performers", None)
@@ -160,8 +252,59 @@ class SendSelectionReviewMixin:
         dialog.setWindowTitle("Выдать работу")
         root = QVBoxLayout(dialog)
         form = QFormLayout()
+        plan_box = None
+        task_title = None
+        criterion = None
+        responsible = None
+        if coordinates is not None:
+            if not coordinates:
+                self._error("Выберите хотя бы один кадр")
+                return
+            if work_reference:
+                form.addRow("Задача", QLabel(work_reference.short_label))
+            form.addRow("Выбрано кадров", QLabel(str(len(coordinates))))
+            preview = ", ".join(f"({x}, {y})" for x, y in coordinates[:6])
+            if len(coordinates) > 6:
+                preview += f" и ещё {len(coordinates) - 6}"
+            form.addRow("Координаты", QLabel(preview))
+            if not work_reference:
+                plan_box = QComboBox(dialog)
+                plan_box.setObjectName("issueWorkPlan")
+                plan_box.addItem("Без плана · разовая выдача", None)
+                try:
+                    for plan_id, title in self.service.work_plan_choices(project_id):
+                        plan_box.addItem(title, plan_id)
+                except Exception as exc:
+                    form.addRow(QLabel(f"Список планов недоступен: {exc}"))
+                form.addRow("План", plan_box)
+                task_title = QLineEdit(dialog)
+                task_title.setObjectName("issueWorkTitle")
+                criterion = QLineEdit(dialog)
+                criterion.setObjectName("issueAcceptanceCriterion")
+                responsible = QComboBox(dialog)
+                responsible.addItem("Не назначен", None)
+                for person in performers:
+                    if person.active and person.principal_id:
+                        responsible.addItem(person.name, str(person.id))
+                form.addRow("Название задачи", task_title)
+                form.addRow("Критерий приёмки", criterion)
+                form.addRow("Ответственный", responsible)
+
+                def show_plan_fields():
+                    for widget in (task_title, criterion, responsible):
+                        form.setRowVisible(widget, plan_box.currentData() is not None)
+
+                plan_box.currentIndexChanged.connect(show_plan_fields)
+                show_plan_fields()
         kind_box = QComboBox(dialog)
+        has_vectors = bool(vector_representation_id)
+        if coordinates is not None and work_reference is None:
+            has_vectors = has_vectors or bool(workspace.vector_representation_combo.currentData())
         for label, value in _KIND_CHOICES:
+            if coordinates is not None and value == "train":
+                continue  # Training exports a complete dataset, not selected frames.
+            if coordinates is not None and value == "vector_review" and not has_vectors:
+                continue
             kind_box.addItem(label, value)
         preset_index = kind_box.findData(preset_kind)
         if preset_index >= 0:
@@ -169,7 +312,10 @@ class SendSelectionReviewMixin:
         assignee = QComboBox(dialog)
         for performer in performers:
             assignee.addItem(performer.name, str(performer.id))
+        if initial_assignee:
+            assignee.setCurrentIndex(assignee.findData(str(initial_assignee)))
         instructions = QLineEdit(dialog)
+        instructions.setText(initial_instructions)
         instructions.setPlaceholderText("Что нужно сделать")
         due_enabled = QCheckBox("Установить срок", dialog)
         due = QDateTimeEdit(QDateTime.currentDateTime().addDays(7), dialog)
@@ -217,6 +363,15 @@ class SendSelectionReviewMixin:
             server_item.setToolTip("" if supported else "Серверная сшивка пока не поддерживается")
             if not supported and placement.currentData() == "server":
                 placement.setCurrentIndex(placement.findData("external"))
+            external_item = placement.model().item(placement.findData("external"))
+            external_supported = not (
+                kind_box.currentData() == "vectorize"
+                and getattr(self.service, "is_remote_project", lambda _id: False)(project_id)
+            )
+            external_item.setEnabled(external_supported)
+            external_item.setToolTip("" if external_supported else "Векторизация серверного проекта выполняется по HTTP")
+            if not external_supported:
+                placement.setCurrentIndex(server_index)
 
         kind_box.currentIndexChanged.connect(lambda _index: update_placements())
         update_placements()
@@ -233,6 +388,14 @@ class SendSelectionReviewMixin:
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dialog
         )
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Выдать")
+        if plan_box is not None:
+            def validate_plan_fields():
+                ready = not plan_box.currentData() or (task_title.text().strip() and criterion.text().strip())
+                buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(ready))
+
+            plan_box.currentIndexChanged.connect(validate_plan_fields)
+            task_title.textChanged.connect(validate_plan_fields)
+            criterion.textChanged.connect(validate_plan_fields)
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -243,8 +406,8 @@ class SendSelectionReviewMixin:
         if placement.currentData() == "external" and not destination_root.text():
             QMessageBox.warning(dialog, "Каталог не выбран", "Выберите каталог на внешнем накопителе.")
             return
-        image_id = str(workspace.image_representation_combo.currentData() or "")
-        vector_id = str(workspace.vector_representation_combo.currentData() or "")
+        image_id = image_representation_id or str(workspace.image_representation_combo.currentData() or "")
+        vector_id = vector_representation_id if work_reference else str(workspace.vector_representation_combo.currentData() or "")
         if kind_box.currentData() == "vector_review" and vector_representation_id:
             representation = self.service.get_representation(project_id, vector_representation_id, layer_id=selected_layer)
             if representation is None:
@@ -252,16 +415,35 @@ class SendSelectionReviewMixin:
                 return
             vector_id = vector_representation_id
             image_id = str(representation.source_image_representation_id or image_id)
-        coordinates = workspace.matrix_view.selected_coordinates(maximum=self.service.profile.capabilities.max_frames)
-        if not coordinates and image_id and kind_box.currentData() != "train":
-            coordinates = tuple(
-                (cell.x, cell.y)
-                for cell in self.service.frame_cells(project_id, selected_layer, image_id)
-            )
+        if coordinates is None:
+            coordinates = workspace.matrix_view.selected_coordinates(maximum=self.service.profile.capabilities.max_frames)
+            if not coordinates and image_id and kind_box.currentData() != "train":
+                coordinates = tuple(
+                    (cell.x, cell.y)
+                    for cell in self.service.frame_cells(project_id, selected_layer, image_id)
+                )
         try:
+            principal = self.session.principal
+            if hasattr(self.service, "project_session_principal"):
+                principal = self.service.project_session_principal(project_id, principal)
             deadline = due.dateTime().toPyDateTime().astimezone(UTC) if due_enabled.isChecked() else None
-            order = self.service.issue_work(
-                principal=self.session.principal,
+            if plan_box is not None and plan_box.currentData():
+                plan = self.service.get_work_plan(project_id, plan_box.currentData())
+                saved = self.service.mutate_work_plan(
+                    principal=principal, project_id=project_id, plan_id=plan.id,
+                    expected_revision=plan.revision, operation="add_item", idempotency_key=str(uuid4()),
+                    arguments={"item": {"title": task_title.text().strip(), "description": instructions.text(),
+                                       "scope": {"layer_ids": [selected_layer], "frame_coordinates": coordinates},
+                                       "assignment": {"performer_id": assignee.currentData()},
+                                       **({"responsible": {"performer_id": responsible.currentData()}}
+                                          if responsible.currentData() else {}),
+                                       "criteria": [{"description": criterion.text().strip(), "required": True}]}},
+                )
+                previous = {item.id for item in plan.items}
+                (added,) = (item for item in saved.items if item.id not in previous)
+                work_reference = WorkReference(project_id, saved.id, added.id)
+            issue = partial(
+                self.service.issue_work, principal=principal,
                 project_id=project_id,
                 layer_id=selected_layer,
                 kind=str(kind_box.currentData()),
@@ -273,10 +455,19 @@ class SendSelectionReviewMixin:
                 instructions=instructions.text(),
                 due_at=deadline,
                 destination_parent=None if placement.currentData() == "server" else destination_root.text(),
-                idempotency_key=str(uuid4()),
+                idempotency_key=f"issue-work:{work_reference.item_id}" if work_reference else str(uuid4()),
+                **({"work_reference": work_reference} if work_reference else {}),
             )
+            label = (
+                f"Запись пакета на накопитель · {destination_root.text()}\nКадров: {len(coordinates)}"
+                if placement.currentData() == "external" else f"Выдача работы на сервере · кадров: {len(coordinates)}"
+            )
+            order = _run_issue_io(self, label, issue)
         except Exception as exc:
-            QMessageBox.warning(dialog, "Не удалось выдать работу", str(exc))
+            message = str(exc)
+            if work_reference:
+                message += f"\nКарточка {work_reference.short_label} сохранена. Проверьте состояние выдачи в плане."
+            QMessageBox.warning(dialog, "Не удалось выдать работу", message)
             return
         refresh = getattr(self, "my_work_refresh", None)
         if launch_now.isChecked():
@@ -284,6 +475,7 @@ class SendSelectionReviewMixin:
         elif refresh is not None:
             refresh()
         QMessageBox.information(self.shell, "Работа выдана", _issued_work_message(order))
+        return order
 
     def open_issued_work(self, order) -> None:
         from PyQt6.QtWidgets import QMessageBox

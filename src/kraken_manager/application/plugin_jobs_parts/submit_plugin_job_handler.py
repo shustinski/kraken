@@ -1,6 +1,7 @@
 """plugin_jobs: submit plugin job handler."""
 from __future__ import annotations
 from collections.abc import Mapping
+from contextlib import nullcontext
 from kraken_manager.application.authorization import AuthorizationPolicy
 from kraken_manager.application.plugin_jobs_parts.archive_outputs import removed_output_version_ids
 from kraken_manager.application.dto import (
@@ -57,7 +58,7 @@ class SubmitPluginJobHandler:
         self._gateway = gateway
         self._authorization = authorization or AuthorizationPolicy()
 
-    def __call__(self, command: SubmitPluginJobCommand) -> PluginJob:
+    def __call__(self, command: SubmitPluginJobCommand, *, planned_issue=None, performers=None, unit=None) -> PluginJob:
         if "compute_host_ids" in command.parameters or "compute_batch_size" in command.parameters:
             validator = getattr(self._gateway, "validate_compute_request", None)
             if validator is None:
@@ -67,7 +68,7 @@ class SubmitPluginJobHandler:
             raise ConflictError("No compatible Kraken Agent/plugin capability is available")
         manifest: PluginJobManifestV1 | None = None
         job: PluginJob | None = None
-        with self._uow_factory() as uow:
+        with (self._uow_factory() if unit is None else nullcontext(unit)) as uow:
             project = uow.projections.get_project(command.project_id)
             if project is None:
                 raise NotFoundError("Project was not found")
@@ -76,13 +77,34 @@ class SubmitPluginJobHandler:
             profile = self._storage_profiles.get(project.storage_profile)
             if profile is None:
                 raise NotFoundError("Project storage profile was not found")
-            self._authorization.require(
-                principal=command.context.actor,
-                storage=profile,
-                permission=Permission.RUN_PLUGIN,
-                roles=uow.acl.roles_for(project.id, command.context.actor.id),
-                gitlab_identity_verified=command.context.gitlab_identity_verified,
-            )
+            if planned_issue is None:
+                self._authorization.require(
+                    principal=command.context.actor,
+                    storage=profile,
+                    permission=Permission.RUN_PLUGIN,
+                    roles=uow.acl.roles_for(project.id, command.context.actor.id),
+                    gitlab_identity_verified=command.context.gitlab_identity_verified,
+                )
+            else:
+                from kraken_manager.application.planned_work_issue import authorize_planned_issue
+                from kraken_manager.domain.work_orders import WorkKind, WorkPlacement
+
+                order = uow.projections.get_work_order(command.job_id)
+                if (order is None or order.kind != WorkKind.VECTORIZE or order.transport != "files"
+                        or order.placement != WorkPlacement.EXTERNAL or order.project_id != project.id
+                        or order.created_by != command.context.actor.id or command.capability != "frames.vectorize.v1"
+                        or order.vector_representation_id != command.target_representation_id
+                        or order.selection != command.selection or order.layer_id != command.layer_id):
+                    raise ConflictError("Файловое задание не соответствует карточке работы")
+                _, item = authorize_planned_issue(
+                    uow, project, planned_issue, principal=command.context.actor, storage=profile,
+                    performers=performers, idempotency_key=order.idempotency_key,
+                    gitlab_identity_verified=command.context.gitlab_identity_verified,
+                )
+                if order.id not in item.work_order_ids:
+                    raise ConflictError("Файловое задание не связано с этой карточкой")
+                planned_issue.validate_selection(layer_id=order.layer_id, kind=order.kind,
+                                                 assignee_id=order.assignee_id, selection=order.selection)
             layer = uow.projections.get_layer(command.layer_id)
             if layer is None or layer.project_id != project.id or layer.state is StructureState.ARCHIVED:
                 raise NotFoundError("Active layer was not found in the project")
@@ -242,7 +264,8 @@ class SubmitPluginJobHandler:
                 )
                 uow.event_store.append(_job_stream(job.id), expected_revision=0, events=(event,))
                 uow.projections.save_plugin_job(job)
-                uow.commit()
+                if unit is None:
+                    uow.commit()
         assert manifest is not None and job is not None
         # Agent enqueue is itself idempotent. If the process dies between the
         # commit and this call, replaying the same command repairs the handoff.

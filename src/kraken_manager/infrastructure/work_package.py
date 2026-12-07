@@ -202,6 +202,7 @@ def write_companion_images(
     selection: FrameSelectionV1,
     active_version,
     read_bytes,
+    resume: bool = False,
 ) -> None:
     """Export the images assigned to a CIF into the same work folder."""
 
@@ -217,6 +218,17 @@ def write_companion_images(
             skip_missing=True,
         )
         if frames:
+            if resume:
+                remaining = []
+                for frame in frames:
+                    target = destination / frame.relative_path
+                    if not target.exists():
+                        remaining.append(frame)
+                        continue
+                    with open_regular_read(target, root=destination) as stream:
+                        if hashlib.file_digest(stream, "sha256").hexdigest() != frame.sha256:
+                            raise ValueError(f"Контрольная сумма не совпала: {frame.relative_path}")
+                frames = remaining
             materialize_files(destination, frames, read_bytes)
 
 

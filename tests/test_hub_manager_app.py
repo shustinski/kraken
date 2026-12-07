@@ -66,7 +66,7 @@ from test_hub_manager_app_parts.running_agent_job import (
 from test_hub_manager_app_parts.matrix_context_menu import (
     test_matrix_context_menu_exports_and_opens_vector_properties,
     test_matrix_context_menu_hides_properties_for_multiple_frames,
-    test_matrix_context_menu_preserves_review_action,
+    test_matrix_context_menu_opens_work_for_selection,
 )
 from test_hub_manager_app_parts.event import (
     qapp,
@@ -120,7 +120,7 @@ _FACADE_EXPORTS = (
     test_running_agent_job_does_not_block_close,
     test_matrix_context_menu_exports_and_opens_vector_properties,
     test_matrix_context_menu_hides_properties_for_multiple_frames,
-    test_matrix_context_menu_preserves_review_action,
+    test_matrix_context_menu_opens_work_for_selection,
     qapp,
     _event,
     test_property_helpers_filter_history_and_deduplicate_files,

@@ -7,11 +7,13 @@ import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from kraken_server.interface.http.context import HttpContext
 from kraken_server.interface.http.prefix import API_PREFIX
 from kraken_server.interface.session import SessionPrincipal
 from kraken_server.services import ForbiddenError, NotFoundError, ValidationError
+from kraken_manager.domain.work_reference import WorkReference
 
 
 def register(ctx: HttpContext) -> None:
@@ -119,6 +121,30 @@ def register(ctx: HttpContext) -> None:
             project_id,
             payload,
             command_context(actor, idempotency_key, None, revision_required=False),
+        )
+
+    planned = f"{API_PREFIX}/projects/{{project_id}}/planned-work/{{plan_id}}/{{item_id}}"
+
+    @app.post(planned + "/preflight")
+    def preflight_planned_issue(
+        project_id: UUID, plan_id: UUID, item_id: UUID, payload: dict[str, Any],
+        actor: SessionPrincipal = Depends(shared_mutation_actor),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> dict[str, Any]:
+        return backend.preflight_planned_issue(
+            WorkReference(str(project_id), str(plan_id), str(item_id)), payload,
+            command_context(actor, idempotency_key, None, revision_required=False),
+        )
+
+    @app.post(planned + "/issue", status_code=201)
+    def issue_planned_order(
+        project_id: UUID, plan_id: UUID, item_id: UUID, payload: dict[str, Any],
+        actor: SessionPrincipal = Depends(shared_mutation_actor),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> dict[str, Any]:
+        return backend.issue_work_order(
+            str(project_id), payload, command_context(actor, idempotency_key, None, revision_required=False),
+            work_reference=WorkReference(str(project_id), str(plan_id), str(item_id)),
         )
 
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/work-orders/legacy-migration")

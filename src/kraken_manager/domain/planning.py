@@ -264,6 +264,7 @@ class WorkItem:
     kind: WorkItemKind = WorkItemKind.TASK
     description: str = ""
     archived: bool = False
+    responsible: WorkAssignment | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _uuid(self.id))
@@ -289,6 +290,8 @@ class WorkItem:
                 raise DomainValidationError(f"item.{name} has invalid type")
         if self.assignment is not None and not isinstance(self.assignment, WorkAssignment):
             raise DomainValidationError("item.assignment has invalid type")
+        if self.responsible is not None and not isinstance(self.responsible, WorkAssignment):
+            raise DomainValidationError("item.responsible has invalid type")
         criteria = tuple(self.criteria)
         if any(not isinstance(c, AcceptanceCriterion) for c in criteria) or len({c.id for c in criteria}) != len(
             criteria
@@ -712,6 +715,8 @@ class WorkPlan:
         criteria: tuple[AcceptanceCriterion, ...] | None = None,
         kind: WorkItemKind | None = None,
         description: str | None = None,
+        responsible: WorkAssignment | None = None,
+        clear_responsible: bool = False,
         at: datetime | None = None,
     ) -> WorkPlan:
         """Revise planned work without rewriting completed execution history."""
@@ -728,9 +733,12 @@ class WorkPlan:
                 ("criteria", criteria),
                 ("kind", kind),
                 ("description", description),
+                ("responsible", responsible),
             )
             if value is not None
         }
+        if clear_responsible:
+            changes["responsible"] = None
         if not changes:
             raise DomainValidationError("work revision requires at least one change")
         if criteria is not None and any(c.satisfied for c in criteria):
@@ -917,6 +925,7 @@ class WorkPlan:
             values = dict(data)
             values["scope"] = WorkScope(**values["scope"])
             values["assignment"] = WorkAssignment(**values["assignment"]) if values["assignment"] else None
+            values["responsible"] = WorkAssignment(**values["responsible"]) if values.get("responsible") else None
             values["estimate"] = WorkEstimate(**dates(
                 values["estimate"], ("planned_start", "planned_finish", "response_due_at"),
             ))

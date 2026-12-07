@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from kraken_manager.application.authorization import AuthorizationPolicy
+from kraken_manager.application.planned_work_issue import PlannedWorkIssue, authorize_planned_issue, require_planned_batch
 from kraken_manager.application.dto import (
     ExportReviewPackageCommand,
     ReviewPackagePlan,
@@ -38,14 +39,15 @@ class ExportReviewPackageHandler(_ReviewPackagePlanner):
         super().__init__(uow_factory, storage_profiles, clock, authorization)
         self._writer = writer
 
-    def __call__(self, command: ExportReviewPackageCommand) -> ReviewBatch:
+    def __call__(self, command: ExportReviewPackageCommand, *, planned_issue: PlannedWorkIssue | None = None,
+                 performers=None) -> ReviewBatch:
         with self._uow_factory() as uow:
-            batch, plan, readers = self._load_export(uow, command)
+            batch, plan, readers = self._load_export(uow, command, planned_issue, performers)
             if plan is None or readers is None:
                 return batch
         self._writer.write(command.destination, plan.manifest, readers)
         with self._uow_factory() as uow:
-            batch, current, _readers = self._load_export(uow, command)
+            batch, current, _readers = self._load_export(uow, command, planned_issue, performers)
             if current is None:
                 return batch
             now = plan.manifest.issued_at
@@ -92,15 +94,21 @@ class ExportReviewPackageHandler(_ReviewPackagePlanner):
             return issued
 
     def _load_export(
-        self, uow: UnitOfWork, command: ExportReviewPackageCommand
+        self, uow: UnitOfWork, command: ExportReviewPackageCommand, planned_issue=None, performers=None
     ) -> tuple[ReviewBatch, ReviewPackagePlan | None, dict[str, Callable[[], Iterator[bytes]]] | None]:
         batch = self._load_batch(
             uow,
             project_id=command.project_id,
             batch_id=command.batch_id,
             context=command.context,
-            permission=Permission.MANAGE_REVIEW,
+            permission=Permission.MANAGE_REVIEW if planned_issue is None else Permission.VIEW_PROJECT,
         )
+        if planned_issue is not None:
+            project = uow.projections.get_project(batch.project_id)
+            authorize_planned_issue(uow, project, planned_issue, principal=command.context.actor,
+                                    storage=self._profile(project.storage_profile), performers=performers,
+                                    gitlab_identity_verified=command.context.gitlab_identity_verified)
+            require_planned_batch(uow, planned_issue, batch, command.context.actor)
         prior_events = uow.event_store.find_by_idempotency_key(
             batch.project_id,
             command.context.idempotency_key,

@@ -110,6 +110,7 @@ class CreateRepresentationMixin:
         source_image_representation_id=None,
         active: bool = False,
         purpose: RepresentationPurpose = RepresentationPurpose.SOURCE,
+        planned_issue=None,
     ) -> Representation:
         current_layer = self.get_layer(project.id, layer.id)
         if current_layer is None:
@@ -127,6 +128,12 @@ class CreateRepresentationMixin:
             active=active,
             purpose=purpose,
         )
+        if planned_issue is not None:
+            from kraken_manager.application.use_cases import CreateRepresentationHandler
+
+            return CreateRepresentationHandler(self._uow(str(project.id)), self.profiles, self.clock)(
+                command, planned_issue=planned_issue, performers=self.performers,
+            )
         return self._commands(str(project.id)).execute(command)
 
     def rename_representation(

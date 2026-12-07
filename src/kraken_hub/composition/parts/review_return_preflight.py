@@ -36,8 +36,10 @@ class ReviewReturnPreflightMixin:
         batch: ReviewBatch,
         destination: Path | str,
         idempotency_key: str,
+        planned_issue=None,
     ) -> ReviewBatch:
-        writer = ReviewPackageWriter(self._review_keys().private_key)
+        keys = self._review_keys()
+        writer = ReviewPackageWriter(keys.private_key, resume_public_key=keys.public_key if planned_issue else None)
         return ExportReviewPackageHandler(
             self._uow(str(batch.project_id)),
             self.profiles,
@@ -54,7 +56,8 @@ class ReviewReturnPreflightMixin:
                 expected_batch_revision=batch.revision,
                 destination=str(destination),
                 include_images=True,
-            )
+                **({"package_id": batch.id} if planned_issue else {}),
+            ), planned_issue=planned_issue, performers=self.performers,
         )
 
     def review_return_preflight(

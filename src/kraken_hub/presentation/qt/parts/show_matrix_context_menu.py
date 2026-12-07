@@ -38,9 +38,7 @@ class ShowMatrixContextMenuMixin:
             self._open_topology(context)
         elif action_id == "compare_cif":
             self._open_topology(context, compare_versions=True)
-        elif action_id == "assign_work":
-            self.send_selection_for_review()
-        elif action_id == "create_planned_work":
+        elif action_id == "create_work":
             self._create_work_for_matrix_selection(context)
         elif action_id == "frame_properties":
             workspace = self._workspace
@@ -53,21 +51,39 @@ class ShowMatrixContextMenuMixin:
                 self._show_frame_file_properties(*vector_file)
 
     def _create_work_for_matrix_selection(self, context) -> None:
+        from PyQt6.QtWidgets import QMessageBox
+
         workspace = self._workspace
         if not self.can_assign_work() or workspace is None:
-            self._error("Для создания задачи нужны права на назначение работ.")
+            self._error("Для создания работы нужны права на назначение работ.")
             return
         layer_id = getattr(workspace, "_selected_layer_id", None)
         if not layer_id:
-            self._error("Выберите слой для задачи.")
+            self._error("Выберите слой для работы.")
             return
         try:
             selection = tuple(context.selection.coordinates(maximum=10_000))
-        except ValueError as exc:
-            self._error(str(exc))
+        except ValueError:
+            self._error("За один раз можно создать работу максимум по 10 000 кадрам.")
             return
-        if selection:
+        if not selection:
+            self._error("Выберите кадры для работы.")
+            return
+
+        choice = QMessageBox(self.shell)
+        choice.setWindowTitle("Создать работу по кадрам")
+        choice.setText(f"Выбрано кадров: {len(selection)}")
+        choice.setInformativeText("Добавьте работу в план проекта или выдайте её исполнителю на USB-накопитель или сервер.")
+        plan = choice.addButton("Добавить в план…", QMessageBox.ButtonRole.ActionRole)
+        issue = choice.addButton("Выдать сейчас…", QMessageBox.ButtonRole.ActionRole)
+        cancel = choice.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        choice.setDefaultButton(plan)
+        choice.setEscapeButton(cancel)
+        choice.exec()
+        if choice.clickedButton() is plan:
             self.open_work_planning(matrix_scope=(str(layer_id), selection))
+        elif choice.clickedButton() is issue:
+            self.issue_work_dialog(layer_id=str(layer_id), coordinates=selection)
 
     def _open_topology(self, context=None, *, compare_versions=False) -> None:
         from PyQt6 import sip

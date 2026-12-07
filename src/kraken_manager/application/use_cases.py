@@ -267,15 +267,26 @@ class CreateLayerHandler(_ProjectHandler):
 
 
 class CreateRepresentationHandler(_ProjectHandler):
-    def __call__(self, command: CreateRepresentationCommand) -> Representation:
+    def __call__(self, command: CreateRepresentationCommand, *, planned_issue=None, performers=None) -> Representation:
         with self._uow_factory() as uow:
-            project, _ = self._load_project_and_authorize(
+            project, storage = self._load_project_and_authorize(
                 uow,
                 project_id=command.project_id,
                 actor=command.context.actor,
-                permission=Permission.MANAGE_STRUCTURE,
+                permission=Permission.MANAGE_STRUCTURE if planned_issue is None else Permission.VIEW_PROJECT,
                 gitlab_identity_verified=command.context.gitlab_identity_verified,
             )
+            if planned_issue is not None:
+                from kraken_manager.application.planned_work_issue import authorize_planned_issue
+                from kraken_manager.domain.work_orders import WorkKind
+
+                if (planned_issue.kind != WorkKind.VECTORIZE or planned_issue.layer_id != command.layer_id
+                        or command.kind is not RepresentationKind.VECTOR or not command.source_image_representation_id
+                        or command.active or command.source or command.purpose is not RepresentationPurpose.SOURCE):
+                    raise ConflictError("Из карточки можно создать только целевое CIF-представление для её кадров")
+                authorize_planned_issue(uow, project, planned_issue, principal=command.context.actor,
+                                        performers=performers, storage=storage,
+                                        gitlab_identity_verified=command.context.gitlab_identity_verified)
             layer = uow.projections.get_layer(command.layer_id)
             if layer is None or layer.project_id != project.id:
                 raise NotFoundError("Layer was not found in the project")
@@ -291,6 +302,11 @@ class CreateRepresentationHandler(_ProjectHandler):
             if previous_id is not None:
                 existing = uow.projections.get_representation(RepresentationId(previous_id))
                 if existing is not None:
+                    if planned_issue is not None and (
+                        existing.layer_id != planned_issue.layer_id or existing.kind is not RepresentationKind.VECTOR
+                        or existing.source_image_representation_id != command.source_image_representation_id
+                    ):
+                        raise ConflictError("Повторная выдача относится к другому CIF-представлению")
                     return existing
             if layer.revision != command.expected_layer_revision:
                 raise ConcurrencyError(

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from contextvars import copy_context
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -28,6 +30,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QTextEdit,
     QScrollArea,
     QVBoxLayout,
@@ -35,6 +38,9 @@ from PyQt6.QtWidgets import (
 )
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+from kraken_hub.presentation.qt.work_frame_issue import (
+    IssuePlannedFrames, issuable_frame_scope, issue_participant_text, issue_recipients, issued_frame_participants, update_issue_button,
+)
 from kraken_hub.presentation.qt.work_kind_labels import work_kind_selector
 from kraken_manager.domain.planning import (
     WORK_ITEM_TRANSITIONS,
@@ -56,6 +62,7 @@ class WorkPlanningDialog(QDialog):
         language="Русский",
         background_workers=None,
         initial_work: tuple[str, str] | None = None,
+        issue_planned_frames: IssuePlannedFrames | None = None,
         matrix_scope: tuple[str, tuple[tuple[int, int], ...]] | None = None,
     ):
         super().__init__(parent)
@@ -71,6 +78,9 @@ class WorkPlanningDialog(QDialog):
         self._evidence_versions = {}
         self._evidence_context = None
         self._evidence_picker = None
+        self._issue_planned_frames = issue_planned_frames
+        self._issue_recipients = frozenset()
+        self._issued_participants = {}
         self._matrix_scope = matrix_scope
         self.setWindowTitle(self._t("Планы восстановления", "Recovery plans"))
         self.resize(1050, 750)
@@ -90,9 +100,22 @@ class WorkPlanningDialog(QDialog):
         row.addWidget(self.plan_title, 1)
         self.create_button = self._button(row, "Создать план", "Create plan", self.create_plan)
         self.refresh_button = self._button(row, "Обновить", "Refresh", self.refresh)
-        self.board_button = self._button(row, "Доска и аналитика", "Board and analytics", self.open_board)
+        self.board_button = self._button(row, "Доска работ", "Work board", self.open_board)
         self.board_button.setEnabled(hasattr(service, "work_plan_analytics"))
         layout.addLayout(row)
+        self.summary = QLabel()
+        layout.addWidget(self.summary)
+        self.plan_tabs = QTabWidget()
+        layout.addWidget(self.plan_tabs, 1)
+        self.tasks_page = QWidget()
+        self.task_form_page = QWidget()
+        management_page = QWidget()
+        tasks_layout = QVBoxLayout(self.tasks_page)
+        task_form_layout = QVBoxLayout(self.task_form_page)
+        management_layout = QVBoxLayout(management_page)
+        self.plan_tabs.addTab(self.tasks_page, self._t("Задачи плана", "Plan tasks"))
+        self.plan_tabs.addTab(self.task_form_page, self._t("Добавить задачу", "Add task"))
+        self.plan_tabs.addTab(management_page, self._t("Управление планом", "Manage plan"))
         structure = QHBoxLayout()
         self.dependency_button = self._button(
             structure, "Добавить зависимость…", "Add dependency…", self._add_dependency,
@@ -115,7 +138,7 @@ class WorkPlanningDialog(QDialog):
         self.structure_summary = QLabel()
         self.structure_summary.setWordWrap(True)
         structure.addWidget(self.structure_summary, 1)
-        layout.addLayout(structure)
+        management_layout.addLayout(structure)
         row = QHBoxLayout()
         self.templates = QComboBox()
         self.templates.setObjectName("workTemplates")
@@ -134,9 +157,7 @@ class WorkPlanningDialog(QDialog):
         self.new_template_button.setEnabled(supported)
         self.edit_template_button.setEnabled(supported)
         self.apply_template_button.setEnabled(supported)
-        layout.addLayout(row)
-        self.summary = QLabel()
-        layout.addWidget(self.summary)
+        management_layout.addLayout(row)
         row = QHBoxLayout()
         self.activate_button = self._button(row, "Активировать", "Activate", lambda: self.transition("active"))
         self.complete_button = self._button(
@@ -146,7 +167,7 @@ class WorkPlanningDialog(QDialog):
         self.baseline_button = self._button(
             row, "Зафиксировать базовый план", "Capture baseline", self.capture_baseline
         )
-        layout.addLayout(row)
+        management_layout.addLayout(row)
         self.items = QTableWidget(0, 6)
         self.items.setObjectName("workItems")
         self.items.setHorizontalHeaderLabels(
@@ -166,11 +187,14 @@ class WorkPlanningDialog(QDialog):
         self.items.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column, width in ((1, 100), (2, 150), (3, 90), (4, 110), (5, 160)):
             self.items.setColumnWidth(column, width)
-        layout.addWidget(self.items, 1)
+        tasks_layout.addWidget(self.items, 1)
         reference_row = QHBoxLayout()
         self.work_number = QLabel()
         self.work_number.setObjectName("workReferenceLabel")
         reference_row.addWidget(self.work_number)
+        self.issue_button = self._button(reference_row, "Выдать работу…", "Issue work…", self._issue_selected)
+        self.issue_button.setVisible(issue_planned_frames is not None)
+        self.issue_button.setEnabled(False)
         self.copy_work_link = self._button(reference_row, "Копировать ссылку", "Copy work link", self._copy_work_link)
         self.duplicate_work = self._button(reference_row, "Дублировать задачу", "Duplicate work", self._duplicate_work)
         self.edit_work = self._button(reference_row, "Редактировать…", "Edit…", self._edit_work)
@@ -180,7 +204,10 @@ class WorkPlanningDialog(QDialog):
         )
         self.transfer_work.setVisible(callable(getattr(service, "transfer_work_item", None)))
         reference_row.addStretch()
-        layout.addLayout(reference_row)
+        tasks_layout.addLayout(reference_row)
+        self.issue_participants = QLabel()
+        self.issue_participants.setWordWrap(True)
+        tasks_layout.addWidget(self.issue_participants)
         form = QFormLayout()
         self.item_title = QLineEdit()
         self.item_type = work_kind_selector(self._t)
@@ -188,6 +215,8 @@ class WorkPlanningDialog(QDialog):
         self.item_description.setMaximumHeight(62)
         self.performer = QComboBox()
         self.performer.setObjectName("planningPerformer")
+        self.responsible = QComboBox()
+        self.responsible.setObjectName("planningResponsible")
         self.layer_ids = QListWidget()
         self.layer_ids.setObjectName("planningLayers")
         self.layer_ids.setMaximumHeight(70)
@@ -211,17 +240,22 @@ class WorkPlanningDialog(QDialog):
         form.addRow(self._t("Тип задачи", "Work type"), self.item_type)
         form.addRow(self._t("Описание", "Description"), self.item_description)
         form.addRow(self._t("Исполнитель", "Performer"), self.performer)
+        form.addRow(self._t("Ответственный", "Responsible person"), self.responsible)
         form.addRow(self._t("Слои (без выбора — весь проект)", "Layers (none means whole project)"), self.layer_ids)
         form.addRow(self.matrix_scope_hint)
         form.addRow(
             self._t("Обязательный критерий приёмки", "Required acceptance criterion"), self.criterion_description
         )
-        form.addRow(self._t("Кадры для шаблона (X,Y; X,Y)", "Template frames (X,Y; X,Y)"), self.template_frames)
-        layout.addLayout(form)
+        template_form = QFormLayout()
+        template_form.addRow(self._t("Кадры для шаблона (X,Y; X,Y)", "Template frames (X,Y; X,Y)"), self.template_frames)
+        management_layout.addLayout(template_form)
+        management_layout.addStretch(1)
+        task_form_layout.addLayout(form)
         row = QHBoxLayout()
         self.add_button = self._button(row, "Добавить работу", "Add work", self.add_item)
         self.assign_button = self._button(row, "Назначить выбранную работу", "Assign selected work", self.assign)
-        layout.addLayout(row)
+        task_form_layout.addLayout(row)
+        task_form_layout.addStretch(1)
         row = QHBoxLayout()
         self.target_state = QComboBox()
         row.addWidget(self.target_state)
@@ -238,7 +272,7 @@ class WorkPlanningDialog(QDialog):
         self.effort.setSuffix(self._t(" ч", " h"))
         row.addWidget(self.effort)
         self.progress_button = self._button(row, "Сохранить прогресс", "Save progress", self.record_progress)
-        layout.addLayout(row)
+        tasks_layout.addLayout(row)
         row = QHBoxLayout()
         self.criteria = QComboBox()
         row.addWidget(self.criteria, 1)
@@ -249,7 +283,7 @@ class WorkPlanningDialog(QDialog):
         self.evidence_button = self._button(row, "Выбрать версии…", "Choose versions…", self.choose_evidence)
         self.clear_evidence_button = self._button(row, "Очистить", "Clear", self.clear_evidence)
         self.satisfy_button = self._button(row, "Подтвердить критерий", "Satisfy criterion", self.satisfy_criterion)
-        layout.addLayout(row)
+        tasks_layout.addLayout(row)
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -280,7 +314,7 @@ class WorkPlanningDialog(QDialog):
         self.controls.setEnabled(False)
         self.buttons.setEnabled(False)
         self.status.setText(self._t("Выполнение…", "Working…"))
-        worker = _BackgroundCallThread(call, parent=self)
+        worker = _BackgroundCallThread(partial(copy_context().run, call), parent=self)
         self._worker = worker
         if self._background_workers is not None:
             self._background_workers.add(worker)
@@ -329,7 +363,7 @@ class WorkPlanningDialog(QDialog):
             return plans, chosen
 
         def loaded(result):
-            (plans, chosen), templates, performers, layers, project = result
+            (plans, chosen), templates, performers, layers, project, self._issue_recipients, self._issued_participants = result
             self._show_catalog(performers, layers, project)
             self._show_templates(templates)
             self.plans.blockSignals(True)
@@ -351,20 +385,25 @@ class WorkPlanningDialog(QDialog):
             if initial_work and self.plan and self.plan.id == chosen:
                 self._select_work_item(initial_work[1])
 
-        self._run(
-            lambda: (
-                read_plans(),
-                self.service.list_work_templates(self.project_id)
-                if hasattr(self.service, "list_work_templates")
-                else (),
+        def read():
+            plans, chosen = read_plans()
+            performers = (
                 self.service.list_project_performers(self.project_id, include_archived=True)
                 if hasattr(self.service, "list_project_performers") else
-                self.service.list_performers(include_archived=True) if hasattr(self.service, "list_performers") else (),
-                self.service.list_layers(self.project_id, include_archived=True) if hasattr(self.service, "list_layers") else (),
-                self.service.get_project(self.project_id) if hasattr(self.service, "get_project") else None,
-            ),
-            loaded,
-        )
+                self.service.list_performers(include_archived=True) if hasattr(self.service, "list_performers") else ()
+            )
+            project = self.service.get_project(self.project_id) if hasattr(self.service, "get_project") else None
+            allowed = (
+                issue_recipients(self.service, self.principal, self.project_id, performers)
+                if self._issue_planned_frames else ()
+            )
+            linked = {order_id for plan in plans for item in plan.items for order_id in item.work_order_ids}
+            participants = issued_frame_participants(self.service, project, linked, {str(p.id): p.name for p in performers})
+            templates = self.service.list_work_templates(self.project_id) if hasattr(self.service, "list_work_templates") else ()
+            layers = self.service.list_layers(self.project_id, include_archived=True) if hasattr(self.service, "list_layers") else ()
+            return (plans, chosen), templates, performers, layers, project, allowed, participants
+
+        self._run(read, loaded)
 
     def _show_catalog(self, performers, layers, project):
         selected = self.performer.currentData()
@@ -374,13 +413,13 @@ class WorkPlanningDialog(QDialog):
         self._project = project
         self._performer_names = {str(p.id): p.name for p in performers}
         self._layer_names = {str(layer.id): layer.name for layer in layers}
-        self.performer.clear()
-        self.performer.addItem(self._t("Не назначен", "Unassigned"), None)
-        for performer in performers:
-            if performer.active:
-                self.performer.addItem(performer.name, str(performer.id))
-        index = self.performer.findData(selected)
-        self.performer.setCurrentIndex(max(0, index))
+        for combo, previous in ((self.performer, selected), (self.responsible, self.responsible.currentData())):
+            combo.clear()
+            combo.addItem(self._t("Не назначен", "Unassigned"), None)
+            for performer in performers:
+                if performer.active:
+                    combo.addItem(performer.name, str(performer.id))
+            combo.setCurrentIndex(max(0, combo.findData(previous)))
         self.layer_ids.clear()
         self._available_layers = [layer for layer in layers if str(layer.state) != "archived"]
         for layer in self._available_layers:
@@ -409,8 +448,9 @@ class WorkPlanningDialog(QDialog):
             return
         self._board_dialog = WorkPlanBoardDialog(
             self.service, self.principal, self.project_id, self, language=self.language,
-            background_workers=self._background_workers,
+            background_workers=self._background_workers, issue_planned_frames=self._issue_planned_frames,
         )
+        self._board_dialog.board.framesIssued.connect(lambda: self.refresh())
         self._board_dialog.board.workItemActivated.connect(self.open_work_item)
         self._board_dialog.board.workPlansRequested.connect(lambda _: self._board_dialog.close())
         self._board_dialog.show()
@@ -442,9 +482,14 @@ class WorkPlanningDialog(QDialog):
                 break
 
     def _show_plan(self, plan):
+        first_load = self.plan is None
         selected = self.selected_item()
         selected_id = selected.id if selected else None
         self.plan = plan
+        self.plan_tabs.setVisible(plan is not None)
+        self.board_button.setVisible(plan is not None)
+        if first_load and plan and (self._matrix_scope or not plan.items):
+            self.plan_tabs.setCurrentWidget(self.task_form_page)
         self.items.blockSignals(True)
         self.items.setRowCount(0)
         if plan:
@@ -467,7 +512,7 @@ class WorkPlanningDialog(QDialog):
                 self.items.insertRow(row)
                 values = [
                     item.title + (self._t(" · Архив", " · Archived") if item.archived else ""),
-                    self._state_label(item.state),
+                    self._state_label(item.state) + (self._t(" · Кадры выданы", " · Frames issued") if item.work_order_ids else ""),
                     self._performer_names.get(str(item.assignment.performer_id), self._t("Недоступный исполнитель", "Unavailable performer")) if item.assignment else "—",
                     f"{item.progress.fraction * 100:g}",
                     f"{item.progress.actual_effort_hours:g}",
@@ -485,6 +530,7 @@ class WorkPlanningDialog(QDialog):
                 self.items.selectRow(0)
         else:
             self.summary.setText(self._t("Создайте план восстановления", "Create a recovery plan"))
+        self.items.resizeColumnToContents(1)
         self.items.blockSignals(False)
         terminal = not plan or plan.state in {WorkPlanState.COMPLETED, WorkPlanState.CANCELLED}
         self.dependency_button.setEnabled(not terminal and len(plan.items) >= 2)
@@ -661,6 +707,17 @@ class WorkPlanningDialog(QDialog):
         reference = self._work_reference()
         self.work_number.setText(reference.short_label if reference else "")
         self.copy_work_link.setEnabled(reference is not None)
+        participants = issue_participant_text(item.work_order_ids, self._issued_participants, self._t) if item else ""
+        if item and item.scope.frame_ids:
+            n = len(item.scope.frame_ids)
+            participants = "\n".join(filter(None, (self._t(f"Кадров в задаче: {n}", f"Frames in task: {n}"), participants)))
+        responsible = item.responsible.performer_id if item and item.responsible else None
+        if responsible:
+            name = self._performer_names.get(responsible, responsible)
+            participants = "\n".join(filter(None, (self._t(f"Ответственный: {name}", f"Responsible person: {name}"), participants)))
+        self.issue_participants.setText(participants)
+        self.issue_participants.setVisible(bool(participants))
+        self._update_issue_action(item, reference)
         plan_open = bool(self.plan and self.plan.state in {WorkPlanState.DRAFT, WorkPlanState.ACTIVE})
         self.duplicate_work.setEnabled(plan_open and item is not None)
         self.transfer_work.setEnabled(bool(
@@ -743,6 +800,30 @@ class WorkPlanningDialog(QDialog):
         )
         self.move_button.setEnabled(bool(active and item and target and (not required or self.reason.text().strip())))
 
+    def _update_issue_action(self, item, reference):
+        responsible = item.responsible.performer_id if item and item.responsible else None
+        can_issue = bool(
+            item and self.plan and self._issue_planned_frames and self._project and self._project.state == "active"
+            and issuable_frame_scope(
+                self.plan.state, item.state, item.archived, item.scope.layer_ids, item.scope.frame_ids, item.work_order_ids,
+            )
+            and ((item.assignment.performer_id if item.assignment else None) in self._issue_recipients
+                 or (responsible and responsible in self._issue_recipients))
+        )
+        update_issue_button(
+            self.issue_button, self.service, reference if self._issue_planned_frames else None,
+            can_issue=can_issue, translate=self._t,
+        )
+
+    def _issue_selected(self):
+        reference = self._work_reference()
+        if not reference or not self.issue_button.isEnabled():
+            return
+        if self._issue_planned_frames(reference):
+            self.refresh((reference.plan_id, reference.item_id))
+        else:
+            self._update_issue_action(self.selected_item(), reference)
+
     def _copy_work_link(self):
         reference = self._work_reference()
         if reference is not None:
@@ -823,6 +904,15 @@ class WorkPlanningDialog(QDialog):
         form.addRow(self._t("Название", "Title"), title)
         form.addRow(self._t("Тип задачи", "Work type"), kind)
         form.addRow(self._t("Описание", "Description"), description)
+        responsible = QComboBox()
+        responsible.setObjectName("editPlanningResponsible")
+        for index in range(self.responsible.count()):
+            responsible.addItem(self.responsible.itemText(index), self.responsible.itemData(index))
+        original_responsible = item.responsible.performer_id if item.responsible else None
+        if original_responsible and responsible.findData(original_responsible) < 0:
+            responsible.addItem(self._performer_names.get(original_responsible, original_responsible), original_responsible)
+        responsible.setCurrentIndex(responsible.findData(original_responsible))
+        form.addRow(self._t("Ответственный", "Responsible person"), responsible)
         hours = QDoubleSpinBox()
         hours.setObjectName("workEstimateHours")
         hours.setRange(0, max(1_000_000, item.estimate.effort_hours))
@@ -856,13 +946,16 @@ class WorkPlanningDialog(QDialog):
                 stamp = date.dateTime().toMSecsSinceEpoch()
                 original = stored if stored is not None and int(stored.timestamp() * 1000) == stamp else None
                 estimate[key] = (original or datetime.fromtimestamp(stamp / 1000, UTC)).isoformat() if enabled.isChecked() else None
-            self._mutate("revise_item", {
+            arguments = {
                 "item_id": item.id,
                 "title": title.text().strip(),
                 "kind": kind.currentData(),
                 "description": description.toPlainText(),
                 "estimate": estimate,
-            })
+            }
+            if responsible.currentData() != original_responsible:
+                arguments["responsible"] = {"performer_id": responsible.currentData()} if responsible.currentData() else None
+            self._mutate("revise_item", arguments)
         editor.deleteLater()
 
     def _assignment_changed(self):
@@ -882,6 +975,12 @@ class WorkPlanningDialog(QDialog):
     def create_plan(self):
         title = self.plan_title.text().strip()
         key = self._key("create", {"title": title})
+
+        def created(plan):
+            self.plan_title.clear()
+            self._saved(plan)
+            self.plan_tabs.setCurrentWidget(self.task_form_page)
+
         self._run(
             lambda: self.service.create_work_plan(
                 project_id=self.project_id,
@@ -889,7 +988,7 @@ class WorkPlanningDialog(QDialog):
                 principal=self.principal,
                 idempotency_key=key,
             ),
-            self._saved,
+            created,
         )
 
     def _mutate(self, operation, arguments, *, on_saved=None):
@@ -972,12 +1071,15 @@ class WorkPlanningDialog(QDialog):
         }
         if self.performer.currentData():
             item["assignment"] = {"performer_id": self.performer.currentData()}
+        if self.responsible.currentData():
+            item["responsible"] = {"performer_id": self.responsible.currentData()}
         if description:
             item["criteria"] = [{"description": description, "required": True}]
         existing_ids = {work.id for work in self.plan.items}
 
         def added(plan):
             self._saved(plan)
+            self.plan_tabs.setCurrentWidget(self.tasks_page)
             for work in plan.items:
                 if work.id not in existing_ids:
                     self._select_work_item(work.id)

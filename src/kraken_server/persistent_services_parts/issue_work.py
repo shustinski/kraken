@@ -11,6 +11,7 @@ from typing import Any
 
 from kraken_manager.application.authorization import AuthorizationPolicy
 from kraken_manager.application.errors import AuthorizationError
+from kraken_manager.application.planned_work_issue import PlannedWorkIssue, authorize_planned_issue
 from kraken_manager.application.work_order_lifecycle import record_work_order
 from kraken_manager.infrastructure.work_package import (
     WorkIssueRequest,
@@ -43,6 +44,53 @@ def _companion_representations(payload: Mapping[str, Any]) -> tuple[tuple[str, s
 
 
 class IssueWorkMixin:
+    @staticmethod
+    def _planned_scope(reference, payload, *, kind=None):
+        if reference is None:
+            return None
+        coordinates = payload.get("coordinates")
+        if not isinstance(coordinates, list) or not all(
+            isinstance(xy, list) and len(xy) == 2 and all(type(v) is int for v in xy) for xy in coordinates
+        ):
+            raise ValidationError("Некорректный список координат задачи")
+        return PlannedWorkIssue(reference, str(payload.get("layer_id", "")), kind or WorkKind(payload.get("kind")),
+                                str(payload.get("assignee_id", "")), tuple(map(tuple, coordinates)))
+
+    def preflight_planned_issue(self, reference, payload, context):
+        try:
+            scope = self._planned_scope(reference, payload)
+            with self.uow_factory() as unit:
+                project = unit.projections.get_project(_project_id(reference.project_id))
+                if project is None:
+                    raise NotFoundError("Проект не найден")
+                _, item = authorize_planned_issue(
+                    unit, project, scope, principal=self._actor(context.actor_id), storage=self.profiles.get(project.storage_profile),
+                    performers=self.performer_store, gitlab_identity_verified=True, idempotency_key=context.idempotency_key,
+                )
+                if not item.work_order_ids:
+                    from kraken_manager.domain.project import RepresentationKind, StructureState
+
+                    for _, representation_id in _companion_representations(payload):
+                        rep = unit.projections.get_representation(validate_uuid(representation_id))
+                        if (rep is None or rep.project_id != project.id or rep.state is StructureState.ARCHIVED
+                                or rep.kind is not RepresentationKind.IMAGE):
+                            raise ValidationError("Дополнительное изображение недоступно в проекте задачи")
+                    return {"order": None}
+                order = unit.projections.get_work_order(item.work_order_ids[0])
+                events = unit.event_store.find_by_idempotency_key(project.id, context.idempotency_key)
+                recorded = next((event.payload["command"]["request"] for event in events
+                                 if event.stream_id == f"work-order:{order.id}"
+                                 and event.actor.principal_id == context.actor_id), None)
+                # An external registration carries an extra signed-package record; its preflight carries only inputs.
+                if recorded is not None and "record" not in payload:
+                    recorded = {key: value for key, value in recorded.items() if key != "record"}
+                if recorded is None or encode_model(recorded) != encode_model(payload):
+                    raise ConflictError("Параметры повторной выдачи отличаются от сохранённого задания")
+                return {"order": encode_model(order)}
+        except Exception as exc:
+            self._translate_lifecycle_error(exc)
+            raise
+
     def plan_legacy_work_order_migration(self, project_id: str, actor_id: str):
         from kraken_manager.application.legacy_work_orders import plan_legacy_work_order_migration
 
@@ -89,19 +137,27 @@ class IssueWorkMixin:
         return [encode_model(order) for order in orders]
 
     @guarded_storage
-    def issue_work_order(self, project_id: str, payload: Mapping[str, Any], context: CommandContext) -> dict[str, Any]:
+    def issue_work_order(self, project_id: str, payload: Mapping[str, Any], context: CommandContext, *,
+                         work_reference=None) -> dict[str, Any]:
         try:
-            return self._issue_work_order(project_id, payload, context)
+            return self._issue_work_order(project_id, payload, context, work_reference=work_reference)
         except NotFoundError:
             raise
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             raise ValidationError(str(exc)) from exc
 
-    def _issue_work_order(self, project_id: str, payload: Mapping[str, Any], context: CommandContext) -> dict[str, Any]:
+    def _issue_work_order(self, project_id: str, payload: Mapping[str, Any], context: CommandContext, *,
+                          work_reference=None) -> dict[str, Any]:
         project = self.projections.get_project(_project_id(project_id))
         if project is None:
             raise NotFoundError("Project was not found")
-        self._authorize_issued_work(project, context)
+        scope = self._planned_scope(work_reference, payload)
+        if scope:
+            existing = self.preflight_planned_issue(work_reference, payload, context)["order"]
+            if existing is not None:
+                return existing
+        else:
+            self._authorize_issued_work(project, context)
         record = payload.get("record")
         if isinstance(record, Mapping):
             try:
@@ -114,6 +170,8 @@ class IssueWorkMixin:
                     raise ValidationError("Задание относится к другому проекту")
                 current = projections.get_work_order(order.id)
                 if current is not None:
+                    if scope:
+                        raise ConflictError("Выдача из плана не меняет существующее задание")
                     self._check_work_revision(current, context)
                     if order.state is not WorkOrderState.RUNNING or current.state is not WorkOrderState.ISSUED:
                         raise ConflictError("Only an issued work order can be started through record registration")
@@ -127,6 +185,15 @@ class IssueWorkMixin:
                     return expected
                 if order.placement is not WorkPlacement.EXTERNAL or order.transport != "files":
                     raise ValidationError("Clients may register only external file packages")
+                if scope and (
+                    payload.get("placement") != "external"
+                    or order.frame_count != len(scope.coordinates)
+                    or order.image_representation_id != payload.get("image_representation_id", "")
+                    or order.vector_representation_id != payload.get("vector_representation_id", "")
+                    or order.instructions != str(payload.get("instructions", "")).strip()
+                    or order.due_at != (datetime.fromisoformat(payload["due_at"]) if payload.get("due_at") else None)
+                ):
+                    raise ValidationError("Параметры пакета отличаются от запроса на выдачу")
                 if order.kind is WorkKind.VECTORIZE:
                     raise ValidationError("Векторизация серверного проекта доступна по HTTP; внешний импорт не поддерживается")
                 if order.created_by != context.actor_id or order.state is not WorkOrderState.ISSUED or order.revision != 0:
@@ -158,7 +225,8 @@ class IssueWorkMixin:
                     raise ValidationError("Only vector review work may link a review batch")
                 return replace(order, idempotency_key=context.idempotency_key)
 
-            return encode_model(self._record_work(project, context, f"register:{order.id}", register, command=payload))
+            return encode_model(self._record_work(project, context, f"register:{order.id}", register,
+                                                  command=payload, planned_issue=scope))
         if str(payload.get("placement", "")) != WorkPlacement.SERVER.value:
             raise ValidationError("Сервер размещает работу только в серверной папке")
         layer = self.projections.get_layer(_layer_id(str(payload.get("layer_id", ""))))
@@ -179,11 +247,13 @@ class IssueWorkMixin:
             project.id, idempotency_key=context.idempotency_key,
         )), None)
         if existing is not None:
+            if scope:
+                raise ConflictError("Ключ выдачи уже использован для другого задания")
             if self.events.find_by_idempotency_key(project.id, context.idempotency_key):
                 return encode_model(self._record_work(project, context, "issue", lambda _projections: existing, command=payload))
             return encode_model(existing)
         if WorkKind(str(payload.get("kind", ""))) is WorkKind.VECTOR_REVIEW:
-            return self._issue_server_review(project, layer, payload, context)
+            return self._issue_server_review(project, layer, payload, context, planned_issue=scope)
         coordinates = tuple((int(item[0]), int(item[1])) for item in payload.get("coordinates", ()))
         now = SystemClock().now()
 
@@ -228,7 +298,8 @@ class IssueWorkMixin:
                 dataset_version=current_dataset,
             )
         try:
-            return encode_model(self._record_work(project, context, "issue", prepare_order, command=payload))
+            return encode_model(self._record_work(project, context, "issue", prepare_order,
+                                                  command=payload, planned_issue=scope))
         except (ValueError, OSError) as exc:
             raise ValidationError(str(exc)) from exc
 
@@ -270,7 +341,7 @@ class IssueWorkMixin:
         if context.expected_revision is not None and context.expected_revision != order.revision:
             raise ConflictError("Work order revision changed")
 
-    def _record_work(self, project, context, operation, change, *, command=None):
+    def _record_work(self, project, context, operation, change, *, command=None, planned_issue=None):
         principal = self.identities.get(PrincipalId(validate_uuid(context.actor_id, field="actor_id")))
         if principal is None:
             raise ForbiddenError("Учётная запись не найдена")
@@ -282,6 +353,7 @@ class IssueWorkMixin:
                 command={"project_id": str(project.id), "operation": operation,
                          "request": command, "expected_revision": context.expected_revision},
                 gitlab_identity_verified=True,
+                **({"planned_issue": planned_issue, "performers": self.performer_store} if planned_issue else {}),
             )
         except Exception as exc:
             from kraken_manager.domain.common import InvalidStateTransition
@@ -291,7 +363,8 @@ class IssueWorkMixin:
             self._translate_lifecycle_error(exc)
             raise
 
-    def _issue_server_review(self, project, layer, payload: Mapping[str, Any], context: CommandContext) -> dict[str, Any]:
+    def _issue_server_review(self, project, layer, payload: Mapping[str, Any], context: CommandContext, *,
+                             planned_issue=None) -> dict[str, Any]:
         coordinates = tuple((int(item[0]), int(item[1])) for item in payload.get("coordinates", ()))
         selection = selection_from_coordinates(coordinates)
         selection.validate_bounds(width=project.width, height=project.height)
@@ -309,6 +382,7 @@ class IssueWorkMixin:
                 "due_at": None if due_at is None else due_at.isoformat(),
             },
             CommandContext(context.actor_id, f"{context.idempotency_key}:review", layer.revision),
+            **({"work_reference": planned_issue.reference} if planned_issue else {}),
         )
         destination = self._server_work_directory(project.id, str(created["id"]))
         self.export_review_package(
@@ -316,6 +390,7 @@ class IssueWorkMixin:
             str(created["id"]),
             str(destination),
             CommandContext(context.actor_id, f"{context.idempotency_key}:export", int(created["revision"])),
+            **({"work_reference": planned_issue.reference} if planned_issue else {}),
         )
         companions = _companion_representations(payload)
         if companions:
@@ -336,6 +411,7 @@ class IssueWorkMixin:
                 selection=selection,
                 active_version=self.projections.get_active_artifact_version,
                 read_bytes=read_bytes,
+                resume=planned_issue is not None,
             )
         now = SystemClock().now()
         order = WorkOrder.create(
@@ -359,7 +435,8 @@ class IssueWorkMixin:
             idempotency_key=context.idempotency_key,
             created_at=now,
         )
-        return encode_model(self._record_work(project, context, "issue", lambda _projections: order, command=payload))
+        return encode_model(self._record_work(project, context, "issue", lambda _projections: order,
+                                              command=payload, planned_issue=planned_issue))
 
     def _stored_work_order(self, project_id: str, order_id: str) -> WorkOrder:
         project = self.projections.get_project(_project_id(project_id))

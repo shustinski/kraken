@@ -19,6 +19,8 @@ from kraken_manager.domain.workflows import (
     ReviewBatch,
 )
 from kraken_manager.infrastructure.filesystem._codec import decode_model
+from kraken_manager.domain.work_reference import WorkReference
+from .issue_work import planned_work_path
 
 
 class CreateReviewBatchMixin:
@@ -175,14 +177,17 @@ class CreateReviewBatchMixin:
         instructions: str = "",
         due_at: datetime | None = None,
         idempotency_key: str,
+        work_reference: WorkReference | None = None,
     ) -> ReviewBatch:
-        del principal
+        path = f"/api/v1/projects/{project_id}/reviews"
+        if work_reference is not None:
+            path = planned_work_path(work_reference, project_id, principal, self.auth.principal) + "/review-batches"
         layer = self.get_layer(project_id, layer_id)
         if layer is None:
             raise ValueError("Layer was not found")
         payload = self._call(
             "POST",
-            f"/api/v1/projects/{project_id}/reviews",
+            path,
             payload={
                 "layer_id": str(layer_id),
                 "image_representation_id": str(image_representation_id),

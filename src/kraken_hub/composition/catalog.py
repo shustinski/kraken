@@ -432,6 +432,15 @@ class DualCatalogService(ProjectApplication):
             return self.remote.auth.principal
         return principal
 
+    def pending_frame_issue(self, reference) -> bool:
+        return bool(self.remote and self.is_remote_project(reference.project_id)
+                    and self.remote.pending_frame_issue(reference))
+
+    def resume_frame_issue(self, reference):
+        if self.remote is None or not self.is_remote_project(reference.project_id):
+            raise ValueError("Подключитесь к серверу задачи, чтобы продолжить запись")
+        return self.remote.resume_frame_issue(reference)
+
     def project_permissions(self, project_id, principal):
         actor = self.project_session_principal(project_id, principal)
         return self._backend(project_id).project_permissions(project_id, actor)

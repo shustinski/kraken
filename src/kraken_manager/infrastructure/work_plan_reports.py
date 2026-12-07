@@ -73,7 +73,9 @@ def planning_report(unit, project, *, principal, profile, request, performers=No
                        plan_ids=options.get("plan_ids", ()), layer_ids=options.get("layer_ids", ())),
         project_id=project.id, assume_sorted=True, transfer_history=transfer_history, **options
     )
-    performer_ids = {item["performer_id"] for item in report["items"] if item["performer_id"]}
+    performer_ids = {
+        item[key] for item in report["items"] for key in ("performer_id", "responsible_performer_id") if item.get(key)
+    }
     layer_ids = {identifier for item in report["items"] for identifier in item["layer_ids"]}
     layer_ids.update(item["layer_id"] for item in report["compute_workload"])
     report["performer_names"] = (

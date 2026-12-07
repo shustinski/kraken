@@ -590,12 +590,15 @@ def review_and_report(ui, qtbot, monkeypatch, project, layer, representation, bi
             def choose_menu():
                 menu = QApplication.activePopupWidget()
                 if isinstance(menu, QMenu):
-                    timer.stop()
                     action = next(
-                        action for action in menu.actions() if action.text() == "Выдать работу…"
+                        action for action in menu.actions() if action.text() == "Создать работу по кадрам…"
                     )
                     assert action.isEnabled()
                     QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(action).center())
+                choice = QApplication.activeModalWidget()
+                if isinstance(choice, QMessageBox) and choice.windowTitle() == "Создать работу по кадрам":
+                    timer.stop()
+                    next(button for button in choice.buttons() if button.text() == "Выдать сейчас…").click()
 
             timer.timeout.connect(choose_menu)
             timer.start()

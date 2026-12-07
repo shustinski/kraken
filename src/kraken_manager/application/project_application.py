@@ -37,6 +37,7 @@ from kraken_manager.domain.project import (
     RepresentationPurpose,
 )
 from kraken_manager.domain.work_orders import WorkOrder
+from kraken_manager.domain.work_reference import WorkReference
 from kraken_manager.domain.workflows import ReviewBatch
 from kraken_manager.workspace import ImageConversionSettings, LayerFileBinding, LayerSourceScan, ProjectWorkspaceBinding
 
@@ -665,6 +666,7 @@ class ProjectApplication:
         idempotency_key: str,
         transport: str | None = None,
         companion_representations: tuple[tuple[str, str], ...] | None = None,
+        work_reference: WorkReference | None = None,
     ) -> WorkOrder:
         return self._project_operations(project_id).issue_work(
             principal=principal,
@@ -682,6 +684,7 @@ class ProjectApplication:
             idempotency_key=idempotency_key,
             transport=transport,
             companion_representations=companion_representations,
+            **({"work_reference": work_reference} if work_reference else {}),
         )
 
     def latest_karakal_analysis(

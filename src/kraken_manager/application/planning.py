@@ -132,6 +132,8 @@ class WorkPlanningService:
                         del data["description"]
                     if not value.archived:
                         del data["archived"]
+                    if value.responsible is None:
+                        del data["responsible"]
                 if isinstance(value, WorkEstimate) and value.response_due_at is None:
                     del data["response_due_at"]
                 return data

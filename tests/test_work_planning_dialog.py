@@ -108,7 +108,7 @@ def create_plan_and_item(qtbot, dialog):
 
 
 def test_matrix_task_saves_exact_frames_and_reopens_by_link(qtbot, tmp_path):
-    service, principal, project, layer, _ = setup_project(tmp_path)
+    service, principal, project, layer, responsible = setup_project(tmp_path)
     plan = service.create_work_plan(
         project_id=project.id, title="M1", principal=principal, idempotency_key="plan"
     )
@@ -121,6 +121,7 @@ def test_matrix_task_saves_exact_frames_and_reopens_by_link(qtbot, tmp_path):
     wait_done(qtbot, dialog)
     assert not dialog.layer_ids.isEnabled()
     dialog.item_title.setText("Trace selected frames")
+    dialog.responsible.setCurrentIndex(dialog.responsible.findData(responsible.id))
     dialog.item_type.setCurrentIndex(dialog.item_type.findData("defect"))
     dialog.item_description.setText("Check for interrupted conductors")
     click(qtbot, dialog, dialog.add_button)
@@ -128,6 +129,8 @@ def test_matrix_task_saves_exact_frames_and_reopens_by_link(qtbot, tmp_path):
     assert item == service.get_work_plan(project.id, plan.id).items[0]
     assert item.scope.layer_ids == (layer.id,)
     assert item.scope.frame_ids == (project.frame_id_at(1, 1), project.frame_id_at(2, 1))
+    assert item.responsible.performer_id == responsible.id
+    assert responsible.name in dialog.issue_participants.text()
     assert item.criteria[0].required
     assert (item.kind, item.description) == ("defect", "Check for interrupted conductors")
     assert not dialog.matrix_scope_hint.isVisible()
@@ -151,12 +154,14 @@ def test_matrix_task_saves_exact_frames_and_reopens_by_link(qtbot, tmp_path):
         if estimate is None:
             editor.reject()
             return
+        editor.findChild(QComboBox, "editPlanningResponsible").setCurrentIndex(0)
         estimate.setValue(6.5)
         editor.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
 
     QTimer.singleShot(0, edit_copy)
     click(qtbot, dialog, dialog.edit_work)
     assert dialog.selected_item().id == copy.id
+    assert dialog.selected_item().responsible is None
     assert dialog.selected_item().title == "Follow-up"
     assert dialog.selected_item().description == "Record the review result"
     assert dialog.selected_item().estimate.effort_hours == 6.5

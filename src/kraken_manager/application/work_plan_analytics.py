@@ -366,6 +366,7 @@ class WorkPlanAnalytics:
                         ),
                         "priority": item.priority,
                         "performer_id": performer_id,
+                        "responsible_performer_id": item.responsible.performer_id if item.responsible else None,
                         "layer_ids": list(item.scope.layer_ids),
                         "frame_ids": list(item.scope.frame_ids),
                         "region": item.scope.region,

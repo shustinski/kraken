@@ -38,6 +38,7 @@ from kraken_manager.domain.project import (
     RepresentationPurpose,
 )
 from kraken_manager.domain.work_orders import WorkOrder
+from kraken_manager.domain.work_reference import WorkReference
 from kraken_manager.domain.workflows import ReviewBatch
 from kraken_manager.workspace import ImageConversionSettings, LayerFileBinding, LayerSourceScan, ProjectWorkspaceBinding
 
@@ -488,6 +489,7 @@ class WorkOperations(Protocol):
         idempotency_key: str,
         transport: str | None = ...,
         companion_representations: tuple[tuple[str, str], ...] | None = ...,
+        work_reference: WorkReference | None = ...,
     ) -> WorkOrder: ...
 
     def work_plan_choices(self, project_id: object) -> tuple[tuple[str, str], ...]: ...

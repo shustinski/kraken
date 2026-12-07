@@ -24,6 +24,7 @@ from kraken_manager.domain.common import (
 from kraken_manager.domain.events import ActorSnapshot, EventEnvelope
 from kraken_manager.domain.identity import Performer, Principal, ProjectRole, ProjectRoleAssignment
 from kraken_manager.domain.project import Layer, Project, Representation
+from kraken_manager.domain.work_orders import WorkOrder
 from kraken_manager.domain.workflows import (
     PluginJob,
     PluginJobManifestV1,
@@ -199,6 +200,10 @@ class ProjectionStore(Protocol):
     def save_artifact_version(self, version: ArtifactVersion, *, activate: bool) -> None: ...
 
     def save_plugin_job(self, job: PluginJob) -> None: ...
+
+    def get_work_order(self, order_id: str, *, as_of: datetime | None = None) -> WorkOrder | None: ...
+
+    def save_work_order(self, order: WorkOrder) -> None: ...
 
     def get_plugin_job(self, job_id: PluginJobId, *, as_of: datetime | None = None) -> PluginJob | None: ...
 

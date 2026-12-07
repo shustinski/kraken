@@ -2,6 +2,8 @@
 from __future__ import annotations
 from dataclasses import replace
 from kraken_manager.application.authorization import AuthorizationPolicy
+from kraken_manager.application.planned_work_issue import PlannedWorkIssue, authorize_planned_issue, require_planned_batch
+from kraken_manager.domain.work_orders import WorkKind
 from kraken_manager.application.dto import (
     CreateReviewBatchCommand,
 )
@@ -45,15 +47,21 @@ class CreateReviewBatchHandler(_ReviewHandler):
         super().__init__(uow_factory, storage_profiles, clock, authorization)
         self._performers = performer_store
 
-    def __call__(self, command: CreateReviewBatchCommand) -> ReviewBatch:
+    def __call__(self, command: CreateReviewBatchCommand, *, planned_issue: PlannedWorkIssue | None = None) -> ReviewBatch:
         with self._uow_factory() as uow:
-            project, _ = self._load_project_and_authorize(
+            project, profile = self._load_project_and_authorize(
                 uow,
                 project_id=command.project_id,
                 actor=command.context.actor,
-                permission=Permission.MANAGE_REVIEW,
+                permission=Permission.MANAGE_REVIEW if planned_issue is None else Permission.VIEW_PROJECT,
                 gitlab_identity_verified=command.context.gitlab_identity_verified,
             )
+            if planned_issue is not None:
+                authorize_planned_issue(uow, project, planned_issue, principal=command.context.actor,
+                                        storage=profile, performers=self._performers,
+                                        gitlab_identity_verified=command.context.gitlab_identity_verified)
+                planned_issue.validate_selection(layer_id=command.layer_id, kind=WorkKind.VECTOR_REVIEW,
+                                                 assignee_id=command.assignee_id, selection=command.selection)
             previous_id = _prior_entity_id(
                 uow,
                 project.id,
@@ -64,6 +72,11 @@ class CreateReviewBatchHandler(_ReviewHandler):
             if previous_id is not None:
                 previous = uow.projections.get_review_batch(ReviewBatchId(previous_id))
                 if previous is not None:
+                    if planned_issue is not None:
+                        require_planned_batch(uow, planned_issue, previous, command.context.actor)
+                        if (previous.items != tuple(command.items) or previous.instructions != command.instructions
+                                or previous.due_at != command.due_at):
+                            raise ConflictError("Параметры повторной выдачи отличаются")
                     return previous
             _prior_command_event(
                 uow,
@@ -120,7 +133,8 @@ class CreateReviewBatchHandler(_ReviewHandler):
                 project_id=project.id,
                 revision=next_layer.revision,
                 event_type="ReviewBatchCreated",
-                payload=_batch_payload(batch),
+                payload={**_batch_payload(batch),
+                         **({"work_reference": str(planned_issue.reference)} if planned_issue is not None else {})},
                 actor=ActorSnapshot.from_principal(command.context.actor),
                 recorded_at=now,
                 effective_at=command.context.effective_at,

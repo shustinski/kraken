@@ -45,7 +45,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         "duplicate_item": {"item_id", "title"},
         "add_failed_job": {"job_id", "title"},
         "apply_template": {"template_id", "version", "scope", "assignments"},
-        "revise_item": {"item_id", "title", "scope", "estimate", "priority", "criteria", "kind", "description"},
+        "revise_item": {"item_id", "title", "scope", "estimate", "priority", "criteria", "kind", "description", "responsible"},
         "assign": {"item_id", "assignment"},
         "add_dependency": {"dependency"},
         "add_milestone": {"milestone"},
@@ -141,13 +141,19 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         data = (
             _mapping(
                 result["item"],
-                {"title", "parent_id", "scope", "assignment", "priority", "estimate", "criteria", "kind", "description"},
+                {"title", "parent_id", "scope", "assignment", "priority", "estimate", "criteria", "kind", "description", "responsible"},
                 "work item",
                 required={"title"},
             )
             if operation == "add_item"
             else dict(result)
         )
+        if "responsible" in data:
+            responsible = data.pop("responsible")
+            if responsible is not None:
+                data["responsible"] = assignment(responsible)
+            elif operation == "revise_item":
+                data["clear_responsible"] = True
         for name, decoder in (
             ("scope", scope),
             ("assignment", assignment),

@@ -69,24 +69,24 @@ def test_matrix_context_menu_hides_properties_for_multiple_frames(qapp) -> None:
     assert "Свойства кадра…" not in labels
 
 
-def test_matrix_context_menu_preserves_review_action(qapp) -> None:
+def test_matrix_context_menu_opens_work_for_selection(qapp) -> None:
     controller = object.__new__(DesktopController)
     controller.shell = QWidget()
     controller._project_id = "project-1"
     controller._active_frame_files = lambda _x, _y: ()
     controller._has_permission = lambda permission: permission is Permission.ASSIGN_WORK
     requested = []
-    controller.send_selection_for_review = lambda: requested.append(True)
+    controller._create_work_for_matrix_selection = requested.append
     context = SimpleNamespace(
         x=2,
         y=3,
         selection=FrameSelection.single(2, 3),
     )
 
-    assert "Выдать работу…" in _titles(controller, context.selection)
-    controller._on_matrix_frame_action("assign_work", context)
+    assert "Создать работу по кадрам…" in _titles(controller, context.selection)
+    controller._on_matrix_frame_action("create_work", context)
 
-    assert requested == [True]
+    assert requested == [context]
 
 
 def test_matrix_context_menu_opens_selected_frames_in_contour(qapp) -> None:

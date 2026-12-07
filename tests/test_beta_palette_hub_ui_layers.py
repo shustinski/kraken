@@ -262,7 +262,7 @@ def test_s11_two_variants_switch_primary_and_context_menu(hub, qtbot):
     _popup(lambda: QApplication.sendEvent(view.viewport(), event), capture)
     texts = [label for label, _enabled in labels]
     assert any(label.startswith("Выгрузить файлы") for label in texts), texts
-    assert "Выдать работу…" in texts
+    assert "Создать работу по кадрам…" in texts
     assert "Свойства кадра…" in texts
     vector = next(((label, enabled) for label, enabled in labels if label == "Свойства вектора…"), None)
     assert vector is None or vector[1] is False

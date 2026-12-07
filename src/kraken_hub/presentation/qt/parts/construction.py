@@ -121,7 +121,7 @@ class ConstructionMixin:
             self.service, self.session.principal, str(project_id), self.shell,
             background_workers=self._background_workers,
             initial_work=(reference.plan_id, reference.item_id) if reference else None,
-            matrix_scope=matrix_scope,
+            matrix_scope=matrix_scope, issue_planned_frames=self.issue_planned_frames,
         )
         self._work_planning_dialog.show()
 

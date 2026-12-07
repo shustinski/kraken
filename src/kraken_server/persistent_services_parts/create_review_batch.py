@@ -25,6 +25,7 @@ from kraken_manager.domain.selection import FrameRowRange, FrameSelectionV1
 from kraken_manager.domain.workflows import (
     ReviewItem,
 )
+from kraken_manager.domain.work_orders import WorkKind
 from kraken_manager.infrastructure.filesystem._codec import encode_model
 from kraken_server.services import CommandContext, ConflictError
 
@@ -40,6 +41,7 @@ class CreateReviewBatchMixin:
         project_id: str,
         payload: Mapping[str, Any],
         context: CommandContext,
+        *, work_reference=None,
     ) -> dict[str, Any]:
         if self._create_review_batch is None:
             raise ConflictError("Server performer store is not configured")
@@ -115,6 +117,7 @@ class CreateReviewBatchMixin:
                     + ", ".join(missing)
                 )
             due_at = payload.get("due_at")
+            scoped = self._planned_scope(work_reference, payload, kind=WorkKind.VECTOR_REVIEW) if work_reference else None
             value = self._create_review_batch(
                 CreateReviewBatchCommand(
                     context=self._application_context(context),
@@ -132,7 +135,8 @@ class CreateReviewBatchMixin:
                         if due_at in (None, "")
                         else datetime.fromisoformat(str(due_at))
                     ),
-                )
+                ),
+                **({"planned_issue": scoped} if scoped else {}),
             )
             return encode_model(value)
         except Exception as exc:

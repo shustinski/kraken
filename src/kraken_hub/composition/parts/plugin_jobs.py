@@ -67,18 +67,22 @@ class PluginJobsMixin:
         event_types: Iterable[str] | None = None,
         scope_id: str | None = None,
     ) -> tuple[object, ...]:
-        from kraken_manager.domain.history_scope import event_mentions
+        from kraken_manager.domain.history_scope import scoped_history
 
         store = FilesystemEventStore(self.catalog_root, str(project_id))
+        selected = None if event_types is None else tuple(event_types)
+        query_types = selected
+        if scope_id and selected is not None:
+            query_types = tuple(dict.fromkeys((*selected, "ReviewBatchCreated", "ArtifactVersionCreated")))
         events = []
-        for stored in store.iter_project(event_types=event_types, as_of=as_of):
+        for stored in store.iter_project(event_types=query_types, as_of=as_of):
             event = store._decode(stored)
             if isinstance(event, StoredEvent):
                 event = GenericHistoryEvent.from_stored(event)
-            if scope_id is not None and not event_mentions(event, scope_id):
-                continue
             events.append(event)
-        return tuple(events)
+        scoped = tuple(events) if scope_id is None else scoped_history(events, scope_id)
+        allowed = None if selected is None else frozenset(selected)
+        return tuple(event for event in scoped if allowed is None or event.event_type in allowed)
 
     def activity_records(
         self, *, project_id: ProjectId | str | None = None, as_of: datetime | None = None,

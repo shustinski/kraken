@@ -111,7 +111,7 @@ class LoadReviewReturnMixin:
         preview_layout.addWidget(details, 1)
         buttons = QDialogButtonBox(preview)
         import_button = buttons.addButton(
-            "Загрузить изменённые файлы",
+            "Подтвердить возврат проверенных файлов",
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
         buttons.addButton("Отмена", QDialogButtonBox.ButtonRole.RejectRole)
@@ -142,20 +142,26 @@ class LoadReviewReturnMixin:
 
     def _review_return_committed(self, result) -> None:
         from PyQt6.QtWidgets import QMessageBox
+        from kraken_manager.domain.identity import Permission
 
-        if not result.candidate_versions:
+        if result.batch.state.value != "awaiting_acceptance":
             QMessageBox.information(
                 self.shell,
                 "Проверка загружена",
-                "Изменённых CIF-файлов нет; результат сохранён.",
+                "Возврат сохранён. Оставшиеся кадры ещё ожидаются.",
             )
             self._refresh_current_matrix()
             return
+        permissions = self.service.project_permissions(result.batch.project_id, self.session.principal)
+        if Permission.ACCEPT_REVIEW not in permissions:
+            QMessageBox.information(self.shell, "Проверка загружена", "Возврат сохранён и ожидает принятия руководителем.")
+            self._refresh_current_matrix()
+            return
         decision = QMessageBox(self.shell)
-        decision.setWindowTitle("Изменённые файлы загружены")
+        decision.setWindowTitle("Проверенные файлы загружены")
         decision.setText(
             f"Загружено изменённых файлов: {len(result.candidate_versions)}.\n"
-            "Использовать их в проекте или вернуть на доработку?"
+            "Принять результат проверки, включая кадры без изменений, или вернуть на доработку?"
         )
         accept_button = decision.addButton("Принять", QMessageBox.ButtonRole.AcceptRole)
         changes_button = decision.addButton("На доработку", QMessageBox.ButtonRole.DestructiveRole)
@@ -172,9 +178,7 @@ class LoadReviewReturnMixin:
                     self.service.accept_review(
                         principal=self.session.principal,
                         batch=result.batch,
-                        candidate_version_ids=tuple(
-                            version.id for version in result.candidate_versions
-                        ),
+                        candidate_version_ids=self.service.review_candidate_version_ids(result.batch),
                         idempotency_key=str(uuid4()),
                     )
             elif decision.clickedButton() is changes_button:

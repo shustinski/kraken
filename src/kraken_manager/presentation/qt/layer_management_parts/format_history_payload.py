@@ -36,6 +36,10 @@ def _format_history_payload(event_type: str, payload: object) -> str:
         lines,
         data,
         (
+            "review_performer",
+            "review_base",
+            "review_result",
+            "review_versions",
             "name",
             "width",
             "height",

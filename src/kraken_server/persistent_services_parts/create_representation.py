@@ -142,6 +142,10 @@ class CreateRepresentationMixin:
                 events=self.events, uow_factory=self.uow_factory, profiles=self.profiles,
                 clock=SystemClock(), content_reader=FilesystemImportContentReader(), gitlab_identity_verified=True,
             )
+            if representation.kind is RepresentationKind.VECTOR:
+                from kraken_server.vector_sets import synchronize_vector_layer
+
+                synchronize_vector_layer(self, project_id, layer_id, representation_id=representation_id)
             return {"versions": [encode_model(version) for version in versions]}
         except (KeyError, BlobIntegrityError, FileNotFoundError) as exc:
             raise ValidationError(str(exc)) from exc
@@ -230,6 +234,10 @@ class CreateRepresentationMixin:
                     active=bool(payload.get("active", False)),
                 )
             )
+            if representation.kind is RepresentationKind.VECTOR and representation.active:
+                from kraken_server.vector_sets import synchronize_vector_layer
+
+                synchronize_vector_layer(self, project_id, layer_id)
             return _representation_dict(representation)
         except ApplicationNotFoundError as exc:
             raise NotFoundError(str(exc)) from exc

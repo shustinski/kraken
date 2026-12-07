@@ -19,6 +19,7 @@ from kraken_manager.domain.common import (
 )
 from kraken_manager.domain.project import (
     RepresentationKind,
+    primary_cif,
 )
 from kraken_manager.domain.artifacts import deterministic_frame_series_id
 from kraken_manager.domain.selection import FrameRowRange, FrameSelectionV1
@@ -67,6 +68,9 @@ class CreateReviewBatchMixin:
             )
             image = self.projections.get_representation(image_id)
             vector = self.projections.get_representation(vector_id)
+            current_vector = primary_cif(self.projections.list_representations(layer.id, kind=RepresentationKind.VECTOR))
+            if current_vector is None or current_vector.id != vector_id:
+                raise ApplicationConflictError("Выбранный набор CIF больше не текущий. Обновите слой и выдайте проверку из текущего набора.")
             if image is None or image.layer_id != layer.id or image.kind is not RepresentationKind.IMAGE:
                 raise ApplicationConflictError("Select an image representation from the layer")
             if (

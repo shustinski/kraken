@@ -86,15 +86,49 @@ def test_review_return_without_changed_files_refreshes_current_matrix(
             return object(), SimpleNamespace(report=report)
 
         def commit_review_return(self, **_kwargs):
-            return SimpleNamespace(candidate_versions=())
+            return SimpleNamespace(candidate_versions=(), batch=SimpleNamespace(project_id="project-1", state=SimpleNamespace(value="awaiting_acceptance")))
+
+        def project_permissions(self, *_args):
+            from kraken_manager.domain.identity import Permission
+            return {Permission.ACCEPT_REVIEW}
+
+        def accept_review(self, **kwargs):
+            assert kwargs["candidate_version_ids"] == ()
+            accepted.append(True)
+
+        def review_candidate_version_ids(self, _batch):
+            return ()
 
     controller.service = Service()
+    accepted = []
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args: "review")
     monkeypatch.setattr(QDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
     monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
+    monkeypatch.setattr(QMessageBox, "exec", lambda _dialog: 0)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda dialog: next(button for button in dialog.buttons() if button.text() == "Принять"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
 
     controller.load_review_return()
 
     qtbot.waitUntil(lambda: bool(refreshed))
     qtbot.waitUntil(lambda: not controller._background_workers)
     assert refreshed == [(controller._workspace, "project-1", "layer-1")]
+    assert accepted == [True]
+
+
+def test_corrector_return_waits_for_manager_without_acceptance_dialog(qapp, monkeypatch):
+    controller = object.__new__(DesktopController)
+    controller.shell = QWidget()
+    controller.session = SimpleNamespace(principal=object())
+    controller.service = SimpleNamespace(project_permissions=lambda *_args: set())
+    refreshed = []
+    controller._refresh_current_matrix = lambda: refreshed.append(True)
+    notices = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: notices.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, "exec", lambda *_args: (_ for _ in ()).throw(AssertionError("manager dialog shown")))
+    controller._review_return_committed(SimpleNamespace(
+        batch=SimpleNamespace(project_id="project", state=SimpleNamespace(value="awaiting_acceptance")),
+        candidate_versions=(),
+    ))
+    assert refreshed == [True]
+    assert "руководителем" in notices[0]

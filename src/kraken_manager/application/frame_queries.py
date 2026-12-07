@@ -152,6 +152,8 @@ class FrameQueryService:
                 previous = cells.get(str(item.frame_id))
                 if previous is not None:
                     version = str(previous.artifact_version_id)
+                    if status is not None and version not in (str(item.vector_version_id), str(item.image_version_id)):
+                        continue
                     if batch.state.value == "completed" and (
                         version != str(item.vector_version_id) and version not in accepted_versions
                     ):

@@ -24,6 +24,7 @@ _EVENT_TYPE_LABELS: dict[str, str] = {
     "ArtifactSeriesArchived": "Файл перенесён в архив",
     "ArtifactVersionCreated": "Создана версия файла",
     "ArtifactVersionActivated": "Выбрана версия файла",
+    "ArtifactVersionReviewConfirmed": "Версия подтверждена без изменений",
     "ExternalArtifactVersionAdded": "Добавлена версия внешнего файла",
     "NoteCreated": "Добавлена заметка",
     "NoteRevised": "Изменена заметка",
@@ -50,6 +51,10 @@ _EVENT_TYPE_LABELS: dict[str, str] = {
 }
 
 _FIELD_LABELS: dict[str, str] = {
+    "review_performer": "Исполнитель",
+    "review_base": "Выданная версия",
+    "review_result": "Результат возврата",
+    "review_versions": "Версии результата",
     "name": "Название",
     "width": "Ширина",
     "height": "Высота",
@@ -83,7 +88,6 @@ _FIELD_LABELS: dict[str, str] = {
     "body": "Текст",
     "revision": "Ревизия",
     "batch_revision": "Ревизия задания",
-    "file_count": "Файлов",
     "total_size_bytes": "Общий размер",
     "publication_sequence": "Номер публикации",
     "partial": "Частичный результат",

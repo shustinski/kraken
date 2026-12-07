@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
@@ -10,6 +10,8 @@ from kraken_agent.jobs import StagingWorkspace
 from kraken_core.plugin_protocol import PluginJobOutcome, PluginResultManifest, safe_relative_path
 from kraken_core.safe_files import open_regular_read
 from kraken_manager.domain.common import FrameId, PluginJobId
+from kraken_manager.application.ports import BlobStore
+from kraken_manager.domain.artifacts import ArtifactVersion, BlobRef
 from kraken_manager.domain.workflows import (
     PluginFrameOutcome,
     PluginFrameResultV1,
@@ -82,4 +84,25 @@ class AgentStagingResultContentReader:
                 yield chunk
 
 
-__all__ = ["AgentStagingResultContentReader", "domain_result_from_transport"]
+class ImportedResultContentReader:
+    """Read committed output versions independently of disposable Agent staging."""
+
+    def __init__(self, blobs: BlobStore, manifest: PluginResultManifestV1, versions: Sequence[ArtifactVersion]) -> None:
+        self._blobs = blobs
+        by_id = {str(version.id): version for version in versions}
+        self._references: dict[str, BlobRef] = {}
+        for output in manifest.results:
+            if output.outcome is not PluginFrameOutcome.SUCCEEDED:
+                continue
+            version = by_id.get(str(output.output_id))
+            if version is None or version.blob is None or version.sha256 != output.sha256 or output.relative_path is None:
+                raise ValueError("Plugin result does not match its committed managed version")
+            if output.relative_path in self._references:
+                raise ValueError("Plugin result contains duplicate output paths")
+            self._references[output.relative_path] = version.blob
+
+    def iter_output(self, manifest: PluginResultManifestV1, relative_path: str) -> Iterator[bytes]:
+        yield from self._blobs.iter_bytes(self._references[relative_path])
+
+
+__all__ = ["AgentStagingResultContentReader", "ImportedResultContentReader", "domain_result_from_transport"]

@@ -11,9 +11,8 @@ from kraken_manager.presentation.qt import (
 
 from kraken_hub.presentation.qt.parts.event_matches_node import (
     _confirm_server_external_path,
-    _event_payload,
-    _history_entries,
 )
+from kraken_hub.presentation.qt.parts.file_history import file_history_entries, review_performer_names
 
 
 class ShowSelectedFrameMixin:
@@ -47,7 +46,10 @@ class ShowSelectedFrameMixin:
             if not frame_id:
                 return ()
             events = self.service.history(project_id, scope_id=frame_id)
-            return _history_entries(tuple(event for event in events if frame_id in str(_event_payload(event))))
+            versions = tuple(version for _series, items in series_versions() for version in items) if events else ()
+            return file_history_entries(events, frame_id=frame_id,
+                                        versions=versions,
+                                        performer_names=review_performer_names(self.service, events))
 
         @cache
         def series_values():
@@ -59,6 +61,10 @@ class ShowSelectedFrameMixin:
                 frame_id=frame_id,
                 include_archived=True,
             )
+
+        @cache
+        def series_versions():
+            return tuple((series, self.service.artifact_versions(project_id, series.id)) for series in series_values())
 
         @cache
         def active_version(series_id):
@@ -102,12 +108,9 @@ class ShowSelectedFrameMixin:
 
         def version_rows():
             versions = []
-            series_versions = [
-                (series, self.service.artifact_versions(project_id, series.id)) for series in series_values()
-            ]
-            authors = {str(version.author_principal_id) for _, items in series_versions for version in items}
+            authors = {str(version.author_principal_id) for _, items in series_versions() for version in items}
             principals = self.service.principal_names(project_id, authors) if authors else {}
-            for series, items in series_versions:
+            for series, items in series_versions():
                 active = active_version(series.id)
                 for version in items:
                     if version.size_bytes < 1024:

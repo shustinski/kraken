@@ -30,6 +30,7 @@ from kraken_server.persistent_services_parts.layer_source_scan import _project_i
 
 
 class MutateReviewBatchMixin:
+    @guarded_storage
     def mutate_review_batch(
         self,
         project_id: str,
@@ -66,6 +67,9 @@ class MutateReviewBatchMixin:
                 value = self._cancel_review_batch(CancelReviewBatchCommand(**common))
             else:
                 raise ValidationError("Unknown review operation")
+            from kraken_server.review_archive import sync_review_archive
+
+            sync_review_archive(self, project_id, batch_id)
             return encode_model(value)
         except Exception as exc:
             self._translate_lifecycle_error(exc)
@@ -107,6 +111,9 @@ class MutateReviewBatchMixin:
                 ),
                 **scoped_kwargs,
             )
+            from kraken_server.review_archive import sync_review_archive
+
+            sync_review_archive(self, project_id, batch_id)
             return encode_model(value)
         except Exception as exc:
             self._translate_lifecycle_error(exc)
@@ -138,6 +145,7 @@ class MutateReviewBatchMixin:
             self._translate_lifecycle_error(exc)
             raise AssertionError("unreachable")
 
+    @guarded_storage
     def commit_review_return(
         self,
         project_id: str,
@@ -159,6 +167,9 @@ class MutateReviewBatchMixin:
                     source=source,
                 )
             )
+            from kraken_server.review_archive import sync_review_archive
+
+            sync_review_archive(self, project_id, batch_id)
             return encode_model(value)
         except Exception as exc:
             self._translate_lifecycle_error(exc)

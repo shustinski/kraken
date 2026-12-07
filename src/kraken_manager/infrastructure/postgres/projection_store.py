@@ -5,6 +5,7 @@ from __future__ import annotations
 from kraken_manager.domain.artifacts import select_catalog_versions
 
 import functools
+from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Iterator
@@ -693,6 +694,22 @@ class PostgresProjectionStore:
         for parent_id, payload in rows:
             versions[str(parent_id)] = decode_model(model, payload)
         return versions
+
+    def list_artifact_versions_for_series(self, series_ids: Iterable[str]) -> dict[str, tuple[Any, ...]]:
+        identifiers = tuple(dict.fromkeys(map(str, series_ids)))
+        columns = self.current.c
+        sa, _ = _sqlalchemy()
+        model = self._class("artifact_version")
+        versions: dict[str, list[Any]] = {}
+        with self._scope() as connection:
+            for offset in range(0, len(identifiers), 1000):
+                statement = sa.select(columns.parent_id, columns.payload).where(
+                    columns.kind == "artifact_version",
+                    columns.parent_id.in_(identifiers[offset:offset + 1000]),
+                ).order_by(columns.payload["created_at"].as_string(), columns.entity_id)
+                for series_id, payload in connection.execute(statement):
+                    versions.setdefault(str(series_id), []).append(decode_model(model, payload))
+        return {key: tuple(items) for key, items in versions.items()}
 
     def list_artifact_versions(
         self, series_id: Any, *, as_of: datetime | None = None

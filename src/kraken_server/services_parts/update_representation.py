@@ -141,7 +141,7 @@ class UpdateRepresentationMixin:
         scope_id: str | None = None,
         as_of: datetime | None = None,
     ) -> dict[str, Any]:
-        from kraken_manager.domain.history_scope import event_mentions, require_scope_id
+        from kraken_manager.domain.history_scope import require_scope_id, scoped_history
 
         self.get_project(project_id)
         if limit < 1 or limit > 500:
@@ -156,13 +156,14 @@ class UpdateRepresentationMixin:
         with self._lock:
             if offset >= len(self._events[project_id]):
                 return {"items": [], "next_cursor": None}
-            events = (
+            source = tuple(
                 item
                 for item in self._events[project_id]
-                if (allowed is None or item.get("event_type") in allowed)
-                and (as_of is None or datetime.fromisoformat(str(item["recorded_at"])) <= as_of)
-                and (scope_id is None or event_mentions(item, scope_id))
+                if as_of is None or datetime.fromisoformat(str(item["recorded_at"])) <= as_of
             )
+            if scope_id is not None:
+                source = scoped_history(source, scope_id)
+            events = (item for item in source if allowed is None or item.get("event_type") in allowed)
             page = [dict(item) for item in islice(events, offset, offset + limit + 1)]
         return {
             "items": page[:limit],

@@ -6,7 +6,7 @@ from kraken_manager.domain.common import (
     PluginJobId,
 )
 from kraken_manager.domain.events import ProgramSnapshot
-from kraken_manager.infrastructure.plugin.vector_workspace import remove_vector_result
+from kraken_manager.infrastructure.plugin.result_workspace import remove_plugin_result
 from kraken_server.services import CommandContext, ConflictError, NotFoundError, ValidationError
 
 from kraken_server.persistent_services_parts.layer_source_scan import _layer_id, _project_id
@@ -121,5 +121,5 @@ class AppendPipelineEventMixin:
             context=context,
         )
         if removed_job_id:
-            remove_vector_result(self.workspace_files, project_id=project_id, job_id=removed_job_id)
+            remove_plugin_result(self.workspace_files, project_id=project_id, job_id=removed_job_id)
         return result

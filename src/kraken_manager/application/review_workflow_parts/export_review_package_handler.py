@@ -35,9 +35,17 @@ class ExportReviewPackageHandler(_ReviewPackagePlanner):
         clock: Clock,
         writer: ReviewPackageWriter,
         authorization: AuthorizationPolicy | None = None,
+        *,
+        before_write: Callable[[ReviewBatch], object] | None = None,
+        prepare_readers: Callable[
+            [ReviewBatch, ReviewPackagePlan, dict[str, Callable[[], Iterator[bytes]]]],
+            dict[str, Callable[[], Iterator[bytes]]],
+        ] | None = None,
     ) -> None:
         super().__init__(uow_factory, storage_profiles, clock, authorization)
         self._writer = writer
+        self._before_write = before_write
+        self._prepare_readers = prepare_readers
 
     def __call__(self, command: ExportReviewPackageCommand, *, planned_issue: PlannedWorkIssue | None = None,
                  performers=None) -> ReviewBatch:
@@ -45,6 +53,10 @@ class ExportReviewPackageHandler(_ReviewPackagePlanner):
             batch, plan, readers = self._load_export(uow, command, planned_issue, performers)
             if plan is None or readers is None:
                 return batch
+        if self._before_write is not None and batch.state is ReviewBatchState.DRAFT:
+            self._before_write(batch)
+        if self._prepare_readers is not None and batch.state is ReviewBatchState.DRAFT:
+            readers = self._prepare_readers(batch, plan, readers)
         self._writer.write(command.destination, plan.manifest, readers)
         with self._uow_factory() as uow:
             batch, current, _readers = self._load_export(uow, command, planned_issue, performers)

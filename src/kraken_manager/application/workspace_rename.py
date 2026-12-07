@@ -16,7 +16,7 @@ class WorkspaceRenameStorage(Protocol):
 
     def stage_project(self, project_id: str, name: str) -> object: ...
 
-    def stage_layer(self, project_id: str, layer_id: str, name: str) -> object: ...
+    def stage_layer(self, project_id: str, layer_id: str, name: str, previous_name: str) -> object: ...
 
     def rollback(self, token: object) -> None: ...
 
@@ -64,7 +64,7 @@ class RenameWorkspaceHandler(_LifecycleHandler):
             ):
                 raise ConflictError("Нельзя переименовать объект, пока выполняются задания.")
         token = (
-            self._storage.stage_layer(str(project.id), layer_id, name)
+            self._storage.stage_layer(str(project.id), layer_id, name, entity.name)
             if self._layer
             else self._storage.stage_project(str(project.id), name)
         )

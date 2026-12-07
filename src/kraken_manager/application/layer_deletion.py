@@ -21,11 +21,11 @@ class StagedLayerDeletion:
 class LayerDeletionStorage(Protocol):
     def lock(self, project_id: str) -> ContextManager[None]: ...
 
-    def is_bound(self, project_id: str, layer_id: str) -> bool: ...
+    def is_bound(self, project_id: str, layer_id: str, layer_name: str) -> bool: ...
 
     def has_running_runs(self, project_id: str, layer_id: str) -> bool: ...
 
-    def stage(self, project_id: str, layer_id: str, delete_id: str) -> StagedLayerDeletion: ...
+    def stage(self, project_id: str, layer_id: str, delete_id: str, layer_name: str) -> StagedLayerDeletion: ...
 
     def rollback(self, stage: StagedLayerDeletion) -> None: ...
 
@@ -64,7 +64,7 @@ class DeleteLayerHandler(_LifecycleHandler):
                     raise ConflictError("Archived project or layer is read-only")
                 if layer.revision != command.expected_revision:
                     raise ConflictError("Layer revision changed")
-            bound = self._storage.is_bound(str(project.id), str(layer.id))
+            bound = self._storage.is_bound(str(project.id), str(layer.id), layer.name)
             audit_written = bool(
                 uow.event_store.find_by_idempotency_key(project.id, f"delete-layer:{delete_id}:files")
             )
@@ -75,7 +75,7 @@ class DeleteLayerHandler(_LifecycleHandler):
             ):
                 raise ConflictError("Layer has an active plugin job")
         # A catalog layer has no two-root binding. Its journal still has to close.
-        stage = self._storage.stage(str(project.id), str(layer.id), delete_id) if bound else None
+        stage = self._storage.stage(str(project.id), str(layer.id), delete_id, layer.name) if bound else None
         try:
             archived = self._archive(
                 ArchiveLayerCommand(

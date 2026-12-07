@@ -9,8 +9,10 @@ from kraken_manager.application.ports import (
     UnitOfWork,
 )
 from kraken_manager.domain.common import ReviewBatchId
+from kraken_manager.domain.project import RepresentationKind, primary_cif
 from kraken_manager.domain.workflows import (
     ReviewBatch,
+    ReviewBatchState,
     ReviewPackageFileV1,
     ReviewPackageManifestV1,
 )
@@ -32,6 +34,7 @@ class _ReviewPackagePlanner(_ReviewHandler):
         readers: dict[str, Callable[[], Iterator[bytes]]] = {}
         issues: list[str] = []
         total_size = 0
+        selected = primary_cif(uow.projections.list_representations(batch.layer_id, kind=RepresentationKind.VECTOR))
         coordinates = {
             coordinate.frame_id(batch.project_id): coordinate
             for coordinate in batch.selection.iter_coordinates()
@@ -49,7 +52,7 @@ class _ReviewPackagePlanner(_ReviewHandler):
                 if role == "vector" and version.sha256 != item.vector_sha256:
                     issues.append(f"Vector hash snapshot differs for frame {item.frame_id}")
                     continue
-                if role == "vector":
+                if role == "vector" and batch.state is ReviewBatchState.DRAFT:
                     series = uow.projections.get_artifact_series(version.series_id)
                     active = (
                         None
@@ -58,6 +61,9 @@ class _ReviewPackagePlanner(_ReviewHandler):
                     )
                     if active is None or active.id != version.id:
                         issues.append(f"Vector base is no longer active for frame {item.frame_id}")
+                        continue
+                    if selected is None or series.representation_id != selected.id:
+                        issues.append("Review CIF set is no longer current; create a new review from the current set")
                         continue
                 if version.blob is None:
                     issues.append(f"External {role} file cannot be placed into a review package: {version.filename}")

@@ -15,7 +15,7 @@ from kraken_manager.domain.identity import (
 from kraken_manager.infrastructure.filesystem import (
     FilesystemEventStore,
 )
-from kraken_manager.infrastructure.plugin.vector_workspace import remove_vector_result
+from kraken_manager.infrastructure.plugin.result_workspace import remove_plugin_result
 
 
 class RemoveLayerPipelineActionMixin:
@@ -74,7 +74,7 @@ class RemoveLayerPipelineActionMixin:
         )
         if prior is not None:
             if job_id:
-                remove_vector_result(self.workspace_files, project_id=str(project.id), job_id=job_id)
+                remove_plugin_result(self.workspace_files, project_id=str(project.id), job_id=job_id)
             return prior
         stream_id = f"layer-pipeline:{layer_id}"
         store = FilesystemEventStore(self.catalog_root, str(project.id))
@@ -99,5 +99,5 @@ class RemoveLayerPipelineActionMixin:
             archive_removed_job_outputs(uow, event)
             uow.commit()
         if job_id:
-            remove_vector_result(self.workspace_files, project_id=str(project.id), job_id=job_id)
+            remove_plugin_result(self.workspace_files, project_id=str(project.id), job_id=job_id)
         return event

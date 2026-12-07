@@ -219,12 +219,37 @@ class CallMixin:
                     }
                 )
 
+            candidate_by_path = {
+                str(item["relative_path"]).casefold(): item["version_id"]
+                for item in candidate_files
+            }
+            confirmed_files: list[dict[str, object]] = []
+            for comparison in plan.report.items:
+                if comparison.status not in {
+                    ReviewFileStatus.UNCHANGED,
+                    ReviewFileStatus.CHANGED,
+                    ReviewFileStatus.STALE_BASE_CONFLICT,
+                }:
+                    continue
+                base = uow.projections.get_artifact_version(comparison.expected_version_id)
+                if base is None:
+                    raise ConflictError("The review base version no longer exists")
+                confirmed_files.append({
+                    "frame_id": comparison.frame_id,
+                    "series_id": base.series_id,
+                    "base_version_id": base.id,
+                    "version_id": candidate_by_path.get(comparison.relative_path.casefold(), base.id),
+                    "returned_sha256": comparison.returned_sha256,
+                    "relative_path": comparison.relative_path,
+                    "unchanged": comparison.returned_sha256 == comparison.expected_sha256,
+                })
+
             statuses = {item.status for item in plan.report.items}
             returned = batch.register_return(
                 has_missing=ReviewFileStatus.MISSING in statuses,
-                has_changed=bool(
-                    statuses & {ReviewFileStatus.CHANGED, ReviewFileStatus.STALE_BASE_CONFLICT}
-                ),
+                # Every returned frame requires the manager's acceptance,
+                # including an explicit confirmation without changed bytes.
+                has_changed=bool(confirmed_files),
                 at=now,
             )
             event = EventEnvelope.create(
@@ -242,6 +267,7 @@ class CallMixin:
                     "comparisons": [_comparison_payload(item) for item in plan.report.items],
                     "candidate_version_ids": [item.id for item in candidates],
                     "candidate_files": candidate_files,
+                    "confirmed_files": confirmed_files,
                     "quarantined_extras": quarantined_extras,
                 },
                 actor=ActorSnapshot.from_principal(command.context.actor),

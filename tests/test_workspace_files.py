@@ -433,17 +433,51 @@ def test_managed_deletion_moves_to_trash_and_can_roll_back(tmp_path: Path) -> No
     )
     service.registry.save_layer("project-1", binding)
 
+    archive = Path(project.derived_project_dir) / "vectors" / "Metal"
+    archive.mkdir(parents=True)
+    (archive / "version.cif").write_bytes(b"checked")
+    from kraken_manager.infrastructure.workspace_rename import FilesystemWorkspaceRenameStorage
+
+    rename = FilesystemWorkspaceRenameStorage(service)
+    renamed = rename.stage_layer("project-1", binding.layer_id, "Metal 2", previous_name=binding.layer_name)
+    assert (archive.parent / "Metal 2" / "version.cif").read_bytes() == b"checked"
+    rename.rollback(renamed)
+
     stage = service.stage_layer_deletion(
         project=project,
         binding=binding,
         delete_id="delete-1",
     )
     assert not Path(binding.image_directory).exists()
+    assert not archive.exists()
     assert any(path.exists() for _source, path in stage.moves)
 
     service.rollback_layer_deletion(stage)
     assert Path(binding.image_directory).is_dir()
+    assert (archive / "version.cif").read_bytes() == b"checked"
     assert not any(path.exists() for path in stage.trash_roots)
+
+
+def test_catalog_only_layer_vector_archive_follows_rename_and_deletion(tmp_path: Path) -> None:
+    from kraken_manager.infrastructure.layer_deletion import WorkspaceLayerDeletionStorage
+    from kraken_manager.infrastructure.workspace_rename import FilesystemWorkspaceRenameStorage
+
+    source, derived = _roots(tmp_path)
+    service = _service(tmp_path)
+    project = service.create_project(project_id="project", project_name="Chip", source_root=source, derived_root=derived)
+    archive = Path(project.derived_project_dir) / "vectors" / "Metal"
+    archive.mkdir(parents=True)
+    (archive / "checked.cif").write_bytes(b"accepted")
+    renames = FilesystemWorkspaceRenameStorage(service)
+    stage = renames.stage_layer("project", "layer", "Metal 2", previous_name="Metal")
+    assert (archive.parent / "Metal 2" / "checked.cif").is_file()
+    renames.rollback(stage)
+    deletion = WorkspaceLayerDeletionStorage(service)
+    assert deletion.is_bound("project", "layer", "Metal")
+    stage = deletion.stage("project", "layer", "delete-1", "Metal")
+    assert not archive.exists()
+    deletion.rollback(stage)
+    assert (archive / "checked.cif").read_bytes() == b"accepted"
 
 
 def test_headless_run_failure_is_persisted_with_error_provenance(

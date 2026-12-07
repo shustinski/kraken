@@ -616,9 +616,63 @@ class PostgresEventStore:
         if stream_id is not None:
             statement = statement.where(self.events.c.stream_id == stream_id)
         if scope_id:
-            statement = statement.where(sa.or_(
+            # Older review lifecycle events only carry the batch ID. Resolve
+            # membership through its immutable creation snapshot, also for a
+            # file series whose ID is not present in that snapshot.
+            created = self.events.alias("review_created")
+            version = self.events.alias("review_file_version")
+            series_stream = f"artifact-series:{scope_id}"
+            with self._scope() as connection:
+                is_series = connection.execute(sa.select(self.events.c.position).where(
+                    self.events.c.project_id == str(project_id),
+                    self.events.c.stream_id == series_stream,
+                ).limit(1)).first() is not None
+            version_scope = version.c.stream_id == series_stream if is_series else sa.or_(
+                version.c.stream_id.contains(scope_id), sa.cast(version.c.payload, sa.Text).contains(scope_id)
+            )
+            version_match = sa.select(version.c.position).where(
+                version.c.project_id == str(project_id),
+                version.c.event_type == "ArtifactVersionCreated",
+                version_scope,
+                sa.cast(created.c.payload, sa.Text).contains(version.c.payload["artifact_version_id"].as_string()),
+            )
+            if as_of is not None:
+                version_match = version_match.where(version.c.recorded_at <= as_of)
+            related_batches = sa.select(created.c.payload["review_batch_id"].as_string()).where(
+                created.c.project_id == str(project_id),
+                created.c.event_type == "ReviewBatchCreated",
+                sa.or_(
+                    sa.cast(created.c.payload, sa.Text).contains(scope_id),
+                    version_match.exists(),
+                ),
+            )
+            if as_of is not None:
+                related_batches = related_batches.where(created.c.recorded_at <= as_of)
+            direct_match = sa.or_(
                 self.events.c.stream_id.contains(scope_id),
                 sa.cast(self.events.c.payload, sa.Text).contains(scope_id),
+            )
+            if is_series:
+                # Artifact events belong to their exact series stream. CASE
+                # avoids fetching/serializing every other file's provenance;
+                # generic references from other domains still match as before.
+                artifact_events = (
+                    "ArtifactSeriesCreated", "ArtifactSeriesRenamed", "ArtifactSeriesArchived",
+                    "ArtifactVersionCreated", "ArtifactVersionActivated", "ExternalArtifactVersionAdded",
+                    "ArtifactVersionReviewConfirmed",
+                )
+                direct_match = sa.case(
+                    (self.events.c.stream_id == series_stream, True),
+                    (self.events.c.event_type.in_(artifact_events), False),
+                    else_=direct_match,
+                )
+            statement = statement.where(sa.or_(
+                direct_match,
+                sa.case(
+                    (self.events.c.event_type.startswith("Review"),
+                     self.events.c.payload["review_batch_id"].as_string().in_(related_batches)),
+                    else_=False,
+                ),
             ))
         if as_of is not None:
             statement = statement.where(self.events.c.recorded_at <= as_of)

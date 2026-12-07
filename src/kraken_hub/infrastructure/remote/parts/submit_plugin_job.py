@@ -179,8 +179,6 @@ class SubmitPluginJobMixin:
     def history(
         self, project_id: object, *, as_of: datetime | None = None, event_types=None, scope_id: str | None = None
     ) -> tuple[object, ...]:
-        from kraken_manager.domain.history_scope import event_mentions
-
         selected = None if event_types is None else tuple(event_types)
         if selected == ():
             return ()
@@ -190,7 +188,6 @@ class SubmitPluginJobMixin:
             event for event in events
             if (as_of is None or event.recorded_at <= as_of)
             and (allowed is None or event.event_type in allowed)
-            and (scope_id is None or event_mentions(event, scope_id))
         )
 
     def history_since(self, project_id: object, position: int, *, scope_id: str | None = None) -> tuple[object, ...]:

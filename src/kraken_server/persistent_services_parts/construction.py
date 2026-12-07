@@ -33,6 +33,24 @@ class ConstructionMixin:
         try:
             command = decode_user_project_command(project_id, payload, self._application_context(context))
             result = self.commands.execute(command)
+            from kraken_manager.application.dto import (
+                ActivateRepresentationCommand, ArchiveRepresentationCommand,
+                CreateRepresentationCommand, DeactivateRepresentationCommand,
+                ActivateArtifactVersionCommand, AddExternalArtifactVersionCommand,
+                ArchiveArtifactSeriesCommand,
+            )
+            if isinstance(command, (ActivateRepresentationCommand, ArchiveRepresentationCommand,
+                                    CreateRepresentationCommand, DeactivateRepresentationCommand)):
+                if result.kind.value == "vector":
+                    from kraken_server.vector_sets import synchronize_vector_layer
+
+                    synchronize_vector_layer(self, str(project_id), str(command.layer_id),
+                                             representation_id=str(result.id))
+            elif isinstance(command, (ActivateArtifactVersionCommand, AddExternalArtifactVersionCommand,
+                                      ArchiveArtifactSeriesCommand)):
+                from kraken_server.vector_sets import synchronize_vector_series
+
+                synchronize_vector_series(self, str(project_id), str(command.series_id))
             return encode_project_command_result(command, result)
         except Exception as exc:
             self._translate_lifecycle_error(exc)
@@ -118,6 +136,8 @@ class ConstructionMixin:
         self._accept_review = self.commands.execute
         self._request_review_changes = self.commands.execute
         self._cancel_review_batch = self.commands.execute
+        from kraken_server.vector_sets import current_review_readers, synchronize_vector_layer
+
         self._export_review_package = (
             None
             if review_key_pair is None
@@ -126,6 +146,10 @@ class ConstructionMixin:
                 self.profiles,
                 SystemClock(),
                 ReviewPackageWriter(review_key_pair.private_key),
+                before_write=lambda batch: synchronize_vector_layer(
+                    self, str(batch.project_id), str(batch.layer_id)
+                ),
+                prepare_readers=lambda batch, plan, readers: current_review_readers(self, batch, plan, readers),
             )
         )
         self._dry_run_review_return = (

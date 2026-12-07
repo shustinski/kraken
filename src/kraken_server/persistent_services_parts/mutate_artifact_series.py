@@ -60,6 +60,9 @@ class MutateArtifactSeriesMixin:
                     ),
                 )
             )
+            from kraken_server.vector_sets import synchronize_vector_series
+
+            synchronize_vector_series(self, project_id, series_id)
             return encode_model(value)
         except Exception as exc:
             self._translate_lifecycle_error(exc)
@@ -104,6 +107,9 @@ class MutateArtifactSeriesMixin:
                 )
             else:
                 raise ValidationError("Exactly one artifact-series operation is required")
+            from kraken_server.vector_sets import synchronize_vector_series
+
+            synchronize_vector_series(self, project_id, series_id)
             return encode_model(value)
         except Exception as exc:
             self._translate_lifecycle_error(exc)

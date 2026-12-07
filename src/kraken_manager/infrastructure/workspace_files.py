@@ -14,7 +14,7 @@ from threading import Event, Lock
 from typing import Any, Callable
 from uuid import uuid4
 
-from kraken_core.safe_files import replace_atomic_with_retry
+from kraken_core.safe_files import contained_path, replace_atomic_with_retry
 from kraken_manager.workspace import (
     DerivedRun,
     DerivedRunKind,
@@ -510,13 +510,15 @@ class WorkspaceFileService:
         self,
         *,
         project: ProjectWorkspaceBinding,
-        binding: LayerFileBinding,
+        binding: LayerFileBinding | None,
         delete_id: str,
+        layer_name: str = "",
     ) -> LayerDeletionStage:
         source_root = Path(project.source_project_dir).resolve(strict=True)
         derived_root = Path(project.derived_project_dir).resolve(strict=True)
+        name = binding.layer_name if binding is not None else layer_name
         candidates: list[tuple[Path, Path]] = []
-        if binding.mode is LayerSourceMode.MANAGED_COPY:
+        if binding is not None and binding.mode is LayerSourceMode.MANAGED_COPY:
             for value in (
                 binding.image_directory,
                 binding.ssc_directory,
@@ -529,21 +531,12 @@ class WorkspaceFileService:
                 source = _contained(owned_root, Path(value))
                 relative = source.relative_to(owned_root)
                 candidates.append((source, owned_root / "_trash" / delete_id / relative))
-        for kind in DerivedRunKind:
-            source = _contained(
-                derived_root,
-                derived_root / kind.value / binding.layer_name,
-            )
-            candidates.append(
-                (
-                    source,
-                    derived_root
-                    / "_trash"
-                    / delete_id
-                    / kind.value
-                    / binding.layer_name,
-                )
-            )
+        categories = ["vectors", *(kind.value for kind in DerivedRunKind)]
+        for category in categories:
+            candidates.append((
+                contained_path(derived_root, (category, name)),
+                contained_path(derived_root, ("_trash", delete_id, category, name)),
+            ))
 
         moved: list[tuple[Path, Path]] = []
         try:

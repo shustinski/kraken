@@ -1,6 +1,6 @@
 """persistent_services: layer source scan."""
 from __future__ import annotations
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
 from kraken_manager.application.dto import (
@@ -38,13 +38,15 @@ class SystemClock:
         return datetime.now(UTC)
 
 class _AgentBlobResultReader:
-    def __init__(self, blobs: Any, references: Mapping[str, Any]) -> None:
+    def __init__(self, blobs: Any, references: Mapping[str, Any] | Callable[[], Mapping[str, Any]]) -> None:
         self.blobs = blobs
-        self.references = dict(references)
+        self.references = references if callable(references) else dict(references)
 
     def iter_output(self, manifest: Any, relative_path: str) -> Iterator[bytes]:
         del manifest
         normalized = safe_relative_path(relative_path)
+        if callable(self.references):
+            self.references = dict(self.references())
         reference = self.references.get(normalized)
         if reference is None:
             raise FileNotFoundError(f"Agent output was not uploaded: {normalized}")

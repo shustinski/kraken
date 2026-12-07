@@ -120,6 +120,9 @@ class ExportReviewBatchMixin:
                 version = self.artifact_version(batch.project_id, value)
                 if version is not None:
                     latest_by_series[str(version.series_id)] = version.id
+            for item in event.payload.get("confirmed_files", ()):
+                if item["version_id"] == item["base_version_id"]:
+                    latest_by_series.pop(str(item["series_id"]), None)
         return tuple(latest_by_series[key] for key in sorted(latest_by_series))
 
     def export_review_batch(

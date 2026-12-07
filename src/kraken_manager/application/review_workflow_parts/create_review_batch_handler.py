@@ -133,7 +133,7 @@ class CreateReviewBatchHandler(_ReviewHandler):
                 project_id=project.id,
                 revision=next_layer.revision,
                 event_type="ReviewBatchCreated",
-                payload={**_batch_payload(batch),
+                payload={**_batch_payload(batch), "assignee_name": performer.name,
                          **({"work_reference": str(planned_issue.reference)} if planned_issue is not None else {})},
                 actor=ActorSnapshot.from_principal(command.context.actor),
                 recorded_at=now,
@@ -155,6 +155,9 @@ class CreateReviewBatchHandler(_ReviewHandler):
         vector = uow.projections.get_artifact_version(item.vector_version_id)
         if vector is None or vector.sha256 != item.vector_sha256:
             raise ConflictError("Review vector version is missing or its hash snapshot differs")
+        active = uow.projections.get_active_artifact_version(vector.series_id)
+        if active is None or active.id != vector.id:
+            raise ConflictError("Review vector base is no longer active")
         series = uow.projections.get_artifact_series(vector.series_id)
         if (
             series is None

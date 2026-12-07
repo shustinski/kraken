@@ -145,3 +145,6 @@ def test_large_batch_is_bounded_and_reads_new_heads(tmp_path, monkeypatch):
     expected[str(series[0].id)] = new
     assert projection.list_active_artifact_versions(identifiers) == expected
     assert projection.list_active_artifact_versions(()) == {}
+    history = projection.list_artifact_versions_for_series(iter(identifiers + identifiers))
+    assert history[str(series[0].id)] == (old, new)
+    assert set(history) == set(expected)

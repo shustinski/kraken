@@ -36,7 +36,10 @@ from kraken_manager.infrastructure.plugin import (
     AgentStagingResultContentReader,
     domain_result_from_transport,
 )
-from kraken_manager.infrastructure.plugin.vector_workspace import materialize_vector_result
+from kraken_manager.infrastructure.plugin.result_workspace import MATERIALIZED_RESULT_CAPABILITIES, materialize_plugin_result
+from kraken_manager.domain.project import StructureState
+from kraken_manager.infrastructure.plugin.result_reader import ImportedResultContentReader
+from kraken_manager.application.use_cases import _blob_store
 
 
 class ImportAgentResultMixin:
@@ -119,17 +122,20 @@ class ImportAgentResultMixin:
             )
         )
         if (
-            source_job.capability == "frames.vectorize.v1"
+            source_job.capability in MATERIALIZED_RESULT_CAPABILITIES
+            and result.versions
             and not result.requires_partial_confirmation
             and not result.awaiting_authorization
         ):
             layer = self._projection(source_job.project_id).get_layer(source_job.layer_id)
             if layer is None:
                 raise ValueError("Plugin job layer was not found")
-            materialize_vector_result(
-                self.workspace_files, job=source_job, layer_name=layer.name,
-                manifest=manifest, reader=reader,
-            )
+            if layer.state is not StructureState.ARCHIVED:
+                materialize_plugin_result(
+                    self.workspace_files, job=source_job, layer_name=layer.name,
+                    manifest=manifest,
+                    reader=ImportedResultContentReader(_blob_store(self._uow(str(source_job.project_id))), manifest, result.versions),
+                )
         if publication is None:
             return result
         job = result.job

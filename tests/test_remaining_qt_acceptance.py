@@ -312,10 +312,13 @@ def test_review_return_preview_import_accept_and_reopen(qtbot, tmp_path, monkeyp
 
     def decisions():
         dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, QDialog) and dialog.windowTitle() == "Предварительная проверка":
+            import_preview(dialog)
+            return
         if not isinstance(dialog, QMessageBox):
             return
         notices.append(dialog.windowTitle())
-        if dialog.windowTitle() == "Изменённые файлы загружены":
+        if dialog.windowTitle() == "Проверенные файлы загружены":
             button = next(b for b in dialog.buttons() if b.text() == "Принять")
             QTest.mouseClick(button, Qt.MouseButton.LeftButton)
         elif dialog.windowTitle() == "Подтверждение":
@@ -330,13 +333,14 @@ def test_review_return_preview_import_accept_and_reopen(qtbot, tmp_path, monkeyp
         assert dialog.windowTitle() == "Предварительная проверка"
         table = dialog.findChild(QTableWidget)
         assert table.item(0, 1).text() == "Изменён"
-        button = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Загрузить изменённые файлы")
+        button = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Подтвердить возврат проверенных файлов")
         assert button.isEnabled()
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
 
     try:
-        modal_action(qtbot, controller.load_review_return, QDialog, import_preview)
-        assert notices == ["Изменённые файлы загружены", "Подтверждение"]
+        controller.load_review_return()
+        qtbot.waitUntil(lambda: len(notices) >= 2 and not controller._background_workers, timeout=10000)
+        assert notices == ["Проверенные файлы загружены", "Подтверждение"]
         reopened = EmbeddedProjectService(service.data_dir)
         assert next(b for b in reopened.review_batches() if b.id == batch.id).state.value == "completed"
         cell = next(c for c in reopened.frame_cells(project.id, layer.id, vectors.id) if c.x == 1)

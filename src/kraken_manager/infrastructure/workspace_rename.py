@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from kraken_core.safe_files import is_link_or_reparse
+from kraken_core.safe_files import contained_path, is_link_or_reparse
 from kraken_manager.workspace import DerivedRunKind, LayerSourceMode, validate_workspace_name
 
 
@@ -17,6 +17,7 @@ class WorkspaceRenameStage:
     runs: tuple = ()
     moves: list = field(default_factory=list)
     changed_workspace: object = None
+    plugin_result_directories: dict[str, str] = field(default_factory=dict)
 
 
 class FilesystemWorkspaceRenameStorage:
@@ -108,17 +109,29 @@ class FilesystemWorkspaceRenameStorage:
             self.rollback(stage)
             raise
 
-    def stage_layer(self, project_id, layer_id, name):
+    def stage_layer(self, project_id, layer_id, name, previous_name: str):
         name = validate_workspace_name(name, field_name="Название слоя")
         registry = None if self._files is None else self._files.registry
         binding = None if registry is None else registry.get_layer(project_id, layer_id)
         workspace = None if registry is None else registry.get_project(project_id)
         stage = WorkspaceRenameStage(project_id)
-        if binding is None or workspace is None:
+        if workspace is None:
             return stage
+        moves = [(
+            contained_path(workspace.derived_project_dir, (category, previous_name)),
+            contained_path(workspace.derived_project_dir, (category, name)),
+        ) for category in ("vectors", *(kind.value for kind in DerivedRunKind))]
+        stage.plugin_result_directories = registry.plugin_result_directories(project_id)
+        if binding is None:
+            try:
+                self._move(stage, moves)
+                self._remap_plugin_results(stage, workspace)
+                return stage
+            except Exception:
+                self.rollback(stage)
+                raise
         stage.layers = (binding,)
         stage.runs = registry.list_runs(project_id, layer_id)
-        moves = []
         updated = replace(binding, layer_name=name)
         if binding.mode is LayerSourceMode.MANAGED_COPY:
             roots = (Path(workspace.source_project_dir).resolve(), Path(workspace.derived_project_dir).resolve())
@@ -133,19 +146,25 @@ class FilesystemWorkspaceRenameStorage:
                     raise ValueError("Layer path is outside the project workspace")
                 moves.append((old, new))
                 changes[field_name] = str(new)
-            moves.extend(
-                (roots[1] / kind.value / binding.layer_name, roots[1] / kind.value / name) for kind in DerivedRunKind
-            )
             updated = replace(updated, **changes)
         try:
             self._move(stage, moves)
             registry.save_layer(project_id, updated)
             for run in stage.runs:
                 registry.save_run(project_id, replace(run, path=self._remap(run.path, moves)))
+            self._remap_plugin_results(stage, workspace)
             return stage
         except Exception:
             self.rollback(stage)
             raise
+
+    def _remap_plugin_results(self, stage, workspace):
+        root = Path(workspace.derived_project_dir)
+        for job_id, relative in stage.plugin_result_directories.items():
+            source = contained_path(root, Path(relative).parts)
+            changed = Path(self._remap(str(source), stage.moves)).relative_to(root)
+            if str(changed) != relative:
+                self._files.registry.save_plugin_result_directory(stage.project_id, job_id, str(changed))
 
     def rollback(self, stage):
         if self._files is None:
@@ -160,6 +179,8 @@ class FilesystemWorkspaceRenameStorage:
             registry.save_layer(stage.project_id, binding)
         for run in stage.runs:
             registry.save_run(stage.project_id, run)
+        for job_id, relative in stage.plugin_result_directories.items():
+            registry.save_plugin_result_directory(stage.project_id, job_id, relative)
 
     def complete(self, stage):
         if stage.changed_workspace is not None and self._project_changed is not None:

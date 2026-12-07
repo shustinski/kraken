@@ -203,4 +203,7 @@ class ReviewReturnPreflightMixin:
                 version = projection.get_artifact_version(identifier)
                 if version is not None:
                     latest_by_series[str(version.series_id)] = identifier
+            for item in event.payload.get("confirmed_files", ()):
+                if item["version_id"] == item["base_version_id"]:
+                    latest_by_series.pop(str(item["series_id"]), None)
         return tuple(latest_by_series[key] for key in sorted(latest_by_series))

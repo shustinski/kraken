@@ -210,17 +210,14 @@ def _my_work_panel(
 
     def accept(batch) -> None:
         identifiers = service.review_candidate_version_ids(batch)
-        if not identifiers:
-            QMessageBox.information(
-                host,
-                "Нет файлов для подтверждения",
-                "Для этого задания нет файлов, ожидающих подтверждения.",
-            )
-            return
+        question = (
+            f"Принять проверку и использовать исправленные файлы ({len(identifiers)})?"
+            if identifiers else "Принять проверку без изменений в файлах?"
+        )
         if QMessageBox.question(
             host,
             "Принять результат",
-            f"Использовать загруженные файлы как текущие ({len(identifiers)})?",
+            question,
         ) != QMessageBox.StandardButton.Yes:
             return
         try:

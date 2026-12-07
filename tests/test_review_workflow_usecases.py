@@ -416,6 +416,137 @@ class Fixture:
 
 
 class ReviewWorkflowTests(unittest.TestCase):
+    def test_issued_package_reexport_keeps_original_snapshot_after_newer_active(self):
+        fixture = Fixture()
+        batch = fixture.create_batch()
+        writer = Writer()
+        issued = ExportReviewPackageHandler(fixture.factory, fixture.profiles, fixture.clock, writer)(
+            ExportReviewPackageCommand(
+                fixture.context(fixture.manager, "issue"), fixture.project.id, batch.id, 0, "usb"
+            )
+        )
+        base = fixture.projections.get_artifact_version(fixture.items[0].vector_version_id)
+        newer = ArtifactVersion.managed(
+            series_id=base.series_id, blob=fixture.blobs.put((b"newer",)).blob,
+            filename=base.filename, media_type=base.media_type,
+            author_principal_id=fixture.manager.id, created_at=NOW, parent_version_id=base.id,
+        )
+        fixture.projections.save_artifact_version(newer, activate=True)
+        repeated = Writer()
+        ExportReviewPackageHandler(fixture.factory, fixture.profiles, fixture.clock, repeated)(
+            ExportReviewPackageCommand(
+                fixture.context(fixture.manager, "reexport"), fixture.project.id,
+                batch.id, issued.revision, "usb2",
+            )
+        )
+        self.assertEqual(repeated.files, writer.files)
+
+    def test_reverted_return_supersedes_old_candidate_in_acceptance_and_lookup(self):
+        from types import SimpleNamespace
+        from kraken_hub.composition.parts.review_return_preflight import ReviewReturnPreflightMixin
+        from kraken_hub.infrastructure.remote.parts.export_review_batch import ExportReviewBatchMixin
+
+        fixture = Fixture()
+        batch = fixture.create_batch(count=2)
+        writer = Writer()
+        ExportReviewPackageHandler(fixture.factory, fixture.profiles, fixture.clock, writer)(
+            ExportReviewPackageCommand(
+                fixture.context(fixture.manager, "issue"), fixture.project.id, batch.id, 0, "usb"
+            )
+        )
+        partial = {next(iter(writer.files)): b"temporary correction"}
+        for revision, files in ((1, partial), (2, writer.files)):
+            returned = CommitReviewReturnHandler(
+                fixture.factory, fixture.profiles, fixture.clock, Reader(writer.manifest, files),
+            )(
+                CommitReviewReturnCommand(
+                    fixture.context(fixture.reviewer, f"return-{revision}"),
+                    fixture.project.id, batch.id, revision, "usb",
+                )
+            )
+        service = SimpleNamespace(
+            _projection=lambda project_id: fixture.projections,
+            history=lambda *args, **kwargs: fixture.events.all,
+            artifact_version=lambda project_id, version_id: fixture.projections.get_artifact_version(version_id),
+        )
+        self.assertEqual(ReviewReturnPreflightMixin.review_candidate_version_ids(service, batch), ())
+        self.assertEqual(ExportReviewBatchMixin.review_candidate_version_ids(service, batch), ())
+        accepted = AcceptReviewHandler(fixture.factory, fixture.profiles, fixture.clock)(
+            AcceptReviewCommand(
+                fixture.context(fixture.manager, "accept"), fixture.project.id,
+                batch.id, returned.batch.revision, (),
+            )
+        )
+        self.assertIs(accepted.state, ReviewBatchState.COMPLETED)
+        self.assertEqual(set(fixture.events.all[-1].payload["confirmed_version_ids"]),
+                         {item.vector_version_id for item in fixture.items})
+
+    def test_export_materialization_failure_does_not_issue_or_write(self):
+        fixture = Fixture()
+        batch = fixture.create_batch()
+        writer = Writer()
+        def failed_materialization(batch):
+            raise OSError("Current CIF integrity failure")
+        with self.assertRaisesRegex(OSError, "integrity"):
+            ExportReviewPackageHandler(
+                fixture.factory, fixture.profiles, fixture.clock, writer,
+                before_write=failed_materialization,
+            )(
+                ExportReviewPackageCommand(
+                    fixture.context(fixture.manager, "issue"), fixture.project.id, batch.id, 0, "usb"
+                )
+            )
+        self.assertIsNone(writer.manifest)
+        self.assertIs(fixture.projections.get_review_batch(batch.id).state, ReviewBatchState.DRAFT)
+
+    def test_creation_rejects_a_stale_version_snapshot(self):
+        fixture = Fixture()
+        base = fixture.projections.get_artifact_version(fixture.items[0].vector_version_id)
+        newer = ArtifactVersion.managed(
+            series_id=base.series_id, blob=fixture.blobs.put((b"newer",)).blob,
+            filename=base.filename, media_type=base.media_type,
+            author_principal_id=fixture.manager.id, created_at=NOW, parent_version_id=base.id,
+        )
+        fixture.projections.save_artifact_version(newer, activate=True)
+        with self.assertRaisesRegex(ConflictError, "no longer active"):
+            fixture.create_batch()
+
+    def test_repeat_issue_uses_accepted_version(self):
+        fixture = Fixture()
+        batch = fixture.create_batch()
+        writer = Writer()
+        ExportReviewPackageHandler(fixture.factory, fixture.profiles, fixture.clock, writer)(
+            ExportReviewPackageCommand(
+                fixture.context(fixture.manager, "issue"), fixture.project.id, batch.id, 0, "usb"
+            )
+        )
+        returned = CommitReviewReturnHandler(
+            fixture.factory, fixture.profiles, fixture.clock,
+            Reader(writer.manifest, {next(iter(writer.files)): b"accepted correction"}),
+        )(
+            CommitReviewReturnCommand(
+                fixture.context(fixture.reviewer, "return"), fixture.project.id, batch.id, 1, "usb"
+            )
+        )
+        candidate = returned.candidate_versions[0]
+        AcceptReviewHandler(fixture.factory, fixture.profiles, fixture.clock)(
+            AcceptReviewCommand(
+                fixture.context(fixture.manager, "accept"), fixture.project.id,
+                batch.id, returned.batch.revision, (candidate.id,),
+            )
+        )
+        fixture.items[0] = replace(fixture.items[0], vector_version_id=candidate.id, vector_sha256=candidate.sha256)
+        repeat = fixture.create_batch(key="repeat")
+        repeated_writer = Writer()
+        ExportReviewPackageHandler(fixture.factory, fixture.profiles, fixture.clock, repeated_writer)(
+            ExportReviewPackageCommand(
+                fixture.context(fixture.manager, "issue-repeat"), fixture.project.id, repeat.id, 0, "usb2"
+            )
+        )
+        self.assertNotEqual(batch.id, repeat.id)
+        self.assertEqual(next(iter(repeated_writer.files.values())), b"accepted correction")
+        self.assertEqual(repeated_writer.manifest.files[0].artifact_version_id, candidate.id)
+
     def test_create_rejects_overlapping_active_vector_version(self):
         fixture = Fixture()
         fixture.create_batch()
@@ -662,6 +793,50 @@ class ReviewWorkflowTests(unittest.TestCase):
         self.assertEqual(len(result.candidate_versions), 1)
         self.assertEqual(result.candidate_versions[0].sha256, base.sha256)
         self.assertEqual(fixture.projections.get_active_artifact_version(base.series_id).id, newer.id)
+
+        with self.assertRaisesRegex(ConflictError, "no longer active"):
+            AcceptReviewHandler(fixture.factory, fixture.profiles, fixture.clock)(
+                AcceptReviewCommand(
+                    fixture.context(fixture.manager, "accept-stale"),
+                    fixture.project.id,
+                    batch.id,
+                    result.batch.revision,
+                    (result.candidate_versions[0].id,),
+                )
+            )
+        self.assertEqual(fixture.projections.get_active_artifact_version(base.series_id).id, newer.id)
+
+    def test_unchanged_return_records_confirmed_frame_and_performer(self):
+        fixture = Fixture()
+        batch = fixture.create_batch()
+        created = fixture.events.all[-1]
+        self.assertEqual(created.payload["assignee_name"], "Reviewer")
+        writer = Writer()
+        ExportReviewPackageHandler(fixture.factory, fixture.profiles, fixture.clock, writer)(
+            ExportReviewPackageCommand(
+                fixture.context(fixture.manager, "issue"), fixture.project.id, batch.id, 0, "usb"
+            )
+        )
+        returned = CommitReviewReturnHandler(
+            fixture.factory, fixture.profiles, fixture.clock, Reader(writer.manifest, writer.files)
+        )(
+            CommitReviewReturnCommand(
+                fixture.context(fixture.reviewer, "return"), fixture.project.id, batch.id, 1, "usb"
+            )
+        )
+        self.assertIs(returned.batch.state, ReviewBatchState.AWAITING_ACCEPTANCE)
+        confirmed = fixture.events.all[-1].payload["confirmed_files"]
+        self.assertEqual(len(confirmed), 1)
+        self.assertEqual(confirmed[0]["version_id"], fixture.items[0].vector_version_id)
+        self.assertTrue(confirmed[0]["unchanged"])
+        accepted = AcceptReviewHandler(fixture.factory, fixture.profiles, fixture.clock)(
+            AcceptReviewCommand(
+                fixture.context(fixture.manager, "accept"), fixture.project.id,
+                batch.id, returned.batch.revision, (),
+            )
+        )
+        self.assertIs(accepted.state, ReviewBatchState.COMPLETED)
+        self.assertEqual(fixture.events.all[-1].actor.principal_id, fixture.manager.id)
 
     def test_gitlab_mutation_requires_live_verification(self):
         fixture = Fixture(gitlab=True)

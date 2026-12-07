@@ -29,9 +29,10 @@ from kraken_manager.domain.workflows import (
     PluginResultOutcome,
 )
 from kraken_core.plugin_protocol import PluginResultManifest
-from kraken_manager.infrastructure.plugin.result_reader import domain_result_from_transport
+from kraken_manager.infrastructure.plugin.result_reader import ImportedResultContentReader, domain_result_from_transport
 from kraken_manager.infrastructure.filesystem._codec import encode_model
-from kraken_manager.infrastructure.plugin.vector_workspace import materialize_vector_result
+from kraken_manager.infrastructure.plugin.result_workspace import MATERIALIZED_RESULT_CAPABILITIES, materialize_plugin_result
+from kraken_manager.domain.project import StructureState
 from kraken_server.services import CommandContext, ConflictError, ForbiddenError, NotFoundError, ValidationError
 
 from kraken_server.persistent_services_parts.layer_source_scan import (
@@ -152,11 +153,11 @@ class ImportAgentResultMixin:
             actor = self.identities.get(job.actor_principal_id)
             if actor is None or not actor.active:
                 raise ApplicationAuthorizationError("Initiating principal is inactive")
-            if "compute_batches" in transport.applied_parameters and hasattr(self.agent_gateway, "output_blobs"):
-                stored = self.agent_gateway.output_blobs(job_id)
-                references = {output.relative_path: stored[output.output_id] for output in transport.outputs}
-            else:
-                references = {
+            def references():
+                if "compute_batches" in transport.applied_parameters and hasattr(self.agent_gateway, "output_blobs"):
+                    stored = self.agent_gateway.output_blobs(job_id)
+                    return {output.relative_path: stored[output.output_id] for output in transport.outputs}
+                return {
                     output.relative_path: self.agent_gateway.output_blob(job_id, output.output_id)
                     for output in transport.outputs
                 }
@@ -178,17 +179,25 @@ class ImportAgentResultMixin:
                 )
             )
             if (
-                job.capability == "frames.vectorize.v1"
+                job.capability in MATERIALIZED_RESULT_CAPABILITIES
+                and imported.versions
                 and not imported.requires_partial_confirmation
                 and not imported.awaiting_authorization
             ):
                 layer = self.projections.get_layer(job.layer_id)
                 if layer is None:
                     raise ApplicationNotFoundError("Plugin job layer was not found")
-                materialize_vector_result(
-                    self.workspace_files, job=job, layer_name=layer.name,
-                    manifest=result_manifest, reader=reader,
-                )
+                if layer.state is not StructureState.ARCHIVED:
+                    materialize_plugin_result(
+                        self.workspace_files, job=job, layer_name=layer.name,
+                        manifest=result_manifest,
+                        reader=ImportedResultContentReader(self.uow_factory.blobs, result_manifest, imported.versions),
+                    )
+                    if job.capability == "frames.vectorize.v1":
+                        from kraken_server.vector_sets import synchronize_vector_layer
+
+                        synchronize_vector_layer(self, str(job.project_id), str(job.layer_id),
+                                                 representation_id=str(job.target_representation_id))
             return {
                 "job": encode_model(imported.job),
                 "versions": [encode_model(item) for item in imported.versions],

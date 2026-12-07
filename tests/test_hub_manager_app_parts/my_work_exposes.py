@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from PyQt6.QtWidgets import (
+    QMessageBox,
     QPushButton,
     QTableWidget,
 )
@@ -11,7 +12,7 @@ from kraken_hub.presentation.qt.manager_app import (
 )
 from kraken_manager.domain.identity import Permission
 
-def test_my_work_exposes_review_and_agent_recovery_actions(qapp) -> None:
+def test_my_work_exposes_review_and_agent_recovery_actions(qapp, monkeypatch) -> None:
     now = datetime.now(UTC)
     batch = SimpleNamespace(
         id="batch-1",
@@ -41,6 +42,8 @@ def test_my_work_exposes_review_and_agent_recovery_actions(qapp) -> None:
         error="",
     )
 
+    decisions = []
+
     class Service:
         @staticmethod
         def list_projects(*, include_archived):
@@ -64,9 +67,17 @@ def test_my_work_exposes_review_and_agent_recovery_actions(qapp) -> None:
             return (SimpleNamespace(id="layer-1", name="Layer"),)
 
         @staticmethod
-        def list_performers(*, include_archived):
+        def list_performers(*, include_archived, principal_ids=(), performer_ids=()):
             assert include_archived
             return (SimpleNamespace(id="performer-1", name="Worker"),)
+
+        @staticmethod
+        def review_candidate_version_ids(_batch):
+            return ()
+
+        @staticmethod
+        def accept_review(**decision):
+            decisions.append(decision)
 
         @staticmethod
         def review_batches():
@@ -101,9 +112,15 @@ def test_my_work_exposes_review_and_agent_recovery_actions(qapp) -> None:
     assert {
         button.text()
         for button in table.cellWidget(1, 7).findChildren(QPushButton)
-    } == {"Повторить", "Отменить", "Удалить"}
+    } == {"Повторить", "Отменить", "Удалить", "Создать задачу по сбою…"}
     assert {
         button.text()
         for button in table.cellWidget(2, 7).findChildren(QPushButton)
     } == {"Импортировать", "Отменить", "Удалить"}
     assert controller.my_work_refresh is not None
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+    accept = next(button for button in table.cellWidget(0, 7).findChildren(QPushButton)
+                  if button.text() == "Принять")
+    accept.click()
+    assert decisions[0]["batch"] is batch
+    assert decisions[0]["candidate_version_ids"] == ()

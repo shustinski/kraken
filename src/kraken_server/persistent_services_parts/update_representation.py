@@ -70,6 +70,10 @@ class UpdateRepresentationMixin:
                 if not bool(payload["archive"]):
                     raise ValueError("archive must be true")
                 value = self._archive_representation(ArchiveRepresentationCommand(**common))
+            if operation in {"active", "archive"} and value.kind.value == "vector":
+                from kraken_server.vector_sets import synchronize_vector_layer
+
+                synchronize_vector_layer(self, project_id, layer_id)
             return _representation_dict(value)
         except Exception as exc:
             self._translate_lifecycle_error(exc)

@@ -26,7 +26,9 @@ def test_review_decision_updates_linked_work_and_survives_replay(tmp_path, decis
         result = service.commit_review_return(
             principal=owner.principal, batch=batch, source=Path(order.destination), idempotency_key='return',
         )
-        assert result.batch.state.value == 'completed'
+        assert result.batch.state.value == 'awaiting_acceptance'
+        service.accept_review(principal=owner.principal, batch=result.batch,
+                              candidate_version_ids=(), idempotency_key='accept')
         checked = service.frame_cells(project.id, layer.id, vectors.id)
         assert all(cell.review_status == 'checked' for cell in checked if (cell.x, cell.y) in {(1, 1), (2, 1)})
         expected = 'completed'
@@ -59,9 +61,11 @@ def test_new_review_overrides_completed_matrix_marker(tmp_path):
 
     first = issue('first')
     first_batch = service._projection(project.id).get_review_batch(first.related_batch_id)
-    service.commit_review_return(
+    returned = service.commit_review_return(
         principal=owner.principal, batch=first_batch, source=Path(first.destination), idempotency_key='return',
     )
+    service.accept_review(principal=owner.principal, batch=returned.batch,
+                          candidate_version_ids=(), idempotency_key='accept')
     assert next(cell for cell in service.frame_cells(project.id, layer.id, vectors.id) if cell.x == 1).review_status == 'checked'
     updated = tmp_path / 'updated'
     updated.mkdir()
@@ -76,3 +80,16 @@ def test_new_review_overrides_completed_matrix_marker(tmp_path):
     second = issue('second')
     assert second.id != first.id
     assert next(cell for cell in service.frame_cells(project.id, layer.id, vectors.id) if cell.x == 1).review_status == 'in_review'
+
+    second_set = service.create_representation(
+        principal=owner.principal, project=service.get_project(project.id), layer=service.list_layers(project.id)[0],
+        name="Other CIF", kind=RepresentationKind.VECTOR, source_image_representation_id=images.id,
+        active=True, idempotency_key="other",
+    )
+    service.commit_managed_import(
+        principal=owner.principal, project=service.get_project(project.id), layer=service.list_layers(project.id)[0],
+        representation=second_set,
+        plan=service.plan_import_directory(project=project, directory=updated, kind=RepresentationKind.VECTOR),
+        idempotency_key="other-cif",
+    )
+    assert service.frame_cells(project.id, layer.id, second_set.id)[0].review_status == 'not_checked'

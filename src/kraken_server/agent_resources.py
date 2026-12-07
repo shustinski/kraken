@@ -122,14 +122,15 @@ class QueueAdmission:
 
     def usage(self, connection, now):
         import sqlalchemy as sa
-        payloads = connection.execute(sa.select(self.jobs.c.payload).where(
+        reservations = connection.execute(sa.select(self.jobs.c.payload["parameters"], self.jobs.c.lease_resources).where(
             self.jobs.c.state == "leased", self.jobs.c.lease_until > now,
-        )).scalars().all()
+        )).all()
         used = dict(cpu=0, gpu=0, memory_mb=0)
         legacy = 0
-        for payload in payloads:
+        for parameters, lease_resources in reservations:
             try:
-                declared = requested_resources(payload.get("parameters", {}))
+                declared = (PipelineResources(**lease_resources) if lease_resources is not None
+                            else requested_resources(parameters or {}))
             except ValueError:
                 # Historical malformed requests already executing conservatively
                 # consume the complete budget; they are never zero-cost.
@@ -139,11 +140,11 @@ class QueueAdmission:
             if cost is not None:
                 for key in used:
                     used[key] += getattr(cost, key)
-        return len(payloads), used, legacy
+        return len(reservations), used, legacy
 
-    def decision(self, payload, active, used):
+    def decision(self, payload, active, used, *, reservation=None):
         # Validate even when admission is explicitly disabled.
-        cost = self.cost(payload)
+        cost = reservation or self.cost(payload)
         if self.budget is None:
             return None
         if active >= self.budget.max_active_jobs:

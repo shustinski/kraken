@@ -211,3 +211,32 @@ def test_checkpoint_paths_cannot_overwrite_inputs_or_escape(path):
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), True, -1, 2])
 def test_invalid_progress_is_not_published_as_a_fraction(value):
     assert progress_fraction({"fraction": value}, 0.3) == 0.3
+
+def test_executor_crash_report_preserves_final_publication_under_current_claim(persisted_queue):
+    from kraken_server.services import ConflictError
+
+    queue, identity, job_id, _ = persisted_queue
+    with queue.engine.begin() as connection:
+        connection.execute(sa.insert(queue.publications).values(job_id=job_id, publication_id="ready",
+            payload={"outcome": "succeeded", "final": True}, created_at=datetime.now(UTC)))
+    with pytest.raises(ConflictError, match="Final publication"):
+        queue.finish(job_id, identity, failed=True, error="executor exited", only_if_unpublished=True,
+                     import_result=lambda: pytest.fail("A published result must remain recoverable"))
+    assert queue.finish(job_id, identity, failed=False, import_result=lambda: "imported") == "imported"
+
+
+def test_pool_import_transport_outage_leaves_result_reclaimable(persisted_queue, tmp_path, monkeypatch):
+    import urllib.error
+
+    _, _, job_id, _ = persisted_queue
+    worker = ServerAgentWorker(server_url="http://127.0.0.1", token="test", data_dir=tmp_path / "agent",
+                               registry=PluginRegistry(), compute_host_id="host")
+    monkeypatch.setattr(worker, "_heartbeat", lambda *args: None)
+    calls = []
+    def unavailable(method, path, payload):
+        calls.append(path)
+        raise urllib.error.URLError("link down")
+    monkeypatch.setattr(worker, "_request", unavailable)
+    with pytest.raises(urllib.error.URLError):
+        worker.run_leased_job({"job_id":job_id, "lease_claim":"claim", "result_ready":True})
+    assert calls == [f"/api/v1/agent/jobs/{job_id}/complete"]

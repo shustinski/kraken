@@ -206,6 +206,10 @@ class LayerPipelineDialog(QDialog):
         )
         editor_layout.addWidget(QLabel(self._t("Параметры выбранного алгоритма", "Selected algorithm parameters")))
         editor_layout.addWidget(self.parameters)
+        self.choose_hosts = QPushButton(self._t("Выбрать компьютеры…", "Select computers…"))
+        self.choose_hosts.setVisible(getattr(service, "is_remote_project", lambda _: False)(project_id))
+        self.choose_hosts.clicked.connect(self._choose_compute_hosts)
+        editor_layout.addWidget(self.choose_hosts)
         row = QHBoxLayout()
         self.add_button = self._button(row, "Добавить этап", "Add step", self.add_operation)
         self.add_stitch_button = self._button(row, "Добавить сшивку…", "Add stitch…", self.add_stitch_operation)
@@ -509,6 +513,9 @@ class LayerPipelineDialog(QDialog):
 
     def _capability_changed(self):
         capability = self.capability.currentData()
+        self.choose_hosts.setEnabled(capability in {
+            "frames.vectorize.v1", "frames.binary-segment.v2", "frames.confidence.v1", "dataset.model.train.v1",
+        })
         self.input_kind.blockSignals(True)
         self.input_kind.clear()
         for kind in CAPABILITY_PORTS[capability][0]:
@@ -517,6 +524,24 @@ class LayerPipelineDialog(QDialog):
         self.output_kind.setText(self._kind_label(CAPABILITY_PORTS[capability][1]))
         self.algorithm_version.setText(str(self._versions.get(capability, "")))
         self._port_changed()
+
+    def _choose_compute_hosts(self):
+        from kraken_hub.presentation.qt.compute_hosts_dialog import ComputeHostsDialog
+
+        try:
+            params = json.loads(self.parameters.toPlainText())
+            if not isinstance(params, dict):
+                raise ValueError(self._t("Параметры должны быть объектом", "Parameters must be an object"))
+            capability = self.capability.currentData()
+            plugin = "contour" if capability == "frames.vectorize.v1" else "neuralimage"
+            picker = ComputeHostsDialog(self.service.compute_hosts, plugin, initial=params,
+                                        operation=capability, parent=self)
+            if picker.exec():
+                params.pop("compute_batch_size", None)
+                params.update(picker.parameters(), execution_mode="headless", execution_host="server", input_transport="server")
+                self.parameters.setPlainText(json.dumps(params, ensure_ascii=False, indent=2))
+        except (TypeError, ValueError) as exc:
+            self.status.setText(str(exc))
 
     def _representation_matches(self, representation, kind):
         if kind in {"dataset", "model"}:

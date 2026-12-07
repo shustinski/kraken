@@ -152,10 +152,14 @@ class ImportAgentResultMixin:
             actor = self.identities.get(job.actor_principal_id)
             if actor is None or not actor.active:
                 raise ApplicationAuthorizationError("Initiating principal is inactive")
-            references = {
-                output.relative_path: self.agent_gateway.output_blob(job_id, output.output_id)
-                for output in transport.outputs
-            }
+            if "compute_batches" in transport.applied_parameters and hasattr(self.agent_gateway, "output_blobs"):
+                stored = self.agent_gateway.output_blobs(job_id)
+                references = {output.relative_path: stored[output.output_id] for output in transport.outputs}
+            else:
+                references = {
+                    output.relative_path: self.agent_gateway.output_blob(job_id, output.output_id)
+                    for output in transport.outputs
+                }
             reader = _AgentBlobResultReader(self.uow_factory.blobs, references)
             imported = ImportPluginResultHandler(
                 self.uow_factory,

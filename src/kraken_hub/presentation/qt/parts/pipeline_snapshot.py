@@ -400,6 +400,7 @@ class PipelineSnapshotMixin:
                             "прогресс": job.get("progress", 0),
                             "ошибка": job.get("error") or "",
                             "параметры": parameters,
+                            "compute_host_ids": input_parameters.get("compute_host_ids", ()),
                             "capability": capability,
                             "pipeline_event_id": event.event_id,
                             "job_id": job_id,

@@ -58,6 +58,11 @@ class SubmitPluginJobHandler:
         self._authorization = authorization or AuthorizationPolicy()
 
     def __call__(self, command: SubmitPluginJobCommand) -> PluginJob:
+        if "compute_host_ids" in command.parameters or "compute_batch_size" in command.parameters:
+            validator = getattr(self._gateway, "validate_compute_request", None)
+            if validator is None:
+                raise ConflictError("Distributed compute requires the persistent server queue")
+            validator(command.capability, command.parameters)
         if not self._gateway.is_available(command.capability, command.protocol_version):
             raise ConflictError("No compatible Kraken Agent/plugin capability is available")
         manifest: PluginJobManifestV1 | None = None

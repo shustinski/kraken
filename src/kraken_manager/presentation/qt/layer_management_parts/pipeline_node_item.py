@@ -151,6 +151,8 @@ class PipelineNodeItem(QGraphicsRectItem):
                     ("Распознать готовой моделью", "recognize_external"),
                     ("Получить уверенность модели", "confidence"),
                     ("Получить CIF в Contour", "vectorize"),
+                    ("Векторизовать на выбранных ПК…", "pool_vectorize"),
+                    ("Распознать на выбранных ПК…", "pool_recognize"),
                     (
                         "Удалить слой изображений из проекта",
                         "archive_representation",
@@ -159,9 +161,13 @@ class PipelineNodeItem(QGraphicsRectItem):
                 "dataset": (
                     ("Выдать работу…", "issue_work"),
                     ("Обучить модель в NeuralImage", "train"),
+                    ("Обучить на выбранном ПК…", "pool_train"),
                 ),
-                "model": (("Распознать исходники", "recognize"), ("Получить уверенность модели", "confidence")),
-                "binary": (("Получить CIF в Contour", "vectorize"),),
+                "model": (("Распознать исходники", "recognize"), ("Получить уверенность модели", "confidence"),
+                          ("Распознать на выбранных ПК…", "pool_recognize"),
+                          ("Получить уверенность на выбранных ПК…", "pool_confidence")),
+                "binary": (("Получить CIF в Contour", "vectorize"),
+                           ("Векторизовать на выбранных ПК…", "pool_vectorize")),
                 "vector": (
                     ("Выдать работу…", "issue_work"),
                     ("Назначить слои для проверки", "assign_review_layers"),

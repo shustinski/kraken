@@ -18,37 +18,67 @@ def run(job_manifest, result_manifest, staging_root):
         return session.write_result()
     if session.manifest.operation != "frames.vectorize.v1":
         raise ValueError("Headless Contour currently supports frame vectorization")
+    from concurrent.futures import ProcessPoolExecutor
+    from dataclasses import replace
+    from functools import partial
+    from multiprocessing import get_context
+
+    parameters = session.manifest.parameters
+    pipeline_config = parameters.get("pipeline_config", {})
+    settings_data = parameters.get("contour_settings", {})
+    if not isinstance(pipeline_config, dict) or not isinstance(settings_data, dict):
+        raise ValueError("Contour processing parameters must be objects")
+    workers = min(len(session.input_paths), int(os.environ.get("KRAKEN_COMPUTE_WORKERS", "1")))
+    # Send each worker just its own immutable input binding.
+    frames = (
+        (
+            source,
+            item.relative_path,
+            None
+            if session.server_source is None
+            else replace(session.server_source, inputs={item.relative_path: item}),
+        )
+        for item, source in zip(session.manifest.inputs, session.input_paths, strict=True)
+    )
+    process = partial(
+        _vectorize, pipeline=pipeline_config, settings=settings_data, output_directory=session.output_directory
+    )
+    if workers > 1:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as executor:
+            for _ in executor.map(process, frames, buffersize=workers):
+                pass
+    else:
+        for frame in frames:
+            process(frame)
+    return session.write_result()
+
+
+def _vectorize(frame, *, pipeline, settings, output_directory) -> None:
     import cv2
     import numpy as np
 
     from contour.application.processing import ContourExtractionSettings, SaveOptions
     from contour.application.use_cases.processing import process_image_path
-    parameters = dict(session.manifest.parameters)
-    pipeline_config = parameters.get("pipeline_config", {})
-    settings_data = parameters.get("contour_settings", {})
-    if not isinstance(pipeline_config, dict) or not isinstance(settings_data, dict):
-        raise ValueError("Contour processing parameters must be objects")
-    settings = ContourExtractionSettings.from_dict(settings_data)
-    cv2.setNumThreads(1)
-    for item, source in zip(session.manifest.inputs, session.input_paths, strict=True):
-        image = None
-        if session.server_source is not None:
-            with session.server_source.open(item.relative_path) as stream:
-                image = cv2.imdecode(np.frombuffer(stream.read(), dtype=np.uint8), cv2.IMREAD_COLOR)
-            if image is None:
-                raise ValueError(f"Cannot decode immutable input: {item.relative_path}")
-        result = process_image_path(
-            str(source),
-            pipeline_config,
-            settings,
-            output_directory=str(session.output_directory),
-            save_options=SaveOptions(save_cif=True),
-            source_image=image,
-            include_images_in_result=False,
-        )
-        if result.error:
-            raise RuntimeError(f"Contour failed for {source.name}: {result.error}")
-    return session.write_result()
+
+    source, relative_path, server_source = frame
+    cv2.setNumThreads(int(os.environ.get("OMP_NUM_THREADS", "1")) if "KRAKEN_COMPUTE_WORKERS" in os.environ else 1)
+    image = None
+    if server_source is not None:
+        with server_source.open(relative_path) as stream:
+            image = cv2.imdecode(np.frombuffer(stream.read(), dtype=np.uint8), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError(f"Cannot decode immutable input: {relative_path}")
+    result = process_image_path(
+        str(source),
+        pipeline,
+        ContourExtractionSettings.from_dict(settings),
+        output_directory=str(output_directory),
+        save_options=SaveOptions(save_cif=True),
+        source_image=image,
+        include_images_in_result=False,
+    )
+    if result.error:
+        raise RuntimeError(f"Contour failed for {source.name}: {result.error}")
 
 
 def _write_dataset_samples(session) -> None:

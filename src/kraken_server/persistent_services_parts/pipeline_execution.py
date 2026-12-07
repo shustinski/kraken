@@ -46,6 +46,10 @@ class PipelineExecutionMixin:
     def run_pipeline_cycle(self):
         if getattr(self, "_submit_plugin_job", None) is None and not hasattr(getattr(self, "agent_gateway", None), "submit_stitch"):
             return 0
+        gateway = getattr(self, "agent_gateway", None)
+        if gateway is not None and hasattr(gateway, "_insert_queue_payload"):
+            from kraken_server.plugin_batch_queue import reconcile_batches
+            reconcile_batches(gateway, self._import_agent_publications)
         count = 0
         for event in self.events.latest_pipeline_workflows():
             project_id = str(event.project_id)

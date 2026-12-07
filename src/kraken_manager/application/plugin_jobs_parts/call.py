@@ -285,6 +285,11 @@ class CallMixin:
                     raise ConflictError(f"Plugin output {result.relative_path!r} is missing or has a bad SHA-256") from exc
                 active = uow.projections.get_active_artifact_version(series.id)
                 parameters = dict(manifest.parameters_applied)
+                if original.parameters.get("compute_host_ids") and "compute_batches" in parameters:
+                    # Each batch carries the settings actually used by its executor.
+                    batch_id = result.relative_path.split("/", 2)[1]
+                    parameters = dict(parameters["compute_batches"][batch_id])
+                    parameters["compute_batch_id"] = batch_id
                 parameters["plugin_output_role"] = result.role
                 coordinate = None if aggregate_output else coordinates_by_frame.get(result.frame_id)
                 if coordinate is not None:

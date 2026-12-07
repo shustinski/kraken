@@ -84,6 +84,9 @@ class SubmitPluginJobMixin:
     def submit_plugin_job(
         self, project_id: str, payload: Mapping[str, Any], context: CommandContext
     ) -> dict[str, Any]:
+        parameters = payload.get("parameters", {})
+        if isinstance(parameters, Mapping) and ("compute_host_ids" in parameters or "compute_batch_size" in parameters):
+            raise ConflictError("Distributed compute requires the persistent server queue")
         key = (f"plugin-job:{project_id}:{context.actor_id}", context.idempotency_key)
         with self._lock:
             if key in self._idempotency:

@@ -132,6 +132,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     if kraken_session is not None:
         if args.kraken_workspace_context:
             parser.error('Agent and direct workspace modes cannot be combined.')
+        if "KRAKEN_COMPUTE_VRAM_MB" in os.environ:
+            from neuralimage.compute_budget import apply_torch_budget
+            apply_torch_budget()
         operation = getattr(getattr(kraken_session, "manifest", None), "operation", "")
         if operation == "dataset.model.train.v1":
             execution_mode = kraken_session.manifest.parameters.get('execution_mode', 'interactive')

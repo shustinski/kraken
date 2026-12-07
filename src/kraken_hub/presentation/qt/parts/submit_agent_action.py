@@ -53,7 +53,11 @@ class SubmitAgentActionMixin:
             getattr(self.service, "is_remote_project", lambda _value: False)(project.id)
         )
         interactive_registry = None
-        if is_remote and capability in {"frames.vectorize.v1", "frames.dataset.prepare.v1", "dataset.model.train.v1"}:
+        if "compute_host_ids" in parameters:
+            if not is_remote or not parameters["compute_host_ids"]:
+                raise ValueError("Для распределённого запуска выберите серверный проект и компьютеры")
+            parameters = {**parameters, "execution_host": "server", "execution_mode": "headless", "input_transport": "server"}
+        elif is_remote and capability in {"frames.vectorize.v1", "frames.dataset.prepare.v1", "dataset.model.train.v1"}:
             interactive_registry = self.agent_runtime.interactive_registry(capability)
             parameters = {**parameters, "execution_host": "desktop", "input_transport": "server"}
         elif is_remote and capability in {"frames.binary-segment.v2", "frames.confidence.v1"}:

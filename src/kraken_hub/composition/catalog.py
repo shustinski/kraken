@@ -143,6 +143,11 @@ class DualCatalogService(ProjectApplication):
     def project_storage_label(self, project_id: object) -> str:
         return storage_label(remote=self.is_remote_project(project_id))
 
+    def compute_hosts(self) -> list[dict]:
+        if self.remote is None:
+            raise RemoteServerError("Kraken Server is not configured")
+        return self.remote.compute_hosts()
+
     def _backend(self, project_id: object) -> ProjectOperations:
         if self.is_remote_project(project_id):
             if self.remote is None:

@@ -368,8 +368,12 @@ def register(ctx: HttpContext) -> None:
         manifest = agent_gateway.manifest(job_id, agent)
         native_analysis = isinstance(manifest, AnalysisPartitionJobManifest)
         native_stitch = isinstance(manifest, PluginJobManifestV2) and manifest.operation == "layer.stitch.v1"
+        only_if_unpublished = payload.get("only_if_unpublished", False)
+        if type(only_if_unpublished) is not bool:
+            raise ValidationError("only_if_unpublished must be a boolean")
         failed = agent_gateway.finish(
             job_id, agent, failed=True, error=error,
+            **({"only_if_unpublished": True} if only_if_unpublished else {}),
             import_result=lambda: (backend.fail_analysis_job(job_id, error) if native_analysis
                                    else backend.fail_stitch_agent_job(job_id, error) if native_stitch
                                    else backend.fail_agent_job(job_id, error)),

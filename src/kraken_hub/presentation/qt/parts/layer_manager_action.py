@@ -176,6 +176,10 @@ class LayerManagerActionMixin:
         if not available:
             self._error(reason)
             return
+        requested_action = action
+        distributed = action.startswith("pool_")
+        if distributed:
+            action = action.removeprefix("pool_")
         plugin_id = "contour" if action in {"prepare_dataset", "vectorize"} else "neuralimage"
         _plugin, capability, mode = self._action_requirement(action)
         parameters: dict[str, object] = {}
@@ -217,7 +221,7 @@ class LayerManagerActionMixin:
             if not self._ensure_agent_source_ready(
                 layer_id=str(_layer_id),
                 source_representation_id=source_representation_id,
-                retry=lambda: self._layer_manager_action(_layer_id, _node, action),
+                retry=lambda: self._layer_manager_action(_layer_id, _node, requested_action),
             ):
                 return
         selected_legacy = False
@@ -227,6 +231,7 @@ class LayerManagerActionMixin:
             selector = PublishedModelDialog(
                 self.service, self._project_id, _layer_id, source_representation_id=source_representation_id,
                 preferred_version_id=identifiers[0] if identifiers else None,
+                allow_legacy=not distributed,
                 background_workers=getattr(self, "_background_workers", None), parent=self.shell,
             )
             if not selector.exec():
@@ -298,6 +303,14 @@ class LayerManagerActionMixin:
                 "observed_size": link.size,
                 "changed_since_observation": False,
             }
+        if distributed:
+            from kraken_hub.presentation.qt.compute_hosts_dialog import ComputeHostsDialog
+
+            picker = ComputeHostsDialog(self.service.compute_hosts, plugin_id, operation=capability, parent=self.shell)
+            if not picker.exec():
+                return
+            parameters.update(picker.parameters())
+            mode = "headless"
         try:
             job = self._submit_agent_action(
                 layer_id=str(_layer_id),
@@ -325,6 +338,9 @@ class LayerManagerActionMixin:
             )
         from PyQt6.QtWidgets import QMessageBox
 
+        if distributed:
+            self.shell.statusBar().showMessage("Задание поставлено в очередь для выбранных ПК.", 10000)
+            return
         if plugin_id == "contour":
             self.shell.statusBar().showMessage("Contour запускается с изображениями слоя…", 10000)
             return
@@ -370,6 +386,8 @@ class LayerManagerActionMixin:
                 return
             if job.state.value == "recovery_required":
                 self.retry_agent_job(job)
+            elif node.details.get("compute_host_ids"):
+                self.shell.statusBar().showMessage("Задание находится в очереди выбранных ПК.", 10000)
             elif self.service.is_remote_project(job.project_id):
                 if job.capability in {"frames.binary-segment.v2", "frames.confidence.v1"}:
                     registry = self.agent_runtime.execution_registry(job.capability)

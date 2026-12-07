@@ -28,6 +28,10 @@ from kraken_hub.infrastructure.remote.parts.remote_history_event import _RemoteH
 
 
 class SubmitPluginJobMixin:
+    def compute_hosts(self) -> list[dict]:
+        payload = self._call("GET", "/api/v1/compute/hosts", timeout=8)
+        return payload["hosts"]
+
     def confirm_partial_plugin_job(self, *, principal, job, idempotency_key):
         del principal
         return self._call(

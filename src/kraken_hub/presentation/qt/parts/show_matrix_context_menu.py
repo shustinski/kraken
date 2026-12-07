@@ -69,29 +69,44 @@ class ShowMatrixContextMenuMixin:
         if selection:
             self.open_work_planning(matrix_scope=(str(layer_id), selection))
 
-    def _open_topology(self, context, *, compare_versions=False) -> None:
+    def _open_topology(self, context=None, *, compare_versions=False) -> None:
         from PyQt6 import sip
-        from PyQt6.QtWidgets import QApplication
+        from PyQt6.QtWidgets import QApplication, QInputDialog
 
-        from .stage_topology import stage_topology
+        from .stage_topology import stage_layer_topology, stage_topology
         from .layer_create_thread import _BackgroundCallThread
 
         workspace = self._workspace
-        if workspace is None or not self.can_open_in_contour():
+        if workspace is None:
+            return
+        contour_available = self.can_open_in_contour()
+        if context is not None and not contour_available:
+            return
+        if context is None and not self._has_permission(Permission.VIEW_PROJECT):
+            self._error("Недостаточно прав для просмотра проекта")
             return
         image_id = str(workspace.image_representation_combo.currentData() or "")
         vector_id = str(workspace.vector_representation_combo.currentData() or "")
-        if not image_id or not vector_id:
-            self._error("Выберите представления изображений и CIF")
+        if not image_id or (context is not None and not vector_id):
+            self._error("Выберите представление изображений" if context is None else "Выберите представления изображений и CIF")
             return
         project_id, layer_id = str(self._project_id), str(workspace._selected_layer_id)
-        selection = context.selection
+        selection = context.selection if context is not None else None
         cancelled = Event()
         service = self.service
-        worker = _BackgroundCallThread(
-            lambda: stage_topology(service, project_id, layer_id, image_id, vector_id, tuple(selection.coordinates(maximum=10_000)),
-                                   cancelled=cancelled.is_set, compare_versions=compare_versions),
-        )
+        layer_button = workspace.layer_geometry_button if selection is None else None
+        if layer_button is not None:
+            if not layer_button.isEnabled():
+                return
+            layer_button.setEnabled(False)
+        def prepare():
+            if selection is None:
+                return stage_layer_topology(service, project_id, layer_id, image_id, vector_id,
+                                            cancelled=cancelled.is_set, contour_available=contour_available)
+            return stage_topology(service, project_id, layer_id, image_id, vector_id,
+                                  tuple(selection.coordinates(maximum=10_000)), cancelled=cancelled.is_set,
+                                  compare_versions=compare_versions)
+        worker = _BackgroundCallThread(prepare)
         app = QApplication.instance()
         def finish_before_exit():
             cancelled.set()
@@ -99,18 +114,37 @@ class ShowMatrixContextMenuMixin:
         app.aboutToQuit.connect(finish_before_exit)
         self.shell.destroyed.connect(cancelled.set)
         self._background_workers.add(worker)
-        layout_args = tuple(self._frames_per_row_arguments())
-        def launch(stage):
-            root = Path(stage.name)
-            if (cancelled.is_set() or sip.isdeleted(self.shell) or self._project_id != project_id or self._workspace is not workspace
+        def stale():
+            return (cancelled.is_set() or sip.isdeleted(self.shell) or self._project_id != project_id or self._workspace is not workspace
                     or str(workspace._selected_layer_id) != layer_id
                     or str(workspace.image_representation_combo.currentData()) != image_id
-                    or str(workspace.vector_representation_combo.currentData()) != vector_id):
-                stage.cleanup()
+                    or str(workspace.vector_representation_combo.currentData() or "") != vector_id)
+        def launch(stage):
+            if stale():
+                if not isinstance(stage, list):
+                    stage.cleanup()
                 return
+            if isinstance(stage, list):
+                from kraken_hub.presentation.qt.computed_stitch_dialog import MosaicBlockDialog
+                chosen = stage[0]
+                if len(stage) > 1:
+                    labels = [f"{m.plan['id']} · ревизия {m.plan['revision']}" for m in stage]
+                    label, ok = QInputDialog.getItem(self.shell, "Геометрия слоя", "План сшивки", labels, 0, False)
+                    if not ok or stale():
+                        return
+                    chosen = stage[labels.index(label)]
+                viewer = MosaicBlockDialog.for_result(service, project_id, chosen.job_id, chosen.plan,
+                                                      workspace, self._background_workers)
+                from PyQt6.QtCore import Qt
+                viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+                viewer.setWindowTitle("Геометрия слоя · сшитая мозаика")
+                viewer.show()
+                return
+            root = Path(stage.name)
             try:
                 process = self._launch_managed_plugin("contour", arguments=(
-                    "--input-dir", str(root / "images"), "--cif-dir", str(root / "vectors"), "--topology", *layout_args))
+                    "--input-dir", str(root / "images"), "--cif-dir", str(root / "vectors"), "--topology",
+                    *self._frames_per_row_arguments()))
             except (OSError, RuntimeError, ValueError) as exc:
                 stage.cleanup()
                 self._error(str(exc))
@@ -118,6 +152,9 @@ class ShowMatrixContextMenuMixin:
             if process is None:
                 stage.cleanup()
                 return
+            if selection is None:
+                self.shell.statusBar().showMessage(
+                    "Для выбранных версий нет готовой мозаики. Кадры слоя открыты в Contour.", 10000)
             def cleanup():
                 try:
                     process.wait()
@@ -126,10 +163,12 @@ class ShowMatrixContextMenuMixin:
             Thread(target=cleanup, name="contour-geometry-cleanup", daemon=True).start()
         worker.succeeded.connect(launch)
         def failed(message):
-            if not cancelled.is_set() and not sip.isdeleted(self.shell):
+            if not stale():
                 self._error(message)
         def finished():
             self._background_workers.discard(worker)
+            if layer_button is not None and not sip.isdeleted(layer_button):
+                layer_button.setEnabled(True)
             app.aboutToQuit.disconnect(finish_before_exit)
             if not sip.isdeleted(self.shell):
                 self.shell.destroyed.disconnect(cancelled.set)

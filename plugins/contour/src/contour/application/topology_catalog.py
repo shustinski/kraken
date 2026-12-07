@@ -28,8 +28,8 @@ def frame_versions(path):
         stat = versions.stat()
         pinned = _read_pins(versions, (stat.st_mtime_ns, stat.st_size))
         base = pinned[f"images/{image.name}"]
-        cif = pinned[f"vectors/{image.stem}.cif"]
-        return base["version_id"], cif["version_id"]
+        cif = pinned.get(f"vectors/{image.stem}.cif")
+        return base["version_id"], cif["version_id"] if cif is not None else ""
     return None
 
 

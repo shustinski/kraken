@@ -49,7 +49,8 @@ class ElementsPanel(QScrollArea):
         self.destroyed.connect(lambda: (stop.set(), pool.shutdown(wait=False, cancel_futures=True)))
         self.tool = None
         self.anchor = None
-        self.rubber = QRubberBand(QRubberBand.Shape.Rectangle, editor.viewport())
+        self._editor_viewport = editor.viewport()
+        self.rubber = QRubberBand(QRubberBand.Shape.Rectangle, self._editor_viewport)
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.formula = QLineEdit()
@@ -102,7 +103,7 @@ class ElementsPanel(QScrollArea):
             button.clicked.connect(action)
             layout.addWidget(button)
         layout.addWidget(self.status)
-        editor.viewport().installEventFilter(self)
+        self._editor_viewport.installEventFilter(self)
         editor.geometryReplaced.connect(self._reload)
         editor.polygonsEdited.connect(self.stop.set)
 
@@ -158,7 +159,7 @@ class ElementsPanel(QScrollArea):
             )
 
     def eventFilter(self, obj, event):
-        if obj is not self.editor.viewport():
+        if obj is not self._editor_viewport:
             return super().eventFilter(obj, event)
         if not self.isVisible() or not self.tool:
             return False

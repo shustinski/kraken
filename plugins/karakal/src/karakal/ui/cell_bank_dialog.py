@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 import numpy as np
 from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QPainter, QPen
+from PyQt6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.bank_outliers import BankOutliers, QualityReport, find_outliers, quality_report
 from ..core.cell_error_analysis import CellErrorConfig, bank_verdict
 from ..core.normal_bank import (
     ORIGIN_OPERATOR,
@@ -52,6 +53,8 @@ QUERY_COLOR = QColor("#ffd84a")
 MANUAL_COLOR = QColor("#8fe3a0")
 SIZE_FRAME_COLOR = QColor(111, 168, 255, 150)
 LIMIT_COLOR = QColor("#ff8a65")
+OUTLIER_COLOR = QColor("#ff5c5c")
+OUTLIER_COLOR = QColor("#ff5c5c")
 BAR_COLOR = QColor("#4f7fc4")
 
 
@@ -72,6 +75,9 @@ class _Entry:
     unusual: float
     note: str = ""
     cell_id: str = ""
+    # Marked as odd: far from the other examples in shape, or of another size (core/bank_outliers.py).
+    outlier: bool = False
+    outlier_reasons: tuple[str, ...] = ()
 
 
 class _BuildThread(QThread):
@@ -163,6 +169,12 @@ class _CellDelegate(QStyledItemDelegate):
         # Cells added by hand stand out in green.
         color = MANUAL_COLOR if entry.origin == ORIGIN_MANUAL else self.color
         _paint_cell(painter, box, entry.view, self.scale, self.cell, color)
+        if entry.outlier:
+            # An odd example (shown only): a red frame and a mark in the corner.
+            painter.setPen(QPen(OUTLIER_COLOR, 2.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(option.rect.adjusted(2, 2, -2, -2))
+            painter.drawText(QRect(option.rect.left() + 5, option.rect.top() + 3, 14, 14), Qt.AlignmentFlag.AlignCenter, "!")
         painter.setPen(palette.color(palette.ColorRole.PlaceholderText))
         text = entry.note or f"{entry.unusual:.2f}"
         painter.drawText(
@@ -225,8 +237,14 @@ class CellBankDialog(QDialog):
 
     # The shown cell is normal: (query, its size is normal too, what the bank said about it).
     addRequested = pyqtSignal(object, bool, str)
-    # Take a cell added by hand out of the bank: its id.
-    removeRequested = pyqtSignal(str)
+    # Take the selected examples out of the bank (the entries: origin, view, cell_id of a hand-added cell).
+    removeExamplesRequested = pyqtSignal(object)
+    # Take back the last edit of this layer's bank.
+    undoRequested = pyqtSignal()
+    # Bank in a file: save the layer's bank, use a bank from a file, go back to the layer's own bank.
+    saveFileRequested = pyqtSignal()
+    attachFileRequested = pyqtSignal()
+    detachFileRequested = pyqtSignal()
 
     def __init__(
         self,
@@ -246,11 +264,13 @@ class CellBankDialog(QDialog):
         self._unusual: dict[str, np.ndarray] = {}
         self._query: CellQuery | None = None
         self._manual: dict[str, ManualCell] = {}
+        self._outliers = BankOutliers()
+        self.quality: QualityReport = QualityReport(ready=False)
         self._thread: _BuildThread | None = None
         self.setWindowTitle(self._t("cell_bank.window", name=layer_name))
         self.setModal(False)
         self.setWindowModality(Qt.WindowModality.NonModal)
-        self.resize(980, 700)
+        self.resize(1040, 820)
 
         root = QHBoxLayout(self)
         left = QVBoxLayout()
@@ -266,6 +286,37 @@ class CellBankDialog(QDialog):
         summary_group.setMaximumWidth(360)
         self.summary_form = QFormLayout(summary_group)
         left.addWidget(summary_group)
+        # Quality of the bank: counts, spread of sizes, odd examples and what to do about them.
+        quality_group = QGroupBox(self._t("bank_quality.title"), self)
+        quality_group.setMaximumWidth(360)
+        quality_layout = QVBoxLayout(quality_group)
+        self.quality_label = QLabel("", quality_group)
+        self.quality_label.setWordWrap(True)
+        self.quality_label.setTextFormat(Qt.TextFormat.RichText)
+        quality_layout.addWidget(self.quality_label)
+        left.addWidget(quality_group)
+        file_group = QGroupBox(self._t("bank_file.group"), self)
+        file_group.setMaximumWidth(360)
+        file_layout = QVBoxLayout(file_group)
+        self.file_label = QLabel("", file_group)
+        self.file_label.setWordWrap(True)
+        file_layout.addWidget(self.file_label)
+        file_buttons = QHBoxLayout()
+        self.save_file_button = QPushButton(self._t("bank_file.save"), file_group)
+        self.save_file_button.setToolTip(self._t("bank_file.save_tooltip"))
+        self.save_file_button.clicked.connect(self.saveFileRequested.emit)
+        self.attach_file_button = QPushButton(self._t("bank_file.attach"), file_group)
+        self.attach_file_button.setToolTip(self._t("bank_file.attach_tooltip"))
+        self.attach_file_button.clicked.connect(self.attachFileRequested.emit)
+        self.detach_file_button = QPushButton(self._t("bank_file.detach"), file_group)
+        self.detach_file_button.setToolTip(self._t("bank_file.detach_tooltip"))
+        self.detach_file_button.setEnabled(False)
+        self.file_label.setText(self._t("bank_file.own"))
+        self.detach_file_button.clicked.connect(self.detachFileRequested.emit)
+        for button in (self.save_file_button, self.attach_file_button, self.detach_file_button):
+            file_buttons.addWidget(button)
+        file_layout.addLayout(file_buttons)
+        left.addWidget(file_group)
         sizes_group = QGroupBox(self._t("cell_bank.sizes"), self)
         sizes_group.setMaximumWidth(360)
         sizes_layout = QVBoxLayout(sizes_group)
@@ -315,11 +366,11 @@ class CellBankDialog(QDialog):
         self.gallery_title = QLabel(self._t("cell_bank.examples"), self)
         gallery_bar.addWidget(self.gallery_title, stretch=1)
         self.order_combo = QComboBox(self)
-        for key in ("unusual", "width", "height", "area", "frame"):
+        for key in ("unusual", "outlier", "width", "height", "area", "frame"):
             self.order_combo.addItem(self._t(f"cell_bank.order.{key}"), key)
         self.order_combo.currentIndexChanged.connect(self._fill_gallery)
         self.show_combo = QComboBox(self)
-        for key in ("all", "manual"):
+        for key in ("all", "outliers", "manual"):
             self.show_combo.addItem(self._t(f"cell_bank.show.{key}"), key)
         self.show_combo.currentIndexChanged.connect(self._fill_gallery)
         gallery_bar.addWidget(self.show_combo)
@@ -330,12 +381,24 @@ class CellBankDialog(QDialog):
         self.remove_button.setEnabled(False)
         self.remove_button.clicked.connect(self._request_remove)
         gallery_bar.addWidget(self.remove_button)
+        self.undo_button = QPushButton(self._t("cell_bank.undo"), self)
+        self.undo_button.setToolTip(self._t("cell_bank.undo_tooltip"))
+        self.undo_button.setEnabled(False)
+        self.undo_button.clicked.connect(self.undoRequested.emit)
+        gallery_bar.addWidget(self.undo_button)
+        undo_shortcut = QShortcut(QKeySequence.StandardKey.Undo, self)
+        undo_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        undo_shortcut.activated.connect(self.undoRequested.emit)
+        self.undo_shortcut = undo_shortcut
         right.addLayout(gallery_bar)
         self.gallery_model = _GalleryModel(self)
         self.gallery_model.tooltip = self._entry_tooltip
         self.nearest_model.tooltip = self._entry_tooltip
         self.gallery_delegate = _CellDelegate(self)
         self.gallery_view = self._make_list(self.gallery_model, self.gallery_delegate, flow_wrap=True)
+        # Several examples can be selected (Ctrl / Shift): removing them is one confirmed step.
+        self.gallery_view.setSelectionMode(QListView.SelectionMode.ExtendedSelection)
+        self.gallery_view.selectionModel().selectionChanged.connect(lambda *_args: self._sync_remove_button())
         self.gallery_view.selectionModel().currentChanged.connect(lambda *_args: self._sync_remove_button())
         right.addWidget(self.gallery_view, stretch=1)
         hint = QLabel(self._t("cell_bank.examples_hint"), self)
@@ -376,12 +439,18 @@ class CellBankDialog(QDialog):
         if bank is None:
             self.status_label.setText(self._t("cell_bank.none"))
             self.gallery_model.set_entries([])
+            self._outliers = BankOutliers()
+            self.quality = quality_report(None)
+            self._fill_quality()
             return
         if not bank.ready:
             self.status_label.setText(self._t("cell_bank.not_ready", reason=self._reason_text(bank.reason)))
         else:
             self.status_label.setText(self._source_text(profile, bank))
         self._unusual = unusual if unusual is not None else (exemplar_unusualness(bank) if bank.ready else {})
+        self._outliers = find_outliers(bank, self._unusual) if bank.ready else BankOutliers()
+        self.quality = quality_report(bank, self._outliers)
+        self._fill_quality()
         self._fill_summary(profile, bank)
         if bank.ready:
             (w_lo, w_hi), (h_lo, h_hi) = bank.side_limits(self._geometry)
@@ -418,19 +487,33 @@ class CellBankDialog(QDialog):
         verdict = bank_verdict(bank, query.view.width, query.view.height, query.descriptor, self._config())
         self.addRequested.emit(query, bool(self.size_normal_check.isChecked()), verdict)
 
-    def _request_remove(self) -> None:
-        entry = self._current_entry()
-        if entry is not None and entry.origin == ORIGIN_MANUAL and entry.cell_id:
-            self.removeRequested.emit(entry.cell_id)
+    def selected_entries(self) -> list[_Entry]:
+        """Examples selected in the gallery."""
 
-    def _current_entry(self) -> _Entry | None:
-        index = self.gallery_view.currentIndex()
-        entry = index.data(Qt.ItemDataRole.UserRole) if index.isValid() else None
-        return entry if isinstance(entry, _Entry) else None
+        entries = [index.data(Qt.ItemDataRole.UserRole) for index in self.gallery_view.selectionModel().selectedIndexes()]
+        return [entry for entry in entries if isinstance(entry, _Entry)]
+
+    def _request_remove(self) -> None:
+        entries = self.selected_entries()
+        if entries:
+            self.removeExamplesRequested.emit(entries)
 
     def _sync_remove_button(self) -> None:
-        entry = self._current_entry()
-        self.remove_button.setEnabled(entry is not None and entry.origin == ORIGIN_MANUAL)
+        count = len(self.selected_entries())
+        self.remove_button.setEnabled(count > 0)
+        self.remove_button.setText(self._t("cell_bank.remove_count", count=count) if count > 1 else self._t("cell_bank.remove"))
+
+    def set_file_state(self, path: str, bank_id: str, can_undo: bool, *, unavailable: bool = False) -> None:
+        """Which bank the layer uses (its own, or a file's) and whether an edit can be taken back."""
+
+        self.undo_button.setEnabled(bool(can_undo))
+        if path and unavailable:
+            self.file_label.setText(self._t("bank_file.unavailable", path=path, bank_id=bank_id))
+        elif path:
+            self.file_label.setText(self._t("bank_file.attached", path=path, bank_id=bank_id))
+        else:
+            self.file_label.setText(self._t("bank_file.own"))
+        self.detach_file_button.setEnabled(bool(path))
 
     def _config(self) -> CellErrorConfig:
         return CellErrorConfig(geometry_sensitivity=self._geometry)
@@ -486,6 +569,40 @@ class CellBankDialog(QDialog):
         tip.setWordWrap(True)
         self.summary_form.addRow(tip)
 
+    def _fill_quality(self) -> None:
+        """The quality panel: numbers first, then a warning for each thing that looks wrong."""
+
+        report = self.quality
+        t = self._t
+        if not report.ready:
+            self.quality_label.setText(t("bank_quality.not_ready"))
+            return
+        lines = [
+            t(
+                "bank_quality.counts",
+                total=report.total,
+                run=report.run_count,
+                drawn=report.drawn_count,
+                manual=report.manual_count,
+            ),
+            t(
+                "bank_quality.spread",
+                width=t("bank_quality.varies") if getattr(self._bank, "width_variable", False) else f"{100 * report.width_spread:.0f}%",
+                height=t("bank_quality.varies") if getattr(self._bank, "height_variable", False) else f"{100 * report.height_spread:.0f}%",
+            ),
+            t("bank_quality.outliers", count=report.outlier_count, share=f"{100 * report.outlier_share:.0f}"),
+        ]
+        warnings = []
+        for code, params in report.warnings:
+            values = dict(params)
+            for name in ("width", "height", "limit", "share"):
+                if name in values:
+                    values[name] = f"{100 * float(values[name]):.0f}"
+            warnings.append(f"<span style='color:#f59e0b'>⚠ {t('bank_quality.warn.' + code, **values)}</span>")
+        if not warnings:
+            warnings.append(f"<span style='color:#7fd18b'>✓ {t('bank_quality.ok')}</span>")
+        self.quality_label.setText("<br>".join([*lines, *warnings]))
+
     def _entries(self) -> list[_Entry]:
         bank = self._bank
         if bank is None or not bank.ready:
@@ -496,20 +613,29 @@ class CellBankDialog(QDialog):
             unusual = self._unusual.get(origin, np.zeros(len(views)))
             for index, view in enumerate(views):
                 value = float(unusual[index]) if index < len(unusual) else 0.0
+                flags = {
+                    "outlier": self._outliers.is_outlier(origin, index),
+                    "outlier_reasons": self._outliers.reasons(origin, index),
+                }
                 if origin == ORIGIN_OPERATOR and index >= first_manual:
                     cell_id = bank.manual_ids[index - first_manual]
-                    entries.append(_Entry(ORIGIN_MANUAL, index, view, value, cell_id=cell_id))
+                    entries.append(_Entry(ORIGIN_MANUAL, index, view, value, cell_id=cell_id, **flags))
                 else:
-                    entries.append(_Entry(origin, index, view, value))
+                    entries.append(_Entry(origin, index, view, value, **flags))
         return entries
 
     def _fill_gallery(self) -> None:
         entries = self._entries()
-        if str(self.show_combo.currentData() or "all") == "manual":
+        shown = str(self.show_combo.currentData() or "all")
+        if shown == "manual":
             entries = [entry for entry in entries if entry.origin == ORIGIN_MANUAL]
+        elif shown == "outliers":
+            entries = [entry for entry in entries if entry.outlier]
         key = str(self.order_combo.currentData() or "unusual")
         orders: dict[str, Callable[[_Entry], Any]] = {
             "unusual": lambda entry: -entry.unusual,
+            # Odd examples first, the oddest of them first.
+            "outlier": lambda entry: (not entry.outlier, -entry.unusual),
             "width": lambda entry: (entry.view.width, entry.view.height),
             "height": lambda entry: (entry.view.height, entry.view.width),
             "area": lambda entry: entry.view.area,
@@ -595,6 +721,9 @@ class CellBankDialog(QDialog):
             area=entry.view.area,
             unusual=f"{entry.unusual:.2f}",
         )
+        if entry.outlier:
+            reasons = ", ".join(self._t(f"cell_bank.outlier.{reason}") for reason in entry.outlier_reasons)
+            text += "\n" + self._t("cell_bank.outlier", reasons=reasons)
         cell = self._manual.get(entry.cell_id) if entry.cell_id else None
         if cell is not None:
             text += "\n" + self._t("cell_bank.manual_size_normal" if cell.size_normal else "cell_bank.manual_shape_only")

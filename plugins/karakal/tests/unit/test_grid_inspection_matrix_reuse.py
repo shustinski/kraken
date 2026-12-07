@@ -72,7 +72,8 @@ def test_grid_matrix_run_finishes_and_details_reuse_the_result(tmp_path, qtbot) 
     )
 
     record = state.build_result.records[1]
-    stored = state.grid_inspection_payload_by_key[record.key]
+    # Frame window prefers the raw binary layer (normals / zones); unified is for the list/matrix.
+    stored = ((state.grid_inspection_payloads_by_layer or {}).get("binary") or {}).get(record.key)
     assert isinstance(stored, GridFrameAnalysisResult)
     presenter._open_record_details(record, state)
     dialog = presenter._details_dialogs[-1]

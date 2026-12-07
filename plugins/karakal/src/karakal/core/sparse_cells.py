@@ -12,7 +12,7 @@ setting, 3 by default; 4: no neighbour in the area at all).
 
 Near the frame edge the area goes on in the neighbour frames of the snapshot, the diagonal ones
 too. Frames overlap; where a neighbour frame lies is found by the bits of the frames
-(memory_map.match_frames) on frames rich enough to compare, and the usual offset of the frame row
+(frame_lattice.match_frames) on frames rich enough to compare, and the usual offset of the frame row
 (else of the whole run) serves the frames with too few cells for that.
 
 A sparse cell that is otherwise normal is a finding of its own (``sparse_cell``, status
@@ -252,7 +252,7 @@ class _Seams:
         read_mask: Callable[[str], np.ndarray | None],
         pitch: tuple[float, float],
     ) -> None:
-        from .memory_map import MemoryMapConfig, Pitch
+        from .frame_lattice import MemoryMapConfig, Pitch
 
         self._by_place = {(frame.col, frame.row): frame for frame in frames}
         self._frames = list(frames)
@@ -267,7 +267,7 @@ class _Seams:
 
     def _frame_sites(self, frame: LayerFrame):
         if frame.key not in self._sites:
-            from .memory_map import read_frame_sites
+            from .frame_lattice import read_frame_sites
 
             sites = None
             mask = self._read(frame.path) if frame.path else None
@@ -287,7 +287,7 @@ class _Seams:
         if key not in self._matched:
             found = None
             if self._rich(a) and self._rich(b):
-                from .memory_map import SEAM_BITS, match_frames
+                from .frame_lattice import SEAM_BITS, match_frames
 
                 first, second = self._frame_sites(a), self._frame_sites(b)
                 if first is not None and second is not None:
@@ -374,7 +374,7 @@ def _translation(seams: "_Seams", by_place: dict, frame: LayerFrame, dc: int, dr
 
 
 def _read_mask(path: str) -> np.ndarray | None:
-    from .memory_map import _read_mask as read
+    from .frame_lattice import _read_mask as read
 
     return read(path)
 

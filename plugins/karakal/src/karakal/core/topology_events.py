@@ -158,23 +158,44 @@ class _Difference:
     each inside its own box: the work follows the disagreements, not the frame.
     """
 
-    flat: np.ndarray  # flat indices of the differing pixels
+    differ: np.ndarray  # the differing pixels, as a mask
     touched_mine: list[int]
     touched_theirs: list[int]
+    _flat: np.ndarray | None = None
+
+    @property
+    def flat(self) -> np.ndarray:
+        """Flat indices of the differing pixels; only the boundary-shift test needs them."""
+
+        if self._flat is None:
+            self._flat = np.flatnonzero(self.differ)
+        return self._flat
+
+
+def _touched_labels(labels: np.ndarray, near: np.ndarray) -> list[int]:
+    counts = np.bincount(labels[near].ravel())
+    counts[0] = 0
+    return np.flatnonzero(counts).tolist()
 
 
 def _difference(mask: np.ndarray, reference: np.ndarray, mine: _Objects, theirs: _Objects) -> _Difference | None:
     differ = mask ^ reference
-    flat = np.flatnonzero(differ)
-    if flat.size == 0:
+    differing_rows = np.flatnonzero(differ.any(axis=1))
+    if differing_rows.size == 0:
         return None
-    near = np.flatnonzero(cv2.dilate(differ.view(np.uint8), np.ones((3, 3), np.uint8)))
-    mine_labels = mine.labels.ravel()[near]
-    theirs_labels = theirs.labels.ravel()[near]
+    height, width = differ.shape
+    differing_columns = np.flatnonzero(differ.any(axis=0))
+    # Dilate only the disagreement box (plus one pixel): same 8-neighbourhood as a full-frame dilate.
+    y0 = max(0, int(differing_rows[0]) - 1)
+    y1 = min(height, int(differing_rows[-1]) + 2)
+    x0 = max(0, int(differing_columns[0]) - 1)
+    x1 = min(width, int(differing_columns[-1]) + 2)
+    crop = np.ascontiguousarray(_as_uint8(differ[y0:y1, x0:x1]))
+    near = cv2.dilate(crop, np.ones((3, 3), np.uint8)) > 0
     return _Difference(
-        flat=flat,
-        touched_mine=np.unique(mine_labels[mine_labels > 0]).tolist(),
-        touched_theirs=np.unique(theirs_labels[theirs_labels > 0]).tolist(),
+        differ=differ,
+        touched_mine=_touched_labels(mine.labels[y0:y1, x0:x1], near),
+        touched_theirs=_touched_labels(theirs.labels[y0:y1, x0:x1], near),
     )
 
 
@@ -464,6 +485,9 @@ def compare_to_reference(
     if mask_bool.shape != reference_bool.shape:
         raise ValueError(f"mask and reference differ in shape: {mask_bool.shape} != {reference_bool.shape}")
     shape = mask_bool.shape
+    # Identical masks have no events: skip connected-components on the whole frame.
+    if not np.any(mask_bool ^ reference_bool):
+        return ()
     mine = mine if mine is not None else _objects(mask_bool)
     theirs = theirs if theirs is not None else _objects(reference_bool)
     difference = _difference(mask_bool, reference_bool, mine, theirs)

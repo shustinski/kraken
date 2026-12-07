@@ -10,9 +10,10 @@ Order of decisions on one frame:
 2. conductor fields: IGNORE, with cells next to them protected (conductor_ignore);
 3. per component: merge (distance-transform cores, grid_merge_cores), cell-likeness,
    geometry (size per side against the bank's limits, shape against the bank's
-   examples, holes), pieces touching the frame border (a flag, decision Н5);
+   examples, holes, deep notches), pieces touching the frame border (a flag, decision Н5);
 4. pieces that together make one normal cell are a split, before any of them can be
-   called debris; what is left and does not look like a cell is debris;
+   called debris; what is left and does not look like a cell is debris; with the zone on,
+   debris drawn as a dashed conductor line is IGNORE too (dashed_conductor);
 5. the class map shows one class per object in the order IGNORE, SPLIT, MERGE,
    BAD_GEOMETRY, DEBRIS, UNKNOWN (decision Н6); other findings stay in the reasons.
 
@@ -37,6 +38,7 @@ except Exception:  # pragma: no cover - OpenCV is a hard dependency of the app
 from . import error_classes as ec
 from .cell_components import CellComponent, ComponentSet, extract_components
 from .conductor_ignore import ConductorConfig, ConductorZones, final_ignore
+from .dashed_conductor import DASHED_LATTICE_PIECE_AREA, DASHED_REASON, DashPiece, find_dashed_lines
 from .grid_merge_cores import (
     _convexity_has_opposing_dents,
     filled_contour_roi,
@@ -87,12 +89,20 @@ class CellErrorConfig:
     split_gap: float = 0.35
     split_shape_slack: float = 1.5
     # A hole larger than this share of the cell (and this many pixels) breaks it.
-    hole_share: float = 0.03
-    hole_min_px: int = 24
+    hole_share: float = 0.015
+    hole_min_px: int = 16
+    # A notch (convexity defect of the outline) at least this deep, in pixels and in shares of the
+    # cell's short side, breaks a cell; only outlines less solid than notch_max_solidity are measured
+    # (clean cells keep their defects under 5 px).
+    notch_min_px: float = 8.0
+    notch_share: float = 0.30
+    notch_max_solidity: float = 0.96
     # Clipped by the frame: a strip along the edge from this share to this many cells long.
-    edge_min_along: float = 0.25
+    # Network masks fade out 1-3 px before the frame edge, so "touching" means within edge_margin_px.
+    edge_min_along: float = 0.15
     edge_max_along: float = 1.25
-    edge_min_solidity: float = 0.80
+    edge_min_solidity: float = 0.55
+    edge_margin_px: int = 3
     # How far uncertainty moves the score; never across the error threshold.
     confidence_weight: float = 0.25
     conductor: ConductorConfig = field(default_factory=ConductorConfig)
@@ -123,6 +133,9 @@ class ErrorRegion:
     touches_border: bool = False
     # Pixels of the object inside its box, packed (np.packbits) to keep runs compact.
     mask_bits: bytes = b""
+    # Outer outline in frame pixels, corners only (what cv2.CHAIN_APPROX_SIMPLE gives), taken from
+    # the component's own contour so the adapter does not trace the mask again. None: not known.
+    outline: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     def mask(self) -> np.ndarray:
         x, y, w, h = self.bbox
@@ -258,6 +271,41 @@ def _confidence_features(uncertainty: np.ndarray, piece: np.ndarray, x0: int, y0
     }
 
 
+def corner_points(contour: np.ndarray) -> np.ndarray | None:
+    """Corners of a closed pixel chain: the points where its step direction changes.
+
+    The same points cv2.CHAIN_APPROX_SIMPLE keeps of a CHAIN_APPROX_NONE contour.
+    """
+
+    pts = np.asarray(contour).reshape(-1, 2)
+    if len(pts) == 0:
+        return None
+    if len(pts) < 3:
+        return pts
+    step = np.roll(pts, -1, axis=0) - pts
+    keep = (step != np.roll(step, 1, axis=0)).any(axis=1)
+    return pts[keep] if keep.any() else pts
+
+
+def notch_depth(contour: np.ndarray) -> float:
+    """Depth in pixels of the deepest notch of an outline: its largest distance from the convex hull."""
+
+    pts = np.asarray(contour, dtype=np.int32).reshape(-1, 1, 2)
+    if len(pts) < 6:
+        return 0.0
+    try:
+        hull = cv2.convexHull(pts, returnPoints=False)
+        if hull is None or len(hull) < 3:
+            return 0.0
+        defects = cv2.convexityDefects(pts, hull)
+    except cv2.error:
+        # Hull indices out of order (an outline touching itself): no depth is measured.
+        return 0.0
+    if defects is None or len(defects) == 0:
+        return 0.0
+    return float(np.asarray(defects).reshape(-1, 4)[:, 3].max()) / 256.0
+
+
 @dataclass(slots=True)
 class _Verdict:
     component: CellComponent
@@ -335,18 +383,37 @@ class _FrameJudge:
     def clipped_by_edge(self, item: CellComponent) -> bool:
         """A strip along the frame edge that a cell cut by the frame leaves (decision Н5)."""
 
-        if not item.touches_border or item.solidity < self.cfg.edge_min_solidity:
+        sides = set(self.near_border_sides(item))
+        if not sides or item.solidity < self.cfg.edge_min_solidity:
             return False
-        sides = set(item.border_sides)
         horizontal = bool(sides & {"left", "right"})
         vertical = bool(sides & {"top", "bottom"})
-        width_cells = item.width / max(1.0, self.bank.cell_width)
+        width_cells = item.width / max(1.0, self.w_hi / 1.12 if self.bank.width_variable else self.bank.cell_width)
         height_cells = item.height / max(1.0, self.h_hi / 1.12 if self.bank.height_variable else self.bank.cell_height)
         if horizontal and vertical:
-            return width_cells <= 1.0 + 0.1 and height_cells <= 1.0 + 0.1
+            return width_cells <= 1.15 and height_cells <= 1.15
         if horizontal:
-            return width_cells <= 1.1 and self.cfg.edge_min_along <= height_cells <= self.cfg.edge_max_along
-        return height_cells <= 1.1 and self.cfg.edge_min_along <= width_cells <= self.cfg.edge_max_along
+            return width_cells <= 1.15 and self.cfg.edge_min_along <= height_cells <= self.cfg.edge_max_along
+        return height_cells <= 1.15 and self.cfg.edge_min_along <= width_cells <= self.cfg.edge_max_along
+
+    def near_border_sides(self, item: CellComponent) -> tuple[str, ...]:
+        """Frame sides the piece touches, or comes within edge_margin_px of (soft mask edges)."""
+
+        if item.border_sides:
+            return item.border_sides
+        rows, cols = self.components.labels.shape[:2]
+        margin = max(0, int(self.cfg.edge_margin_px))
+        x, y, w, h = item.bbox
+        sides = []
+        if x <= margin:
+            sides.append("left")
+        if y <= margin:
+            sides.append("top")
+        if x + w >= cols - margin:
+            sides.append("right")
+        if y + h >= rows - margin:
+            sides.append("bottom")
+        return tuple(sides)
 
     def size_deviation(self, item: CellComponent) -> float:
         def outside(value: float, low: float, high: float) -> float:
@@ -571,6 +638,218 @@ def cells_among(
     }
 
 
+def _classify_components(
+    components: ComponentSet,
+    bank: NormalBank,
+    cfg: CellErrorConfig,
+) -> tuple[_FrameJudge, ConductorZones, dict[int, _Verdict], int]:
+    """Classify every component of one frame using the exact rules of :func:`analyze_cell_errors`."""
+
+    judge = _FrameJudge(components, bank, cfg)
+    sized = [item for item in components.components if item.area >= max(8, int(0.15 * bank.cell_area))]
+    judge.distances(sized)
+
+    zones = _conductor_zones(components, bank, judge, cfg)
+    ignored = set(zones.ignored_labels)
+    near = set(zones.near_labels) | set(zones.protected_labels)
+
+    verdicts: dict[int, _Verdict] = {}
+    split_candidates: list[CellComponent] = []
+    for item in components.components:
+        verdict = _Verdict(item)
+        verdicts[item.label] = verdict
+        if item.label in ignored:
+            verdict.error_class = ec.IGNORE
+            continue
+        if item.area < cfg.debris_min_area_px:
+            continue
+        if item.label in near:
+            verdict.reasons.append("near_conductor")
+        near_border = bool(judge.near_border_sides(item))
+        if near_border:
+            verdict.reasons.append("touches_frame_border")
+        distance = judge.distance(item) if item.area >= max(8, int(0.15 * bank.cell_area)) else float("inf")
+        verdict.features.update(
+            {
+                "width_ratio": item.width / max(1.0, bank.cell_width),
+                "height_ratio": item.height / max(1.0, bank.cell_height),
+                "area_ratio": item.area / max(1.0, bank.cell_area),
+                "normal_distance": float(min(distance, 99.0)),
+                "solidity": item.solidity,
+                "extent": item.extent,
+                "compactness": item.compactness,
+                "contour_area_px": float(item.area),
+            }
+        )
+        merge_score, merge_reasons, merge_features = _merge_verdict(judge, item, cfg)
+        verdict.features.update(merge_features)
+        if merge_reasons:
+            verdict.error_class = ec.MERGE
+            verdict.score = merge_score
+            verdict.reasons.extend(merge_reasons)
+            continue
+        if near_border:
+            # A cell cut by the frame is not judged by size or outline (decision Н5).
+            if judge.clipped_by_edge(item) or judge.cell_like(item):
+                continue
+            if item.area > cfg.unknown_area * judge.full_area:
+                verdict.error_class = ec.UNKNOWN
+                verdict.score = 0.6
+                verdict.reasons.append("large_irregular")
+            elif item.area < cfg.full_min_area * bank.cell_area:
+                verdict.error_class = ec.DEBRIS
+                verdict.score = 0.75
+                verdict.reasons.append("not_cell_like")
+            continue
+        cell_like = judge.cell_like(item)
+        verdict.features["cell_like"] = float(cell_like)
+        if cell_like:
+            size_off = not judge.full_size(item)
+            size_dev = judge.size_deviation(item)
+            shape_ratio = distance / judge.shape_limit
+            verdict.features.update({"size_deviation": size_dev, "shape_ratio": shape_ratio})
+            reasons = []
+            if size_off:
+                if not judge.w_lo <= item.width <= judge.w_hi:
+                    reasons.append("size_width")
+                if not judge.h_lo <= item.height <= judge.h_hi:
+                    reasons.append("size_height")
+            # The mean-template depth test only describes the cell here: on real masks it calls the
+            # network's wavy edges broken, which the bank of normal examples already accepts.
+            if shape_ratio > 1.0:
+                reasons.append("shape")
+            if item.hole_area >= max(cfg.hole_min_px, cfg.hole_share * item.filled_area):
+                reasons.append("hole")
+            if item.solidity < cfg.notch_max_solidity:
+                depth = notch_depth(item.contour)
+                verdict.features["notch_depth"] = depth
+                if depth >= max(cfg.notch_min_px, cfg.notch_share * min(bank.cell_width, bank.cell_height)):
+                    reasons.append("deep_notch")
+            closeness = max(shape_ratio, 1.0 + 5.0 * size_dev if size_off else 0.0)
+            score = _logistic((closeness - 1.0) / 0.15)
+            if reasons:
+                verdict.error_class = ec.BAD_GEOMETRY
+                verdict.score = max(0.5, score)
+                verdict.reasons.extend(reasons)
+            else:
+                verdict.score = min(0.49, score)
+            # A partial piece may still be one half of a split cell.
+            if not judge.full_size(item):
+                split_candidates.append(item)
+            continue
+        if item.area <= cfg.merge_min_area * judge.full_area:
+            split_candidates.append(item)
+        if item.area > cfg.unknown_area * judge.full_area:
+            verdict.error_class = ec.UNKNOWN
+            verdict.score = 0.6
+            verdict.reasons.append("large_irregular")
+        else:
+            verdict.error_class = ec.DEBRIS
+            verdict.score = 0.75 + 0.2 * max(0.0, 1.0 - item.area / max(1.0, bank.cell_area))
+            verdict.reasons.append("not_cell_like")
+
+    split_groups = _find_splits(judge, verdicts, split_candidates, cfg)
+    if cfg.conductor_zone:
+        _ignore_dashed_conductors(judge, verdicts, cfg)
+    return judge, zones, verdicts, split_groups
+
+
+def _ignore_dashed_conductors(judge: _FrameJudge, verdicts: dict[int, _Verdict], cfg: CellErrorConfig) -> None:
+    """Debris drawn as a dashed conductor line is IGNORE with the reason ``dashed_conductor``."""
+
+    bank = judge.bank
+    pieces: list[DashPiece] = []
+    cells: list[tuple[float, float]] = []
+    cell_labels: list[int] = []
+    cell_boxes: list[tuple[int, int, int, int]] = []
+    normal_cells: list[tuple[float, float]] = []
+    normal_boxes: list[tuple[int, int, int, int]] = []
+    part_of_cell = DASHED_LATTICE_PIECE_AREA * float(bank.cell_area)
+    for verdict in verdicts.values():
+        item = verdict.component
+        is_normal_cell = verdict.error_class == ec.OK and bool(verdict.features.get("cell_like"))
+        # The lattice of the frame: normal cells and broken or merged pieces of at least a part of a
+        # cell's size (a row of broken cells next to another).
+        if is_normal_cell or (
+            verdict.error_class in (ec.DEBRIS, ec.BAD_GEOMETRY, ec.UNKNOWN, ec.MERGE) and item.area >= part_of_cell
+        ):
+            x, y, w, h = item.bbox
+            box = (x, y, x + w - 1, y + h - 1)
+            cells.append(item.centroid)
+            cell_labels.append(item.label)
+            cell_boxes.append(box)
+            if is_normal_cell:
+                normal_cells.append(item.centroid)
+                normal_boxes.append(box)
+        if verdict.error_class == ec.OK:
+            continue
+        # Parts of a split cell are one cell; pieces at the frame edge are judged by their own rule.
+        if verdict.error_class not in (ec.DEBRIS, ec.BAD_GEOMETRY) or verdict.split_group >= 0:
+            continue
+        if item.area < cfg.debris_min_area_px or "touches_frame_border" in verdict.reasons:
+            continue
+        pieces.append(DashPiece(item.label, float(item.centroid[0]), float(item.centroid[1]), int(item.area), verdict.error_class == ec.DEBRIS))
+    lines = find_dashed_lines(
+        pieces,
+        np.asarray(cells, dtype=np.float64).reshape(-1, 2),
+        cell_width=float(bank.cell_width),
+        cell_height=float(bank.cell_height),
+        cell_area=float(bank.cell_area),
+        cell_labels=cell_labels,
+        cell_boxes=np.asarray(cell_boxes, dtype=np.float64).reshape(-1, 4),
+        normal_cells=np.asarray(normal_cells, dtype=np.float64).reshape(-1, 2),
+        normal_boxes=np.asarray(normal_boxes, dtype=np.float64).reshape(-1, 4),
+    )
+    for line in lines:
+        for label in line.labels:
+            verdict = verdicts[label]
+            verdict.error_class = ec.IGNORE
+            verdict.score = 0.0
+            if DASHED_REASON not in verdict.reasons:
+                verdict.reasons.append(DASHED_REASON)
+
+
+def layer_piece_classes(
+    source: np.ndarray | ComponentSet,
+    bank: NormalBank,
+    labels: Sequence[int] | None = None,
+    *,
+    config: CellErrorConfig | None = None,
+) -> dict[int, int]:
+    """Error class (``ec.IGNORE``, ``ec.SPLIT``, ``ec.MERGE``, ``ec.BAD_GEOMETRY``, ``ec.DEBRIS``,
+    ``ec.UNKNOWN``, ``ec.OK``) of each component on its own layer — the same verdict as
+    :func:`analyze_cell_errors`.
+
+    One difference from the regions of :func:`analyze_cell_errors`: a crumb below
+    ``config.debris_min_area_px`` (outside conductor zones) gets no region there at all, it is
+    skipped before any verdict; here it is ``ec.DEBRIS``, so that a pair never takes it for a
+    normal cell (``ec.OK``). A piece left ``ec.OK`` that is neither cell-like nor cut by the frame
+    is ``ec.OK`` here and has no region there either. Returns an empty dict when the bank is not
+    ready or the mask is empty/full.
+    """
+
+    cfg = config or CellErrorConfig()
+    components = source if isinstance(source, ComponentSet) else extract_components(source, normalization=cfg.normalization)
+    if not bank.ready or components.normalized.status in ("empty", "full"):
+        return {}
+    _judge, _zones, verdicts, _split_groups = _classify_components(components, bank, cfg)
+    wanted = None if labels is None else {int(label) for label in labels}
+    classes: dict[int, int] = {}
+    for label, verdict in verdicts.items():
+        if wanted is not None and label not in wanted:
+            continue
+        if verdict.error_class == ec.IGNORE:
+            cls = ec.IGNORE
+        elif verdict.split_group >= 0:
+            cls = ec.SPLIT
+        elif verdict.component.area < cfg.debris_min_area_px:
+            cls = ec.DEBRIS
+        else:
+            cls = int(verdict.error_class)
+        classes[int(label)] = cls
+    return classes
+
+
 def analyze_cell_errors(
     mask_image: np.ndarray,
     bank: NormalBank,
@@ -620,108 +899,9 @@ def analyze_cell_errors(
             diagnostics=diagnostics,
         )
 
-    judge = _FrameJudge(components, bank, cfg)
-    sized = [item for item in components.components if item.area >= max(8, int(0.15 * bank.cell_area))]
-    judge.distances(sized)
-
-    zones = _conductor_zones(components, bank, judge, cfg)
+    judge, zones, verdicts, split_groups = _classify_components(components, bank, cfg)
     ignored = set(zones.ignored_labels)
-    near = set(zones.near_labels) | set(zones.protected_labels)
     diagnostics["conductor_window"] = zones.window
-
-    verdicts: dict[int, _Verdict] = {}
-    split_candidates: list[CellComponent] = []
-    for item in components.components:
-        verdict = _Verdict(item)
-        verdicts[item.label] = verdict
-        if item.label in ignored:
-            verdict.error_class = ec.IGNORE
-            continue
-        if item.area < cfg.debris_min_area_px:
-            continue
-        if item.label in near:
-            verdict.reasons.append("near_conductor")
-        if item.touches_border:
-            verdict.reasons.append("touches_frame_border")
-        distance = judge.distance(item) if item.area >= max(8, int(0.15 * bank.cell_area)) else float("inf")
-        verdict.features.update(
-            {
-                "width_ratio": item.width / max(1.0, bank.cell_width),
-                "height_ratio": item.height / max(1.0, bank.cell_height),
-                "area_ratio": item.area / max(1.0, bank.cell_area),
-                "normal_distance": float(min(distance, 99.0)),
-                "solidity": item.solidity,
-                "extent": item.extent,
-                "compactness": item.compactness,
-                "contour_area_px": float(item.area),
-            }
-        )
-        merge_score, merge_reasons, merge_features = _merge_verdict(judge, item, cfg)
-        verdict.features.update(merge_features)
-        if merge_reasons:
-            verdict.error_class = ec.MERGE
-            verdict.score = merge_score
-            verdict.reasons.extend(merge_reasons)
-            continue
-        if item.touches_border:
-            # A cell cut by the frame is not judged by size or outline (decision Н5).
-            if judge.clipped_by_edge(item) or judge.cell_like(item):
-                continue
-            if item.area > cfg.unknown_area * judge.full_area:
-                verdict.error_class = ec.UNKNOWN
-                verdict.score = 0.6
-                verdict.reasons.append("large_irregular")
-            elif item.area < cfg.full_min_area * bank.cell_area:
-                verdict.error_class = ec.DEBRIS
-                verdict.score = 0.75
-                verdict.reasons.append("not_cell_like")
-            continue
-        cell_like = judge.cell_like(item)
-        verdict.features["cell_like"] = float(cell_like)
-        if cell_like:
-            size_off = not judge.full_size(item)
-            size_dev = judge.size_deviation(item)
-            shape_ratio = distance / judge.shape_limit
-            deviation, deep = judge.template_deep(item)
-            verdict.features.update(
-                {"size_deviation": size_dev, "shape_ratio": shape_ratio, "template_deviation": deviation, "template_deep_pixels": float(deep)}
-            )
-            reasons = []
-            if size_off:
-                if not judge.w_lo <= item.width <= judge.w_hi:
-                    reasons.append("size_width")
-                if not judge.h_lo <= item.height <= judge.h_hi:
-                    reasons.append("size_height")
-            # The mean-template depth test only describes the cell here: on real masks it calls the
-            # network's wavy edges broken, which the bank of normal examples already accepts.
-            if shape_ratio > 1.0:
-                reasons.append("shape")
-            if item.hole_area >= max(cfg.hole_min_px, cfg.hole_share * item.filled_area):
-                reasons.append("hole")
-            closeness = max(shape_ratio, 1.0 + 5.0 * size_dev if size_off else 0.0)
-            score = _logistic((closeness - 1.0) / 0.15)
-            if reasons:
-                verdict.error_class = ec.BAD_GEOMETRY
-                verdict.score = max(0.5, score)
-                verdict.reasons.extend(reasons)
-            else:
-                verdict.score = min(0.49, score)
-            # A partial piece may still be one half of a split cell.
-            if not judge.full_size(item):
-                split_candidates.append(item)
-            continue
-        if item.area <= cfg.merge_min_area * judge.full_area:
-            split_candidates.append(item)
-        if item.area > cfg.unknown_area * judge.full_area:
-            verdict.error_class = ec.UNKNOWN
-            verdict.score = 0.6
-            verdict.reasons.append("large_irregular")
-        else:
-            verdict.error_class = ec.DEBRIS
-            verdict.score = 0.75 + 0.2 * max(0.0, 1.0 - item.area / max(1.0, bank.cell_area))
-            verdict.reasons.append("not_cell_like")
-
-    split_groups = _find_splits(judge, verdicts, split_candidates, cfg)
     diagnostics["split_groups"] = split_groups
 
     if uncertainty is not None:
@@ -765,8 +945,11 @@ def analyze_cell_errors(
         ids = [item.component.label for item in members]
         # One piece (almost every region) is a plain comparison: np.isin costs far more per call.
         piece = labels[y0:y1, x0:x1] == ids[0] if len(ids) == 1 else np.isin(labels[y0:y1, x0:x1], ids)
-        area = int(np.count_nonzero(piece))
-        ys, xs = np.nonzero(piece)
+        areas = [int(item.component.area) for item in members]
+        area = sum(areas)
+        cx = sum(a * item.component.centroid[0] for a, item in zip(areas, members)) / float(max(1, area))
+        cy = sum(a * item.component.centroid[1] for a, item in zip(areas, members)) / float(max(1, area))
+        outline = corner_points(members[0].component.contour) if len(members) == 1 else None
         score, extra = confidence_adjusted(score, features, error_class != ec.OK)
         bucket.append(
             ErrorRegion(
@@ -774,14 +957,15 @@ def analyze_cell_errors(
                 error_class=int(error_class),
                 score=float(score),
                 bbox=(int(x0), int(y0), int(x1 - x0), int(y1 - y0)),
-                centroid=(float(x0 + xs.mean()), float(y0 + ys.mean())),
+                centroid=(float(cx), float(cy)),
                 pixel_area=area,
                 component_ids=tuple(sorted(int(value) for value in ids)),
                 reasons=tuple(dict.fromkeys(reasons + extra)),
                 evidence_sources=tuple(sources),
                 feature_snapshot=tuple((key, float(value)) for key, value in sorted(features.items())),
-                touches_border=any(item.component.touches_border for item in members),
+                touches_border=any(bool(judge.near_border_sides(item.component)) for item in members),
                 mask_bits=_pack(piece),
+                outline=outline,
             )
         )
 
@@ -832,12 +1016,37 @@ def analyze_cell_errors(
                     mask_bits=_pack(piece),
                 )
             )
+    # Dashes of a conductor line: one IGNORE region per dash, outside the density zone.
+    dashes = [
+        verdict.component
+        for verdict in verdicts.values()
+        if verdict.error_class == ec.IGNORE and DASHED_REASON in verdict.reasons
+    ]
+    for item in sorted(dashes, key=lambda value: (value.bbox[1], value.bbox[0])):
+        piece, x, y = item.crop(labels)
+        ignore_regions.append(
+            ErrorRegion(
+                instance_id=len(ignore_regions) + 1,
+                error_class=ec.IGNORE,
+                score=0.0,
+                bbox=(int(x), int(y), int(piece.shape[1]), int(piece.shape[0])),
+                centroid=(float(item.centroid[0]), float(item.centroid[1])),
+                pixel_area=int(item.area),
+                component_ids=(int(item.label),),
+                reasons=(DASHED_REASON,),
+                evidence_sources=("mask",),
+                feature_snapshot=(),
+                mask_bits=_pack(piece),
+                outline=corner_points(item.contour),
+            )
+        )
 
     ok_scores = [verdict.score for verdict in verdicts.values() if verdict.error_class == ec.OK and verdict.score > 0]
     diagnostics.update(
         {
             "objects_ok": len(normal_regions),
-            "objects_ignored": len(ignored),
+            "objects_ignored": len(ignored) + len(dashes),
+            "dashed_conductor_pieces": len(dashes),
             "near_threshold_ok": sum(1 for value in ok_scores if value >= 0.25),
             "elapsed_ms": round((perf_counter() - started) * 1000.0, 1),
         }

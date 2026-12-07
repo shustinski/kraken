@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -9,16 +10,22 @@ import pytest
 from kraken_core.analysis_protocol import AnalysisProfileKind
 from PyQt6.QtCore import QSettings
 
+from karakal.core import error_classes as ec
 from karakal.core import grid_anomaly
+from karakal.core.cell_components import extract_components
+from karakal.core.cell_error_analysis import CellErrorConfig, layer_piece_classes
 from karakal.core.image_io import _grayscale_array_to_qimage
 from karakal.core.mask_normalization import binarize_mask
+from karakal.core.normal_bank import build_normal_bank
 from karakal.core.pair_conflict import (
+    CONFLICT_ALGORITHM_VERSION,
     CONFLICT_AREA_FEATURE,
     CONFLICT_REASON,
     CONFLICT_SHARE_FEATURE,
     CONFLICT_SPLIT_FEATURE,
     PAIR_CONFLICT_LAYER,
     ConflictThresholds,
+    _cache_key,
     analyze_class_conflict_frame_paths,
     analyze_class_conflict_masks,
     conflict_features,
@@ -96,16 +103,451 @@ def test_thresholds_hide_small_overlaps_without_a_new_run() -> None:
     assert filter_class_conflicts(raw, ConflictThresholds(min_area_px=200)).per_cell_results == ()
 
 
-@needs_cv2
-def test_a_small_speck_of_the_other_class_inside_a_cell_counts_by_its_own_area() -> None:
-    """The share is taken of the smaller of the two cells: a speck covers itself fully."""
+def _bank_for(cell_w: int, cell_h: int):
+    boxes = [
+        (10 + (cell_w + 10) * col, 10 + (cell_h + 12) * row, cell_w, cell_h)
+        for row in range(3)
+        for col in range(8)
+    ]
+    shape = (10 + (cell_h + 12) * 3 + 10, 10 + (cell_w + 10) * 8 + 10)
+    frame = np.where(_cells(shape=shape, boxes=boxes), np.uint8(255), np.uint8(0))
+    built = build_normal_bank([extract_components(frame) for _ in range(4)])
+    assert built.ready
+    return built
 
-    zeros = _cells(boxes=((40, 10, 20, 40),))
-    speck = _cells(boxes=((44, 20, 2, 2),))
-    blob = _cells(boxes=((44, 20, 8, 8),))
-    assert filter_class_conflicts(analyze_class_conflict_masks(speck, zeros), ConflictThresholds()).per_cell_results == ()
-    (cell,) = filter_class_conflicts(analyze_class_conflict_masks(blob, zeros), ConflictThresholds()).per_cell_results
+
+@needs_cv2
+def test_debris_of_one_layer_inside_a_cell_of_the_other_is_not_a_conflict() -> None:
+    """An 8x8 crumb and a 0.3-cell shard, debris on their layer: a conflict without banks, none with."""
+
+    bank = _bank_for(20, 40)  # 800 px normal cell
+    zeros = _cells(shape=(120, 160), boxes=((40, 20, 20, 40),))
+    for name, box in (("crumb_8x8", (44, 30, 8, 8)), ("shard_0.3", (42, 26, 15, 16))):
+        ones = _cells(shape=(120, 160), boxes=(box,))
+        assert layer_piece_classes(ones, bank) == {1: ec.DEBRIS}, name
+        assert len(analyze_class_conflict_masks(ones, zeros).per_cell_results) == 1, name
+        assert analyze_class_conflict_masks(ones, zeros, ones_bank=bank, zeros_bank=bank).per_cell_results == (), name
+    # Crumbs of 2x1 and 2x2 are hidden already by the jitter filter and the display minimum; with a
+    # bank they are debris of their layer too (the 2x1 one below the analysis floor).
+    for box in ((44, 30, 2, 1), (44, 30, 2, 2)):
+        ones = _cells(shape=(120, 160), boxes=(box,))
+        assert layer_piece_classes(ones, bank) == {1: ec.DEBRIS}
+        assert analyze_class_conflict_masks(ones, zeros, ones_bank=bank, zeros_bank=bank).per_cell_results == ()
+
+
+@needs_cv2
+def test_a_bank_of_one_layer_checks_only_the_pieces_of_that_layer() -> None:
+    bank = _bank_for(20, 40)
+    cell = _cells(shape=(120, 160), boxes=((40, 20, 20, 40),))
+    crumb = _cells(shape=(120, 160), boxes=((44, 30, 8, 8),))
+    # The debris is on the layer with the bank: dropped.
+    assert analyze_class_conflict_masks(crumb, cell, ones_bank=bank).per_cell_results == ()
+    assert analyze_class_conflict_masks(cell, crumb, zeros_bank=bank).per_cell_results == ()
+    # The debris is on the layer without a bank: kept as before.
+    assert len(analyze_class_conflict_masks(crumb, cell, zeros_bank=bank).per_cell_results) == 1
+    assert len(analyze_class_conflict_masks(cell, crumb, ones_bank=bank).per_cell_results) == 1
+
+
+@needs_cv2
+def test_a_cell_cut_by_the_frame_stays_a_conflict_and_a_crumb_at_the_frame_does_not() -> None:
+    bank = _bank_for(20, 40)
+    zeros = _cells(shape=(120, 160), boxes=((0, 10, 20, 100),))
+    ones = _cells(shape=(120, 160), boxes=((0, 20, 10, 40), (0, 80, 4, 4)))
+    classes = layer_piece_classes(ones, bank)
+    assert sorted(classes.values()) == sorted([ec.OK, ec.DEBRIS])
+    result = analyze_class_conflict_masks(ones, zeros, ones_bank=bank, zeros_bank=bank)
+    assert [cell.bbox for cell in result.per_cell_results] == [(0, 20, 10, 40)]
+
+
+@needs_cv2
+def test_owners_split_and_ignore_on_their_layer_keep_the_conflict() -> None:
+    from karakal.core.synthetic_masks import add_defect, normal_frame
+
+    # A cell drawn in two pieces by the ones network (a split of its layer) under a whole zeros cell.
+    bank = build_normal_bank([extract_components(normal_frame(seed=seed).mask) for seed in range(100, 104)])
+    frame = add_defect(normal_frame(seed=2), "split", seed=3)
+    ones = frame.mask > 0
+    classes = layer_piece_classes(frame.mask, bank)
+    split_labels = [label for label, value in classes.items() if value == ec.SPLIT]
+    assert len(split_labels) >= 2
+    labels = extract_components(frame.mask).labels
+    ys, xs = np.nonzero(np.isin(labels, split_labels))
+    zeros = np.zeros_like(ones)
+    zeros[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1] = True
+    with_banks = analyze_class_conflict_masks(ones, zeros, ones_bank=bank, zeros_bank=bank)
+    assert len(with_banks.per_cell_results) == len(analyze_class_conflict_masks(ones, zeros).per_cell_results) >= 2
+
+    # Conductor grain (IGNORE on its layer) under a zeros rectangle: not debris, the conflict stays.
+    grain_frame = add_defect(normal_frame(seed=1), "conductor", seed=1)
+    grain_bank = build_normal_bank([extract_components(grain_frame.mask)])
+    grain_classes = layer_piece_classes(grain_frame.mask, grain_bank)
+    grain_components = extract_components(grain_frame.mask)
+    ignored = [
+        item
+        for item in grain_components.components
+        if grain_classes.get(item.label) == ec.IGNORE and item.area >= 30 and min(item.width, item.height) >= 4
+    ]
+    assert ignored, "the synthetic conductor gives grain the layer ignores"
+    piece = ignored[0]
+    x, y, w, h = piece.bbox
+    grain_zeros = np.zeros(grain_frame.mask.shape, dtype=bool)
+    grain_zeros[y - 3 : y + h + 3, x - 3 : x + w + 3] = True
+    found = analyze_class_conflict_masks(
+        grain_frame.mask > 0, grain_zeros, ones_bank=grain_bank, zeros_bank=grain_bank, ones_image=grain_frame.mask
+    )
+    assert any(
+        cell.bbox[0] >= x and cell.bbox[1] >= y and cell.bbox[0] < x + w and cell.bbox[1] < y + h
+        for cell in found.per_cell_results
+    )
+
+
+@needs_cv2
+def test_the_pair_follows_the_geometry_setting_of_the_layer(tmp_path) -> None:
+    """A piece that the strict geometry setting calls debris and the soft one broken geometry: the
+    pair agrees with its layer under both, and the setting is part of the cache key."""
+
+    from karakal.core.cell_error_analysis import analyze_cell_errors
+
+    bank = _bank_for(20, 40)
+    piece = np.zeros((120, 160), np.uint8)
+    grid_anomaly.cv2.ellipse(piece, (80, 60), (8, 9), 0, 0, 360, 255, -1)
+    zeros = _cells(shape=(120, 160), boxes=((70, 40, 20, 40),))
+    soft, strict = CellErrorConfig(geometry_sensitivity=0), CellErrorConfig(geometry_sensitivity=100)
+    for config, expected in ((soft, ec.BAD_GEOMETRY), (strict, ec.DEBRIS)):
+        (region,) = analyze_cell_errors(piece, bank, config=config).regions
+        assert region.error_class == expected
+        found = analyze_class_conflict_masks(piece > 0, zeros, ones_bank=bank, zeros_bank=bank, config=config)
+        assert len(found.per_cell_results) == (0 if expected == ec.DEBRIS else 1)
+
+    p1 = _save(tmp_path / "k", "a.png", piece > 0)
+    p2 = _save(tmp_path / "k", "b.png", zeros)
+    keys = {
+        _cache_key(p1, p2, "f", bank, bank, config)
+        for config in (soft, strict, CellErrorConfig(merge_sensitivity=80), CellErrorConfig(conductor_zone=False))
+    }
+    assert len(keys) == 4
+
+
+@needs_cv2
+def test_the_worker_gives_a_pair_the_cell_settings_of_its_layers() -> None:
+    from karakal.core.grid_anomaly import GridDamageAnalysisConfig, _cell_error_config
+    from karakal.core.workers import MultiModelGridInspectionWorker
+
+    config = GridDamageAnalysisConfig(geometry_sensitivity=12, merge_sensitivity=77)
+    key = pair_key("o", "z")
+    worker = MultiModelGridInspectionWorker((), (), config, conflict_pairs=((key, "o", "z"),), use_cache=False)
+    analyze = worker._pair_analysis(key)
+    assert analyze.keywords["config"] == _cell_error_config(config.normalized())
+    assert analyze.keywords["config"].geometry_sensitivity == 12
+    assert analyze.keywords["config"].merge_sensitivity == 77
+
+
+@needs_cv2
+def test_whole_cell_and_neighbour_overlap_and_merge_remain_conflicts_with_banks() -> None:
+    """Whole-cell overlap, 15% neighbour overlap, and a merge/large blob over a cell are all conflicts."""
+
+    bank = _bank_for(20, 40)  # 800 px normal cell
+    # 1. Whole cell in both networks -> conflict, share ~= 1.0
+    ones_whole = _cells(shape=(120, 160), boxes=((40, 20, 20, 40),))
+    zeros_whole = _cells(shape=(120, 160), boxes=((40, 20, 20, 40),))
+    (cell,) = analyze_class_conflict_masks(ones_whole, zeros_whole, ones_bank=bank, zeros_bank=bank).per_cell_results
     assert conflict_features(cell)[CONFLICT_SHARE_FEATURE] == pytest.approx(1.0)
+
+    # 2. Neighbour full cells overlapping by 15% -> conflict; display thresholds still hide it
+    zeros_nb = _cells(shape=(120, 160), boxes=((40, 20, 20, 40),))
+    ones_nb = _cells(shape=(120, 160), boxes=((57, 20, 20, 40),))  # 3x40 = 120 / 800 = 15%
+    raw_nb = analyze_class_conflict_masks(ones_nb, zeros_nb, ones_bank=bank, zeros_bank=bank)
+    assert len(raw_nb.per_cell_results) == 1
+    assert conflict_features(raw_nb.per_cell_results[0])[CONFLICT_SHARE_FEATURE] == pytest.approx(120 / 800)
+    assert filter_class_conflicts(raw_nb, ConflictThresholds(min_cell_share=0.20)).per_cell_results == ()
+    assert len(filter_class_conflicts(raw_nb, ConflictThresholds(min_cell_share=0.10)).per_cell_results) == 1
+
+    # 3. Merged pair (two cells joined by a bridge) or blob larger than a cell over a zero cell -> conflict (not DEBRIS)
+    ones_merged = _cells(shape=(120, 180), boxes=((40, 20, 20, 40), (66, 20, 20, 40), (58, 35, 10, 10)))
+    zeros_single = _cells(shape=(120, 180), boxes=((40, 20, 20, 40),))
+    assert layer_piece_classes(ones_merged, bank)[1] == ec.MERGE
+    merged_res = analyze_class_conflict_masks(ones_merged, zeros_single, ones_bank=bank, zeros_bank=bank)
+    assert len(merged_res.per_cell_results) == 1
+
+    ones_large = _cells(shape=(120, 180), boxes=((30, 15, 50, 50),))  # 2500 px > unknown_area * 800
+    assert layer_piece_classes(ones_large, bank)[1] == ec.UNKNOWN
+    large_res = analyze_class_conflict_masks(ones_large, zeros_single, ones_bank=bank, zeros_bank=bank)
+    assert len(large_res.per_cell_results) == 1
+
+
+def _triangles(x: int, y: int) -> tuple[np.ndarray, np.ndarray]:
+    """A 12x30 cell of the array cut along its diagonal: the ones and the zeros triangle."""
+
+    upper, lower = np.zeros((130, 200), bool), np.zeros((130, 200), bool)
+    for row in range(30):
+        cut = int(round(12 * row / 30))
+        upper[y + row, x + cut : x + 12] = True
+        lower[y + row, x : x + cut] = True
+    return upper, lower
+
+
+@needs_cv2
+def test_a_split_cell_is_a_conflict_only_when_neither_half_is_debris() -> None:
+    """Rule of 25.11.2026: halves that are no debris on their layers (broken geometry) are a conflict;
+    one half or both debris, or crumbs: no conflict, even when together they make a normal cell."""
+
+    bank = _bank_for(12, 30)  # matches _array_cells()
+    x, y, _w, _h = _array_cells()[10]
+    ones_halves, zeros_halves = _split_frame({10: ((x, y, 6, 30), (x + 6, y, 6, 30))})
+    assert layer_piece_classes(ones_halves, bank)[int(extract_components(ones_halves).labels[y + 5, x + 2])] == ec.BAD_GEOMETRY
+    assert layer_piece_classes(zeros_halves, bank)[int(extract_components(zeros_halves).labels[y + 5, x + 8])] == ec.BAD_GEOMETRY
+    assert len(_splits(analyze_class_conflict_masks(ones_halves, zeros_halves, ones_bank=bank, zeros_bank=bank))) == 1
+
+    # A 9x30 part plus a 3x30 strip, debris on its layer: together the whole cell, still no conflict.
+    ones_part, zeros_strip = _split_frame({10: ((x, y, 9, 30), (x + 9, y, 3, 30))})
+    assert layer_piece_classes(zeros_strip, bank)[int(extract_components(zeros_strip).labels[y + 5, x + 10])] == ec.DEBRIS
+    assert len(_splits(analyze_class_conflict_masks(ones_part, zeros_strip))) == 1
+    assert _splits(analyze_class_conflict_masks(ones_part, zeros_strip, ones_bank=bank, zeros_bank=bank)) == []
+
+    # Both diagonal halves are debris on their layers.
+    ones, zeros = _split_frame({})
+    ones[y : y + 30, x : x + 12] = zeros[y : y + 30, x : x + 12] = False
+    upper, lower = _triangles(x, y)
+    ones, zeros = ones | upper, zeros | lower
+    labels_ones, labels_zeros = extract_components(ones).labels, extract_components(zeros).labels
+    assert layer_piece_classes(ones, bank)[int(labels_ones[y + 5, x + 10])] == ec.DEBRIS
+    assert layer_piece_classes(zeros, bank)[int(labels_zeros[y + 25, x + 1])] == ec.DEBRIS
+    assert _splits(analyze_class_conflict_masks(ones, zeros, ones_bank=bank, zeros_bank=bank)) == []
+
+    # Two crumbs side by side.
+    ones_crumbs, zeros_crumbs = _split_frame({})
+    ones_crumbs[100:106, 185:189] = True
+    zeros_crumbs[100:106, 190:194] = True
+    assert _splits(analyze_class_conflict_masks(ones_crumbs, zeros_crumbs, ones_bank=bank, zeros_bank=bank)) == []
+
+
+@needs_cv2
+def test_two_cells_of_broken_geometry_overlapping_in_one_cell_are_a_conflict() -> None:
+    bank = _bank_for(20, 40)
+    ones, zeros = np.zeros((120, 160), np.uint8), np.zeros((120, 160), np.uint8)
+    grid_anomaly.cv2.ellipse(ones, (80, 60), (8, 9), 0, 0, 360, 255, -1)
+    grid_anomaly.cv2.ellipse(zeros, (82, 62), (8, 12), 0, 0, 360, 255, -1)
+    assert layer_piece_classes(ones, bank) == {1: ec.BAD_GEOMETRY}
+    assert layer_piece_classes(zeros, bank) == {1: ec.BAD_GEOMETRY}
+    (cell,) = analyze_class_conflict_masks(ones > 0, zeros > 0, ones_bank=bank, zeros_bank=bank).per_cell_results
+    assert CONFLICT_SPLIT_FEATURE not in conflict_features(cell)
+
+
+@needs_cv2
+def test_missing_bank_keeps_legacy_behaviour_and_logs_warning(caplog, tmp_path) -> None:
+    """Without a ready bank, old behaviour is preserved: a DEBUG line per frame, a WARNING per pair
+    from the worker (not 20 000 lines from the processes)."""
+
+    zeros = _cells(shape=(120, 160), boxes=((40, 20, 20, 40),))
+    blob = _cells(shape=(120, 160), boxes=((44, 30, 8, 8),))
+    with caplog.at_level(logging.DEBUG, logger="karakal.core.pair_conflict"):
+        (cell,) = filter_class_conflicts(
+            analyze_class_conflict_masks(blob, zeros, frame_id="no_bank_frame"), ConflictThresholds()
+        ).per_cell_results
+    assert conflict_features(cell)[CONFLICT_SHARE_FEATURE] == pytest.approx(1.0)
+    frame_lines = [rec for rec in caplog.records if "no ready normal bank" in rec.message]
+    assert frame_lines and all(rec.levelno == logging.DEBUG for rec in frame_lines)
+
+    # Cache key includes version v5 and both bank_ids
+    assert CONFLICT_ALGORITHM_VERSION == "pair_class_conflict.v6"
+    bank_a = _bank_for(12, 30)
+    bank_b = _bank_for(20, 40)
+    p1 = _save(tmp_path / "k", "a.png", zeros)
+    p2 = _save(tmp_path / "k", "b.png", blob)
+    k1 = _cache_key(p1, p2, "f1", bank_a, bank_b)
+    k2 = _cache_key(p1, p2, "f1", bank_b, bank_a)
+    assert bank_a.bank_id in k1 and bank_b.bank_id in k1
+    assert k1 != k2
+
+    # Worker _pair_analysis also logs a warning and still returns a callable when banks are missing
+    from karakal.core.workers import MultiModelGridInspectionWorker
+
+    key = pair_key("o", "z")
+    worker = MultiModelGridInspectionWorker((), (), conflict_pairs=((key, "o", "z"),), use_cache=False)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="karakal.core.workers"):
+        fn = worker._pair_analysis(key)
+    assert fn is not None
+    assert [rec.levelno for rec in caplog.records if "no ready normal bank" in rec.message] == [logging.WARNING]
+
+
+def _layer_run(tmp_path: Path, operator_debris: int = 4):
+    """The run's config (cell types without the conductor zone, as the program starts) and a bank
+    of normal cells from synthetic frames, as the run builds it."""
+
+    from karakal.core.grid_anomaly import GRID_DAMAGE_REASON_TYPES, GridDamageAnalysisConfig, estimate_run_normal_profile
+    from karakal.core.synthetic_masks import normal_frame
+
+    config = GridDamageAnalysisConfig(
+        scoring_mode="calibrated",
+        debris_min_area_px=operator_debris,
+        enabled_reason_types=tuple(item for item in GRID_DAMAGE_REASON_TYPES if item != "conductor_zone"),
+    ).normalized()
+    paths = [str(_save(tmp_path / "run", f"n{seed}.png", normal_frame(seed=seed).mask > 0)) for seed in range(100, 104)]
+    profile = estimate_run_normal_profile(paths, config=config)
+    assert profile is not None and profile.normal_bank.ready
+    return config, profile
+
+
+def _dirty_frame() -> np.ndarray:
+    """Synthetic cells with a split cell, debris, crumbs of 2..30 px (one at the frame edge) and
+    cells cut by the right edge of the frame."""
+
+    from karakal.core.synthetic_masks import add_defect, normal_frame
+
+    mask = add_defect(add_defect(normal_frame(seed=5), "split", seed=2), "debris", seed=4).mask.copy()
+    for x, y, w, h in ((56, 100, 1, 2), (56, 120, 2, 2), (56, 140, 3, 3), (56, 160, 4, 5), (56, 300, 5, 6), (0, 210, 3, 3)):
+        mask[y : y + h, x : x + w] = 255
+    return mask
+
+
+@needs_cv2
+@pytest.mark.parametrize("operator_debris", [4, 24])
+def test_the_layer_result_tells_the_debris_of_every_piece_like_the_layer_itself(tmp_path, operator_debris) -> None:
+    """Every piece of a frame: debris by the layer's finished result exactly when debris by its
+    classification, also when the operator's debris size dropped small debris from the result."""
+
+    from karakal.core.grid_anomaly import _cell_error_config, analyze_grid_frame_path
+    from karakal.core.pair_conflict import _recorded_debris, layer_verdicts
+
+    config, profile = _layer_run(tmp_path, operator_debris)
+    bank, cell_config = profile.normal_bank, _cell_error_config(config)
+    frame = _dirty_frame()
+    path = tmp_path / "dirty.png"
+    assert _grayscale_array_to_qimage(frame).save(str(path))
+    result = analyze_grid_frame_path(path, config=config, reference_profile=profile, use_cache=False)
+    verdicts = layer_verdicts(result, mask_path=path, min_area_px=max(4, operator_debris), reason_types=config.enabled_reason_types)
+    assert verdicts is not None and verdicts.min_area == max(4, operator_debris)
+    classes = layer_piece_classes(frame, bank, config=cell_config)
+    assert {ec.DEBRIS, ec.SPLIT, ec.OK} <= set(classes.values())
+    count, _labels, stats, _centroids = grid_anomaly.cv2.connectedComponentsWithStats(
+        binarize_mask(frame, cell_config.normalization).astype(np.uint8), connectivity=8
+    )
+    said = {label: _recorded_debris(verdicts, stats, label, frame.shape, bank, cell_config) for label in range(1, count)}
+    assert said == {label: classes.get(label) == ec.DEBRIS for label in range(1, count)}
+
+
+@needs_cv2
+def test_a_layer_result_that_cannot_tell_debris_is_not_used(tmp_path) -> None:
+    from dataclasses import replace
+
+    from karakal.core.grid_anomaly import analyze_grid_frame_path
+    from karakal.core.pair_conflict import layer_verdicts
+
+    config, profile = _layer_run(tmp_path)
+    path = _save(tmp_path, "cells.png", _dirty_frame() > 0)
+    result = analyze_grid_frame_path(path, config=config, reference_profile=profile, use_cache=False)
+    types = config.enabled_reason_types
+    assert layer_verdicts(result, mask_path=path, min_area_px=4, reason_types=types) is not None
+    # Another mask, normal cells left out (a saved project), a broken-cell type switched off,
+    # no bank, a conductor zone (pieces in it have no record of their own).
+    assert layer_verdicts(result, mask_path=tmp_path / "other.png", min_area_px=4, reason_types=types) is None
+    assert layer_verdicts(replace(result, cells_trimmed=True), mask_path=path, min_area_px=4, reason_types=types) is None
+    assert layer_verdicts(result, mask_path=path, min_area_px=4, reason_types=("small_artifact", "merged_contour")) is None
+    assert layer_verdicts(replace(result, grid_detected=False), mask_path=path, min_area_px=4, reason_types=types) is None
+    zone = replace(result.per_cell_results[0], reasons=("conductor_zone",))
+    zoned = replace(result, per_cell_results=(*result.per_cell_results, zone))
+    assert layer_verdicts(zoned, mask_path=path, min_area_px=4, reason_types=types) is None
+
+
+@needs_cv2
+def test_a_pair_after_its_layers_takes_their_debris_from_their_results(tmp_path, monkeypatch) -> None:
+    """In one job the pair reads the layers' results and classifies no layer again; its findings
+    are those of a pair that classifies the layers itself."""
+
+    from karakal.core import pair_conflict
+    from karakal.core.domain import FrameRecord
+    from karakal.core.workers import MultiModelGridInspectionWorker
+
+    config, profile = _layer_run(tmp_path)
+    ones = _dirty_frame()
+    zeros = np.zeros_like(ones)
+    # Zero cells over the crumbs and over a whole ones cell.
+    from karakal.core.synthetic_masks import normal_frame
+
+    whole = next(box for box in normal_frame(seed=5).cells if (ones[box[1] : box[1] + box[3], box[0] : box[0] + box[2]] > 0).mean() > 0.95)
+    for x, y, w, h in ((50, 95, 18, 40), (50, 150, 18, 40), (50, 290, 18, 40), (0, 200, 18, 40), whole):
+        zeros[y : y + h, x : x + w] = 255
+    ones_path, zeros_path = _save(tmp_path / "o", "F.png", ones > 0), _save(tmp_path / "z", "F.png", zeros > 0)
+    records = (FrameRecord("F.png", "F.png", model_mask_paths={"o": str(ones_path), "z": str(zeros_path)}),)
+    key = pair_key("o", "z")
+    calls: list[int] = []
+    original = pair_conflict.layer_piece_classes
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pair_conflict, "layer_piece_classes", counting)
+
+    def run(model_ids):
+        worker = MultiModelGridInspectionWorker(
+            records, model_ids, config, reference_profiles={"o": profile, "z": profile},
+            conflict_pairs=((key, "o", "z"),), use_cache=False,
+        )
+        finished: list[dict] = []
+        worker.finished.connect(finished.append)
+        worker.run()
+        return finished[0][key]["F.png"][PAIR_CONFLICT_LAYER]
+
+    with_layers = run(("o", "z"))
+    assert calls == [], "the layers of the job are not classified again"
+    alone = run(())
+    assert calls, "a pair without layer results classifies them itself"
+    # The whole result: every finding with its box, area, share, score, outline, reasons and the frame's counts.
+    assert with_layers == alone
+    assert with_layers.per_cell_results, "the whole ones cell under a zeros cell stays a conflict"
+    assert len(alone.per_cell_results) < len(analyze_class_conflict_masks(ones > 0, zeros > 0).per_cell_results)
+
+
+@needs_cv2
+def test_a_network_only_pair_after_its_layers_takes_their_debris_from_their_results(tmp_path, monkeypatch) -> None:
+    """«Only one network found it»: in one job the pair reads the layers' results, classifies no
+    layer again, and its whole result is that of a pair that classifies the layers itself."""
+
+    from karakal.core import pair_agreement
+    from karakal.core.domain import FrameRecord
+    from karakal.core.pair_conflict import agreement_key
+    from karakal.core.synthetic_masks import normal_frame
+    from karakal.core.workers import MultiModelGridInspectionWorker
+
+    config, profile = _layer_run(tmp_path)
+    first = _dirty_frame()
+    second = first.copy()
+    # A whole cell only the first network has, a broken cell and a crumb only the second one has.
+    whole = next(box for box in normal_frame(seed=5).cells if (first[box[1] : box[1] + box[3], box[0] : box[0] + box[2]] > 0).mean() > 0.95)
+    x, y, w, h = whole
+    second[max(0, y - 1) : y + h + 1, max(0, x - 1) : x + w + 1] = 0
+    grid_anomaly.cv2.ellipse(second, (x + w // 2, y + h // 2), (max(3, w // 3), max(4, h // 4)), 0, 0, 360, 255, -1)
+    second[2:5, 2:5] = 255
+    first_path, second_path = _save(tmp_path / "a", "F.png", first > 0), _save(tmp_path / "b", "F.png", second > 0)
+    records = (FrameRecord("F.png", "F.png", model_mask_paths={"a": str(first_path), "b": str(second_path)}),)
+    key = agreement_key("a", "b")
+    calls: list[int] = []
+    original = pair_agreement.layer_piece_classes
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pair_agreement, "layer_piece_classes", counting)
+
+    def run(model_ids):
+        worker = MultiModelGridInspectionWorker(
+            records, model_ids, config, reference_profiles={"a": profile, "b": profile},
+            conflict_pairs=((key, "a", "b"),), use_cache=False,
+        )
+        finished: list[dict] = []
+        worker.finished.connect(finished.append)
+        worker.run()
+        return finished[0][key]["F.png"][PAIR_CONFLICT_LAYER]
+
+    with_layers = run(("a", "b"))
+    assert calls == [], "the layers of the job are not classified again"
+    alone = run(())
+    assert calls, "a pair without layer results classifies them itself"
+    assert with_layers == alone
+    assert any(tuple(cell.bbox) == tuple(whole) for cell in with_layers.per_cell_results), "the cell only the first network has"
 
 
 @needs_cv2
@@ -290,11 +732,21 @@ def test_a_pair_is_computed_with_the_layers_shown_in_the_matrix_and_marked_on_it
 
 
 @needs_cv2
-def test_cells_marked_after_the_run_get_a_pass_of_their_own(tmp_path, qtbot) -> None:
+def test_cells_marked_after_the_run_get_a_pass_of_their_own(tmp_path, qtbot, monkeypatch) -> None:
+    from karakal.app import presenter as presenter_module
     from karakal.core.analytics import collect_frame_records
     from karakal.core.domain import BuildOptions
     from karakal.ui.ui_constants import FOLDER_ORIGINAL_ROLE
 
+    profiles_given: list[dict] = []
+    original_worker = presenter_module.MultiModelGridInspectionWorker
+
+    class RecordingWorker(original_worker):
+        def __init__(self, *args, **kwargs):
+            profiles_given.append(dict(kwargs.get("reference_profiles") or {}))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(presenter_module, "MultiModelGridInspectionWorker", RecordingWorker)
     ones, zeros, source = _project(tmp_path)
     widget = _widget(tmp_path, qtbot)
     presenter = widget._presenter
@@ -315,11 +767,89 @@ def test_cells_marked_after_the_run_get_a_pass_of_their_own(tmp_path, qtbot) -> 
     presenter._set_folder_item_cell_class(items[0], "ones")
     presenter._set_folder_item_cell_class(items[1], "zeros")
     (pair,) = presenter._grid_conflict_pairs()
+    profiles_given.clear()
     presenter._select_grid_pair(pair.key)
     qtbot.waitUntil(lambda: presenter._worker_thread is None, timeout=60000)
+    # The pass of a ones/zeros pair gets the profiles (banks) of both its layers for the debris check.
+    assert len(profiles_given) == 1 and set(profiles_given[0]) == {pair.first_id, pair.second_id}
     assert state.grid_inspection_payloads_by_model == layers_before, "the layers are not analysed again"
     assert presenter._grid_pair_conflict_frame_count(state, pair) == 1
     assert state.grid_inspection_payload_by_key["F_0001.png"].per_cell_results
+
+
+@needs_cv2
+def test_a_pass_of_a_pair_judges_with_the_settings_and_banks_of_the_run(tmp_path, qtbot, monkeypatch) -> None:
+    """Geometry moved after the run: the pair's own pass still judges pieces with the run's
+    settings, its banks and its layer results, as the layers show them."""
+
+    from karakal.app import presenter as presenter_module
+    from karakal.core.analytics import collect_frame_records
+    from karakal.core.domain import BuildOptions
+    from karakal.core.grid_anomaly import _cell_error_config
+    from karakal.ui.ui_constants import FOLDER_ORIGINAL_ROLE
+
+    workers: list = []
+    original_worker = presenter_module.MultiModelGridInspectionWorker
+
+    class RecordingWorker(original_worker):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            workers.append((self, dict(kwargs.get("reference_profiles") or {}), dict(kwargs.get("layer_results") or {})))
+
+    monkeypatch.setattr(presenter_module, "MultiModelGridInspectionWorker", RecordingWorker)
+    ones, zeros, source = _project(tmp_path)
+    widget = _widget(tmp_path, qtbot)
+    presenter = widget._presenter
+    presenter._on_analysis_profile_changed(AnalysisProfileKind.GRID_DEFECTS.value)
+    items = [presenter._append_folder_item(folder, checked=True) for folder in (ones, zeros)]
+    for item in items:
+        item.setData(FOLDER_ORIGINAL_ROLE, str(source))
+    presenter._refresh_folder_rows()
+    presenter._on_build_finished(collect_frame_records(presenter._checked_model_specs(), BuildOptions(union_layer_frames=True)))
+    qtbot.waitUntil(lambda: presenter._worker_thread is None, timeout=60000)
+    state = presenter._current_tab_state()
+    if not state.grid_inspection_payloads_by_model:
+        presenter._start_compute_grid_inspection(state)
+        qtbot.waitUntil(lambda: presenter._worker_thread is None, timeout=60000)
+    run_payload = dict(state.grid_inspection_config_payload)
+    run_geometry = int(run_payload["geometry_sensitivity"])
+    presenter._on_grid_tuning_confirmed({**presenter._grid_tuning_values(), "geometry_sensitivity": (run_geometry + 50) % 100})
+    assert int(presenter._grid_inspection_config_payload()["geometry_sensitivity"]) != run_geometry
+
+    presenter._set_folder_item_cell_class(items[0], "ones")
+    presenter._set_folder_item_cell_class(items[1], "zeros")
+    (pair,) = presenter._grid_conflict_pairs()
+    workers.clear()
+    presenter._select_grid_pair(pair.key)
+    qtbot.waitUntil(lambda: presenter._worker_thread is None, timeout=60000)
+    ((worker, profiles, layer_results),) = workers
+    run_config = presenter._grid_damage_config_from_payload(run_payload)
+    assert worker._pair_cell_config() == _cell_error_config(run_config)
+    assert worker._pair_cell_config().geometry_sensitivity == run_geometry
+    for model_id in (pair.first_id, pair.second_id):
+        assert profiles[model_id] is state.grid_inspection_run_profiles[model_id], "the bank of the run, not a new one"
+        assert set(layer_results[model_id]) == {"F_0001.png", "F_0002.png"}
+
+    # Layer results that may not match the pair's judgement are not given: results of another
+    # algorithm version (an old project), or a run whose settings are not stored (the pair then
+    # takes the current sliders, and says so).
+    def pass_again() -> dict:
+        workers.clear()
+        presenter._start_grid_pair_conflict_pass(state, (pair,))
+        qtbot.waitUntil(lambda: presenter._worker_thread is None, timeout=60000)
+        ((_worker, _profiles, given),) = workers
+        return given
+
+    version = state.grid_inspection_algorithm_version
+    state.grid_inspection_algorithm_version = "grid_damage.old"
+    assert pass_again() == {}
+    state.grid_inspection_algorithm_version = version
+    state.grid_inspection_config_payload = {}
+    # The app logger does not propagate (core.diagnostics): its lines are taken where they are written.
+    said: list[str] = []
+    monkeypatch.setattr(presenter_module._LOGGER, "info", lambda message, *args: said.append(message % args))
+    assert pass_again() == {}
+    assert any("settings are not stored" in line for line in said)
 
 
 # A small array: 3 rows x 9 columns of 12x30 cells, 8 px apart across, 10 px apart down.

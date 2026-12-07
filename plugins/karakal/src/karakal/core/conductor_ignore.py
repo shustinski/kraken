@@ -59,9 +59,10 @@ class ConductorConfig:
     # blurred cell is not a conductor.
     soft_density: float = 0.03
     min_soft_zone_windows: float = 2.0
-    # Final stage: a non-cell piece mostly inside the zone is ignored with it; one only partly
-    # inside is an ambiguous border (checked as usual, kept out of the bank).
-    ignore_share: float = 0.50
+    # Final stage: a non-cell piece with at least this share inside the zone is ignored with it
+    # (grain at the zone's edge sticks out of the density window by half its size); one less inside
+    # is an ambiguous border (checked as usual, kept out of the bank).
+    ignore_share: float = 0.25
     # Margin kept free around protected cells, pixels.
     protect_margin: int = 2
 

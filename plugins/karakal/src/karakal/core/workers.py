@@ -15,6 +15,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from .domain import BuildOptions, BuildResult, FolderSpec, FrameRecord, ModelSpec
 from .repository_shared import BuildCancelledError
 from .grid_anomaly import (
+    DEBRIS_ANALYSIS_FLOOR_PX,
     GridDamageAnalysisConfig,
     GridCellReferenceProfile,
     GridFrameAnalysisResult,
@@ -22,10 +23,17 @@ from .grid_anomaly import (
     analyze_grid_frame_sources_chunk,
     configure_grid_worker_process,
     load_cached_grid_frame_result,
-    conductor_zone_on,
+    _cell_error_config,
     resolve_reference_profile,
+    uses_normal_bank,
 )
-from .performance import PerformanceConfig, load_performance_config
+from .performance import (
+    CELLS_MEMORY_SHARE,
+    CELLS_WORKER_BYTES,
+    PerformanceConfig,
+    load_performance_config,
+    memory_limited_workers,
+)
 from .sparse_cells import (
     DEFAULT_SPARSE_FREE_SIDES,
     DEFAULT_SPARSE_REACH_SITES,
@@ -36,7 +44,7 @@ from .sparse_cells import (
     normalize_reach,
 )
 from .pair_agreement import analyze_network_disagreement_chunk
-from .pair_conflict import analyze_class_conflict_chunk, is_agreement_key
+from .pair_conflict import analyze_class_conflict_chunk, is_agreement_key, layer_verdicts
 from .profiling import ProfileSnapshot, ProfilerRun, WorkerProfilePacket, activate_profiler, export_profile
 from .analytics import collect_frame_records, compute_build_result_analytics
 from .frame_details import load_frame_detail_base, load_frame_detail_findings, load_frame_detail_model_confidence
@@ -52,7 +60,11 @@ def _grid_inspection_frame_timeout_seconds() -> float:
 def _grid_inspection_execution_settings(config: PerformanceConfig | None = None) -> tuple[str, int, int, int]:
     performance = config or load_performance_config()
     mode = "sequential" if performance.sequential_debug_mode or not performance.parallel_enabled else "process"
-    return mode, performance.cpu_workers, performance.batch_size, performance.opencv_threads
+    workers = performance.cpu_workers
+    if mode == "process":
+        # Eight processes of the cell check next to the dirt search's pool do not fit an 8 GB machine.
+        workers = memory_limited_workers(workers, CELLS_WORKER_BYTES, share=CELLS_MEMORY_SHARE)
+    return mode, workers, performance.batch_size, performance.opencv_threads
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -744,19 +756,25 @@ class GridInspectionWorker(WorkerBase):
                         continue
                     chunk, _started_at = entry
                     if future in timed_out and not future.done():
+                        # Do not mark frames as timeout errors: recompute with the same
+                        # analyzer on this thread so validation quality is preserved.
                         future.cancel()
-                        errors = {key: "timeout" for key, _path in chunk}
-                        result = ({}, errors)
-                    else:
-                        try:
-                            result = future.result()
-                            if len(result) == 2 and isinstance(result[1], WorkerProfilePacket):
-                                result, packet = result
-                                self._profiler.merge_worker(packet)
-                        except Exception as error:
-                            _LOGGER.warning("Grid worker batch failed; scheduling sequential fallback: %s", error)
-                            fallback_chunks.append(chunk)
-                            continue
+                        _LOGGER.warning(
+                            "Grid worker batch timed out after %.1fs; scheduling sequential fallback (%d frame(s))",
+                            self.FRAME_TIMEOUT_SECONDS * max(1, len(chunk)),
+                            len(chunk),
+                        )
+                        fallback_chunks.append(chunk)
+                        continue
+                    try:
+                        result = future.result()
+                        if len(result) == 2 and isinstance(result[1], WorkerProfilePacket):
+                            result, packet = result
+                            self._profiler.merge_worker(packet)
+                    except Exception as error:
+                        _LOGGER.warning("Grid worker batch failed; scheduling sequential fallback: %s", error)
+                        fallback_chunks.append(chunk)
+                        continue
                     completed = self._apply_chunk_result(chunk, result, payloads, completed=completed, total=total)
             if fallback_chunks and not self._is_cancelled():
                 completed = self._run_sequential_chunks(
@@ -908,15 +926,29 @@ class PairedGridInspectionWorker(GridInspectionWorker):
                             single_source_layer=single_source_layer,
                         )
                     else:
-                        self._run_pair_process(
-                            chunks,
-                            config,
-                            payloads,
-                            total,
-                            max_workers,
-                            opencv_threads,
-                            single_source_layer=single_source_layer,
-                        )
+                        try:
+                            self._run_pair_process(
+                                chunks,
+                                config,
+                                payloads,
+                                total,
+                                max_workers,
+                                opencv_threads,
+                                single_source_layer=single_source_layer,
+                            )
+                        except (OSError, RuntimeError) as error:
+                            _LOGGER.warning("Paired grid process pool failed; continuing sequentially: %s", error)
+                            remaining = tuple(
+                                tuple(item for item in chunk if item[0] not in payloads) for chunk in chunks
+                            )
+                            self._run_pair_sequential(
+                                tuple(chunk for chunk in remaining if chunk),
+                                config,
+                                payloads,
+                                total,
+                                completed=len(payloads),
+                                single_source_layer=single_source_layer,
+                            )
                 self._flush_partial_results()
                 self._settle_sparse(payloads)
                 if self._is_cancelled():
@@ -947,7 +979,7 @@ class PairedGridInspectionWorker(GridInspectionWorker):
             initializer=configure_grid_worker_process,
             initargs=(opencv_threads,),
         )
-        pending: dict[object, tuple[tuple[tuple[str, str, str], ...], float]] = {}
+        pending: dict[object, tuple[tuple[tuple[str, str, str], ...], float | None]] = {}
         submitted = 0
         completed = 0
         fallback_chunks: list[tuple[tuple[str, str, str], ...]] = []
@@ -981,15 +1013,39 @@ class PairedGridInspectionWorker(GridInspectionWorker):
                     except (OSError, RuntimeError) as error:
                         _LOGGER.warning("Could not submit paired grid batch; scheduling sequential fallback: %s", error)
                         fallback_chunks.append(chunk)
-                        continue
-                    pending[future] = (chunk, monotonic())
+                        fallback_chunks.extend(chunks[submitted:])
+                        submitted = len(chunks)
+                        break
+                    pending[future] = (chunk, None)
                     self._profiler.set_counter("worker.queue.depth", len(pending))
                 if not pending:
                     break
                 done, _not_done = wait(tuple(pending), timeout=0.05, return_when=FIRST_COMPLETED)
-                for future in done:
-                    chunk, _started_at = pending.pop(future)
+                now = monotonic()
+                for future, (chunk, started_at) in tuple(pending.items()):
+                    if started_at is None and (future.running() or future.done()):
+                        pending[future] = (chunk, now)
+                timed_out = {
+                    future
+                    for future, (chunk, started_at) in pending.items()
+                    if started_at is not None
+                    and now - started_at >= self.FRAME_TIMEOUT_SECONDS * max(1, len(chunk))
+                }
+                for future in set(done) | timed_out:
+                    entry = pending.pop(future, None)
                     self._profiler.set_counter("worker.queue.depth", len(pending))
+                    if entry is None:
+                        continue
+                    chunk, _started_at = entry
+                    if future in timed_out and not future.done():
+                        future.cancel()
+                        _LOGGER.warning(
+                            "Paired grid worker batch timed out after %.1fs; scheduling sequential fallback (%d frame(s))",
+                            self.FRAME_TIMEOUT_SECONDS * max(1, len(chunk)),
+                            len(chunk),
+                        )
+                        fallback_chunks.append(chunk)
+                        continue
                     try:
                         result = future.result()
                         if len(result) == 2 and isinstance(result[1], WorkerProfilePacket):
@@ -1048,10 +1104,14 @@ class MultiModelGridInspectionWorker(WorkerBase):
         frames_per_row: dict[str, int] | int = 0,
         sparse_reach_sites: float | tuple[float, float] = DEFAULT_SPARSE_REACH_SITES,
         sparse_free_sides: int = DEFAULT_SPARSE_FREE_SIDES,
+        layer_results: dict[str, dict[str, GridFrameAnalysisResult]] | None = None,
     ) -> None:
         super().__init__(performance_config=performance_config, analysis_type="validation_grid")
         self._records = tuple(records)
         self._model_ids = tuple(str(model_id) for model_id in model_ids if str(model_id))
+        # Finished frame results of layers not analysed in this job ({model: {frame: result}}), made
+        # with the banks and settings given here: a ones/zeros pair reads their debris from them.
+        self._layer_results = {str(key): value for key, value in (layer_results or {}).items() if value}
         self._config = (config or GridDamageAnalysisConfig()).normalized()
         self._use_cache = bool(use_cache)
         base_layers = tuple(
@@ -1072,6 +1132,9 @@ class MultiModelGridInspectionWorker(WorkerBase):
         self._sparse_free_sides = normalize_free_sides(sparse_free_sides)
         # What the sparse step found per layer (its lattice pitch for the settings hint).
         self.sparse_info: dict[str, dict] = {}
+        self._multi_buffer: dict[str, dict[str, dict]] = {}
+        self._multi_buffer_frames = 0
+        self._multi_buffer_since = 0.0
 
     def _paired_records_for(self, model_id: str) -> list[tuple[str, str, str]]:
         records: list[tuple[str, str, str]] = []
@@ -1128,10 +1191,29 @@ class MultiModelGridInspectionWorker(WorkerBase):
         """The chunk function of a pair; None for networks of one class without a bank of normal
         cells: without it nothing tells a cell from dirt, and such a pair is not computed."""
 
-        if not is_agreement_key(key):
-            return partial(analyze_class_conflict_chunk, use_cache=self._use_cache)
         _key, first_id, second_id = next(item for item in self._conflict_pairs if item[0] == key)
         first_bank, second_bank = self._layer_bank(first_id), self._layer_bank(second_id)
+        if not is_agreement_key(key):
+            if first_bank is None or second_bank is None:
+                missing = [
+                    name
+                    for name, bank in ((first_id, first_bank), (second_id, second_bank))
+                    if bank is None
+                ]
+                _LOGGER.warning(
+                    "Class-conflict pair %s (%s vs %s) has no ready normal bank for %s; running without debris filtering",
+                    key,
+                    first_id,
+                    second_id,
+                    ", ".join(missing),
+                )
+            return partial(
+                analyze_class_conflict_chunk,
+                ones_bank=first_bank,
+                zeros_bank=second_bank,
+                use_cache=self._use_cache,
+                config=self._pair_cell_config(),
+            )
         if first_bank is None or second_bank is None:
             self._analysis_errors[key] = "no_normal_bank"
             self.analysisErrors.emit({key: "no_normal_bank"})
@@ -1141,13 +1223,70 @@ class MultiModelGridInspectionWorker(WorkerBase):
             first_bank=first_bank,
             second_bank=second_bank,
             use_cache=self._use_cache,
-            conductor_zone=conductor_zone_on(self._config),
+            config=self._pair_cell_config(),
         )
+
+    def _pair_cell_config(self):
+        """The cell-check settings the layers of this run are analysed with, so a pair judges every
+        piece exactly as the check of its layer does."""
+
+        return _cell_error_config(self._config)
+
+    def _pair_layer_verdicts(self, key: str, combined: dict):
+        """For a pair: a function that adds to a chunk of frames what the check of each layer said
+        about its pieces (from this job's results of the layer, else the ones given), so the pair
+        does not classify the layers again. Built per chunk: only its frames are sent to the
+        process. None when no layer has results."""
+
+        _key, first_id, second_id = next(item for item in self._conflict_pairs if item[0] == key)
+
+        def frames_of(model_id: str) -> dict:
+            if not uses_normal_bank(self._reference_profiles.get(model_id), self._config):
+                # The layer went the old way (no bank): its records say nothing of the bank's debris.
+                return {}
+            if model_id in combined:
+                return {frame: next(iter(layers.values()), None) for frame, layers in combined[model_id].items() if layers}
+            return dict(self._layer_results.get(model_id) or {})
+
+        first_frames, second_frames = frames_of(first_id), frames_of(second_id)
+        if not first_frames and not second_frames:
+            return None
+        min_area = max(int(DEBRIS_ANALYSIS_FLOOR_PX), int(self._config.debris_min_area_px))
+        reason_types = self._config.enabled_reason_types
+
+        def prepare(chunk):
+            return tuple(
+                (
+                    frame,
+                    first_path,
+                    second_path,
+                    layer_verdicts(first_frames.get(frame), mask_path=first_path, min_area_px=min_area, reason_types=reason_types),
+                    layer_verdicts(second_frames.get(frame), mask_path=second_path, min_area_px=min_area, reason_types=reason_types),
+                )
+                for frame, first_path, second_path in chunk
+            )
+
+        return prepare
 
     def _pair_plans(self) -> list[tuple[str, list[tuple[str, str, str]]]]:
         return [
             (key, self._conflict_records_for(ones_id, zeros_id)) for key, ones_id, zeros_id in self._conflict_pairs
         ]
+
+    def _prefetch_reference_profiles(self) -> None:
+        """Resolve normal banks for every layer before pool submission."""
+
+        for model_id in self._model_ids:
+            requested = self._reference_profiles.get(model_id)
+            with self._profiler.stage("validation.grid.normal_bank"):
+                profile = resolve_reference_profile(requested, self._config)
+            if profile is not requested:
+                self._reference_profiles[model_id] = profile
+                self.referenceProfileReady.emit(model_id, profile)
+        for _key, ones_id, zeros_id in self._conflict_pairs:
+            # Agreement pairs need banks ready before _pair_analysis runs.
+            self._layer_bank(ones_id)
+            self._layer_bank(zeros_id)
 
     def run(self) -> None:
         with activate_profiler(self._profiler):
@@ -1163,70 +1302,84 @@ class MultiModelGridInspectionWorker(WorkerBase):
                 mode, max_workers, chunk_size, opencv_threads = _grid_inspection_execution_settings(
                     self._performance_config
                 )
+                self._prefetch_reference_profiles()
+                shared_executor = None
+                if mode != "sequential" and item_total > chunk_size:
+                    try:
+                        shared_executor = ProcessPoolExecutor(
+                            max_workers=max_workers,
+                            initializer=configure_grid_worker_process,
+                            initargs=(opencv_threads,),
+                        )
+                    except (OSError, RuntimeError) as error:
+                        _LOGGER.warning("Could not start shared multi-model pool; per-plan pools: %s", error)
+                        shared_executor = None
                 completed_total = 0
                 step = 0
-                for model_id, paired in plans:
-                    step += 1
-                    if self._is_cancelled():
-                        break
-                    self.modelStarted.emit(model_id, int(step), int(total_steps))
-                    per_model_payloads: dict[str, dict[str, GridFrameAnalysisResult]] = {}
-                    combined[model_id] = per_model_payloads
-                    if not paired:
-                        continue
-                    single_source_layer = self._resolve_single_source_layer(paired)
-                    requested_profile = self._reference_profiles.get(model_id)
-                    with self._profiler.stage("validation.grid.normal_bank"):
-                        reference_profile = resolve_reference_profile(requested_profile, self._config)
-                    if reference_profile is not requested_profile:
-                        self._reference_profiles[model_id] = reference_profile
-                        self.referenceProfileReady.emit(model_id, reference_profile)
-                    analyze = partial(
-                        analyze_grid_frame_sources_chunk,
-                        config=config,
-                        use_cache=self._use_cache,
-                        reference_profile=reference_profile,
-                        single_source_layer=single_source_layer,
-                        requested_layers=self._requested_layers,
-                    )
-                    completed_total = self._run_plan(
-                        paired,
-                        analyze,
-                        per_model_payloads,
-                        key=model_id,
-                        completed_total=completed_total,
-                        item_total=item_total,
-                        mode=mode,
-                        chunk_size=chunk_size,
-                        max_workers=max_workers,
-                        opencv_threads=opencv_threads,
-                    )
-                    self._settle_sparse(model_id, per_model_payloads, config)
-                for key, paired in pair_plans:
-                    step += 1
-                    if self._is_cancelled():
-                        break
-                    self.modelStarted.emit(key, int(step), int(total_steps))
-                    per_pair_payloads: dict[str, dict[str, GridFrameAnalysisResult]] = {}
-                    combined[key] = per_pair_payloads
-                    if not paired:
-                        continue
-                    analyze = self._pair_analysis(key)
-                    if analyze is None:
-                        continue
-                    with self._profiler.stage("validation.grid.pair_conflict", frame_count=len(paired)):
+                try:
+                    for model_id, paired in plans:
+                        step += 1
+                        if self._is_cancelled():
+                            break
+                        self.modelStarted.emit(model_id, int(step), int(total_steps))
+                        per_model_payloads: dict[str, dict[str, GridFrameAnalysisResult]] = {}
+                        combined[model_id] = per_model_payloads
+                        if not paired:
+                            continue
+                        single_source_layer = self._resolve_single_source_layer(paired)
+                        reference_profile = self._reference_profiles.get(model_id)
+                        analyze = partial(
+                            analyze_grid_frame_sources_chunk,
+                            config=config,
+                            use_cache=self._use_cache,
+                            reference_profile=reference_profile,
+                            single_source_layer=single_source_layer,
+                            requested_layers=self._requested_layers,
+                        )
                         completed_total = self._run_plan(
                             paired,
                             analyze,
-                            per_pair_payloads,
-                            key=key,
+                            per_model_payloads,
+                            key=model_id,
                             completed_total=completed_total,
                             item_total=item_total,
                             mode=mode,
                             chunk_size=chunk_size,
                             max_workers=max_workers,
                             opencv_threads=opencv_threads,
+                            executor=shared_executor,
                         )
+                        self._settle_sparse(model_id, per_model_payloads, config)
+                    for key, paired in pair_plans:
+                        step += 1
+                        if self._is_cancelled():
+                            break
+                        self.modelStarted.emit(key, int(step), int(total_steps))
+                        per_pair_payloads: dict[str, dict[str, GridFrameAnalysisResult]] = {}
+                        combined[key] = per_pair_payloads
+                        if not paired:
+                            continue
+                        analyze = self._pair_analysis(key)
+                        if analyze is None:
+                            continue
+                        with self._profiler.stage("validation.grid.pair_conflict", frame_count=len(paired)):
+                            completed_total = self._run_plan(
+                                paired,
+                                analyze,
+                                per_pair_payloads,
+                                key=key,
+                                completed_total=completed_total,
+                                item_total=item_total,
+                                mode=mode,
+                                chunk_size=chunk_size,
+                                max_workers=max_workers,
+                                opencv_threads=opencv_threads,
+                                executor=shared_executor,
+                                prepare=self._pair_layer_verdicts(key, combined),
+                            )
+                finally:
+                    if shared_executor is not None:
+                        shared_executor.shutdown(wait=False, cancel_futures=True)
                 if self._is_cancelled():
                     self._profiler.increment("runs.cancelled")
                     self.cancelled.emit()
@@ -1262,9 +1415,44 @@ class MultiModelGridInspectionWorker(WorkerBase):
                 info_out=self.sparse_info,
             )
         if changed:
+            self._flush_multi_results()
             self.multiModelResultsReady.emit({model_id: {str(frame): dict(value) for frame, value in changed.items()}})
 
-    def _run_plan(
+    MULTI_RESULT_BATCH_FRAMES = 256
+    MULTI_RESULT_BATCH_SECONDS = 0.2
+
+    def _queue_multi_results(self, key: str, chunk_payloads: dict[str, dict[str, GridFrameAnalysisResult]]) -> None:
+        """Finished chunks go to the window in batches: a signal per chunk of 16 frames made the
+        window rebuild its lists thousands of times on a big run."""
+
+        if not chunk_payloads:
+            return
+        if not self._multi_buffer:
+            self._multi_buffer_since = monotonic()
+        bucket = self._multi_buffer.setdefault(key, {})
+        for frame, value in chunk_payloads.items():
+            bucket[str(frame)] = dict(value)
+        self._multi_buffer_frames += len(chunk_payloads)
+        if (
+            self._multi_buffer_frames >= self.MULTI_RESULT_BATCH_FRAMES
+            or monotonic() - self._multi_buffer_since >= self.MULTI_RESULT_BATCH_SECONDS
+        ):
+            self._flush_multi_results()
+
+    def _flush_multi_results(self) -> None:
+        if not self._multi_buffer:
+            return
+        batch, self._multi_buffer = self._multi_buffer, {}
+        self._multi_buffer_frames = 0
+        self.multiModelResultsReady.emit(batch)
+
+    def _run_plan(self, *args, **kwargs) -> int:
+        try:
+            return self._run_plan_chunks(*args, **kwargs)
+        finally:
+            self._flush_multi_results()
+
+    def _run_plan_chunks(
         self,
         paired: list[tuple[str, str, str]],
         analyze,
@@ -1277,22 +1465,41 @@ class MultiModelGridInspectionWorker(WorkerBase):
         chunk_size: int,
         max_workers: int,
         opencv_threads: int,
+        executor=None,
+        prepare=None,
     ) -> int:
+        """``prepare`` turns a chunk into the entries ``analyze`` gets, just before it runs."""
+
         chunks = tuple(tuple(paired[offset : offset + chunk_size]) for offset in range(0, len(paired), chunk_size))
         if mode == "sequential" or len(paired) <= chunk_size:
             return self._run_sequential(
-                chunks, analyze, payloads, key=key, completed_total=completed_total, item_total=item_total
+                chunks, analyze, payloads, key=key, completed_total=completed_total, item_total=item_total, prepare=prepare
             )
-        return self._run_process(
-            chunks,
-            analyze,
-            payloads,
-            key=key,
-            completed_total=completed_total,
-            item_total=item_total,
-            max_workers=max_workers,
-            opencv_threads=opencv_threads,
-        )
+        try:
+            return self._run_process(
+                chunks,
+                analyze,
+                payloads,
+                key=key,
+                completed_total=completed_total,
+                item_total=item_total,
+                max_workers=max_workers,
+                opencv_threads=opencv_threads,
+                executor=executor,
+                prepare=prepare,
+            )
+        except (OSError, RuntimeError) as error:
+            _LOGGER.warning("Multi-model grid process pool failed; continuing sequentially: %s", error)
+            remaining = tuple(tuple(item for item in chunk if item[0] not in payloads) for chunk in chunks)
+            return self._run_sequential(
+                tuple(chunk for chunk in remaining if chunk),
+                analyze,
+                payloads,
+                key=key,
+                completed_total=completed_total,
+                item_total=item_total,
+                prepare=prepare,
+            )
 
     def _apply_chunk(
         self,
@@ -1311,7 +1518,7 @@ class MultiModelGridInspectionWorker(WorkerBase):
             self.analysisErrors.emit(dict(errors))
         if chunk_payloads:
             payloads.update(chunk_payloads)
-            self.multiModelResultsReady.emit({key: {str(frame): dict(value) for frame, value in chunk_payloads.items()}})
+            self._queue_multi_results(key, chunk_payloads)
         next_completed = min(item_total, completed_total + len(chunk))
         last_key = chunk[-1][0] if chunk else ""
         self._emit_progress(next_completed, max(1, item_total), last_key, force=next_completed >= item_total)
@@ -1326,11 +1533,12 @@ class MultiModelGridInspectionWorker(WorkerBase):
         key: str,
         completed_total: int,
         item_total: int,
+        prepare=None,
     ) -> int:
         for chunk in chunks:
             if self._is_cancelled():
                 break
-            chunk_payloads, errors = analyze(chunk)
+            chunk_payloads, errors = analyze(prepare(chunk) if prepare is not None else chunk)
             completed_total = self._apply_chunk(
                 chunk,
                 chunk_payloads,
@@ -1353,34 +1561,61 @@ class MultiModelGridInspectionWorker(WorkerBase):
         item_total: int,
         max_workers: int,
         opencv_threads: int,
+        executor=None,
+        prepare=None,
     ) -> int:
-        executor = ProcessPoolExecutor(
-            max_workers=max_workers,
-            initializer=configure_grid_worker_process,
-            initargs=(opencv_threads,),
-        )
-        pending: dict[object, tuple[tuple[str, str, str], ...]] = {}
+        owns_executor = executor is None
+        if owns_executor:
+            executor = ProcessPoolExecutor(
+                max_workers=max_workers,
+                initializer=configure_grid_worker_process,
+                initargs=(opencv_threads,),
+            )
+        pending: dict[object, tuple[tuple[tuple[str, str, str], ...], float | None]] = {}
         submitted = 0
         fallback_chunks: list[tuple[tuple[str, str, str], ...]] = []
+        timeout_seconds = _grid_inspection_frame_timeout_seconds()
         try:
             while not self._is_cancelled() and (submitted < len(chunks) or pending):
                 while submitted < len(chunks) and len(pending) < max_workers * 2:
                     chunk = chunks[submitted]
                     submitted += 1
                     try:
-                        future = executor.submit(analyze, chunk)
+                        future = executor.submit(analyze, prepare(chunk) if prepare is not None else chunk)
                     except (OSError, RuntimeError) as error:
                         _LOGGER.warning("Could not submit multi-model grid batch; sequential fallback: %s", error)
                         fallback_chunks.append(chunk)
                         fallback_chunks.extend(chunks[submitted:])
                         submitted = len(chunks)
                         break
-                    pending[future] = chunk
+                    pending[future] = (chunk, None)
                 if not pending:
                     break
                 done, _not_done = wait(tuple(pending), timeout=0.05, return_when=FIRST_COMPLETED)
-                for future in done:
-                    chunk = pending.pop(future, ())
+                now = monotonic()
+                for future, (chunk, started_at) in tuple(pending.items()):
+                    if started_at is None and (future.running() or future.done()):
+                        pending[future] = (chunk, now)
+                timed_out = {
+                    future
+                    for future, (chunk, started_at) in pending.items()
+                    if started_at is not None
+                    and now - started_at >= timeout_seconds * max(1, len(chunk))
+                }
+                for future in set(done) | timed_out:
+                    entry = pending.pop(future, None)
+                    if entry is None:
+                        continue
+                    chunk, _started_at = entry
+                    if future in timed_out and not future.done():
+                        future.cancel()
+                        _LOGGER.warning(
+                            "Multi-model grid worker batch timed out after %.1fs; sequential fallback (%d frame(s))",
+                            timeout_seconds * max(1, len(chunk)),
+                            len(chunk),
+                        )
+                        fallback_chunks.append(chunk)
+                        continue
                     try:
                         chunk_payloads, errors = future.result()
                     except Exception as error:
@@ -1404,11 +1639,13 @@ class MultiModelGridInspectionWorker(WorkerBase):
                     key=key,
                     completed_total=completed_total,
                     item_total=item_total,
+                    prepare=prepare,
                 )
         finally:
             for future in pending:
                 future.cancel()
-            executor.shutdown(wait=False, cancel_futures=True)
+            if owns_executor and executor is not None:
+                executor.shutdown(wait=False, cancel_futures=True)
         return completed_total
 
 

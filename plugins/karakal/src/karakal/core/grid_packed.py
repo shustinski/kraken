@@ -7,6 +7,7 @@ still read as the same sequences of pairs.
 
 from __future__ import annotations
 
+import struct
 from array import array
 from typing import Any, Iterable, Iterator
 
@@ -113,6 +114,15 @@ class PackedFeatures:
         values = array("d")
         values.frombytes(self._values)
         return values
+
+    def value(self, name: str, default: float | None = None) -> float | None:
+        """One feature by name without unpacking the others; ``default`` when it is absent."""
+
+        try:
+            index = self._keys.index(name)
+        except ValueError:
+            return default
+        return struct.unpack_from("d", self._values, 8 * index)[0]
 
     def __len__(self) -> int:
         return len(self._keys)

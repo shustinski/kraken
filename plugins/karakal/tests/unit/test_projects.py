@@ -12,6 +12,7 @@ from PyQt6.QtCore import QSettings
 from karakal.core.domain import BuildResult, FrameRecord, ModelSpec
 from karakal.core.project_store import (
     PROJECT_SUFFIX,
+    VIEW_FILE,
     find_projects,
     project_folder,
     read_manifest,
@@ -124,6 +125,8 @@ def test_a_finished_run_is_saved_and_opens_again_at_once(tmp_path, qtbot) -> Non
     # A drop rule, then the app closes: the view goes into the project too.
     state.frame_sets.add_dirt_rule("light", "zeros")
     state.excluded_record_keys = {"F_002"}
+    widget.grid_inspection_error_view_combo.setCurrentIndex(widget.grid_inspection_error_view_combo.findData("dirt_tree"))
+    assert not presenter._grid_matrix_needs_rerun(state)
     projects.shutdown()
     folder = projects.project_of(state)
     assert folder.parent == projects.projects_dir() and folder.suffix == PROJECT_SUFFIX
@@ -145,6 +148,21 @@ def test_a_finished_run_is_saved_and_opens_again_at_once(tmp_path, qtbot) -> Non
     assert set(dirt.frame_levels(model_id)) == {"F_001"}
     assert other.app_mode_combo.currentData() == "grid_inspection"
     assert reopened._project_controller.recent()[0] == folder
+    # The «By dirt zones» view comes back with the project, with no rerun asked.
+    assert other.grid_inspection_error_view_combo.currentData() == "dirt_tree"
+    assert other.grid_inspection_error_tree.isVisibleTo(other)
+    assert not reopened._grid_matrix_needs_rerun(opened)
+
+    # A project saved before the view was kept (no key) opens «By type».
+    view = read_results(folder, VIEW_FILE)
+    del view["error_view"]
+    write_results(folder, view, VIEW_FILE)
+    third, older = _widget(tmp_path, qtbot, "third")
+    third.grid_inspection_error_view_combo.setCurrentIndex(third.grid_inspection_error_view_combo.findData("dirt_tree"))
+    older._start_compute_grid_inspection = lambda *_args, **_kwargs: pytest.fail("the project was recomputed")
+    assert older._project_controller.open(folder)
+    assert third.grid_inspection_error_view_combo.currentData() == "list"
+    assert not older._grid_matrix_needs_rerun(older._current_tab_state())
 
 
 def test_a_moved_project_finds_its_folders_and_renames_layers(tmp_path, qtbot) -> None:

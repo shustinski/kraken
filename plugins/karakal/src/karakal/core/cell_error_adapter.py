@@ -41,6 +41,10 @@ MAX_OUTLINE_POINTS = 96
 
 
 def _outline(region: ErrorRegion) -> tuple[tuple[int, int], ...]:
+    if region.outline is not None and len(region.outline):
+        points = np.asarray(region.outline).reshape(-1, 2)
+        step = max(1, len(points) // MAX_OUTLINE_POINTS)
+        return tuple((int(x), int(y)) for x, y in points[::step])
     piece = region.mask()
     # A margin of one zero pixel (as np.pad(piece, 1), without its per-call cost: one per cell).
     padded = np.zeros((piece.shape[0] + 2, piece.shape[1] + 2), np.uint8)

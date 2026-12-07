@@ -17,7 +17,7 @@ import numpy as np
 
 from .algorithm_version import GRID_DAMAGE_ALGORITHM_VERSION
 from .backend_constants import CACHE_DIR
-from .cache_utils import atomic_pickle_dump, trim_directory_by_bytes
+from .cache_utils import ByteLruCache, atomic_pickle_dump, trim_directory_by_bytes
 from .grid_packed import pack_features, pack_points
 from .grid_template import CellShapeTemplate, CellTemplateMatcher, build_cell_shape_template, geometry_thresholds
 from .performance import load_performance_config
@@ -64,6 +64,12 @@ DEEP_PIXELS_MIN = 4
 # Conductor grain covers 12-30% of its zone with mask; below this a "zone" is a sparse field.
 ZONE_MIN_DENSITY = 0.08
 _LOGGER = logging.getLogger(__name__)
+# Process-local decode cache for grid workers (path, mtime_ns, size) → gray uint8.
+_GRID_DECODE_CACHE: ByteLruCache[tuple[str, int, int], np.ndarray] = ByteLruCache(
+    max_bytes=256 * 1024 * 1024,
+    max_items=64,
+    size_of=lambda image: int(getattr(image, "nbytes", 0) or 0),
+)
 GRID_DAMAGE_REASON_TYPES = (
     "filled_cell",
     "partial_filled_cell",
@@ -551,21 +557,58 @@ def _suppress_overlapping_defect_boxes(
         ),
         reverse=True,
     )
+    # Exact spatial hash: only compare boxes that share a grid cell. Winners/order stay the same.
+    widths = [max(1, int(cell.bbox[2])) for cell in ordered]
+    heights = [max(1, int(cell.bbox[3])) for cell in ordered]
+    median_side = int(sorted(max(w, h) for w, h in zip(widths, heights))[len(ordered) // 2])
+    cell_size = max(8, median_side)
+    buckets: dict[tuple[int, int], list[int]] = {}
     kept: list[GridCellAnalysisResult] = []
-    for candidate in ordered:
-        candidate_area = max(1, int(candidate.bbox[2]) * int(candidate.bbox[3]))
+    kept_boxes: list[tuple[int, int, int, int, int]] = []
+    for candidate, width, height in zip(ordered, widths, heights):
+        left = int(candidate.bbox[0])
+        top = int(candidate.bbox[1])
+        right = left + width
+        bottom = top + height
+        candidate_area = max(1, width * height)
+        gx0 = left // cell_size
+        gx1 = (right - 1) // cell_size
+        gy0 = top // cell_size
+        gy1 = (bottom - 1) // cell_size
         suppressed = False
-        for winner in kept:
-            intersection = _bbox_intersection_area(candidate.bbox, winner.bbox)
-            if intersection <= 0:
-                continue
-            contained = float(intersection) / float(candidate_area) >= float(containment_ratio)
-            overlapped = _bbox_iou(candidate.bbox, winner.bbox) >= float(iou_threshold)
-            if contained or overlapped:
-                suppressed = True
+        seen: set[int] = set()
+        for gx in range(gx0, gx1 + 1):
+            if suppressed:
                 break
-        if not suppressed:
-            kept.append(candidate)
+            for gy in range(gy0, gy1 + 1):
+                for winner_index in buckets.get((gx, gy), ()):
+                    if winner_index in seen:
+                        continue
+                    seen.add(winner_index)
+                    w_left, w_top, w_right, w_bottom, _w_area = kept_boxes[winner_index]
+                    if right <= w_left or w_right <= left or bottom <= w_top or w_bottom <= top:
+                        continue
+                    intersection = max(0, min(right, w_right) - max(left, w_left)) * max(
+                        0, min(bottom, w_bottom) - max(top, w_top)
+                    )
+                    if intersection <= 0:
+                        continue
+                    contained = float(intersection) / float(candidate_area) >= float(containment_ratio)
+                    winner = kept[winner_index]
+                    overlapped = _bbox_iou(candidate.bbox, winner.bbox) >= float(iou_threshold)
+                    if contained or overlapped:
+                        suppressed = True
+                        break
+                if suppressed:
+                    break
+        if suppressed:
+            continue
+        winner_index = len(kept)
+        kept.append(candidate)
+        kept_boxes.append((left, top, right, bottom, candidate_area))
+        for gx in range(gx0, gx1 + 1):
+            for gy in range(gy0, gy1 + 1):
+                buckets.setdefault((gx, gy), []).append(winner_index)
 
     merged = list(normals)
     merged.extend(kept)
@@ -1745,8 +1788,13 @@ def analyze_grid_frame_path(
     confidence_path: Path | str | None = None,
     conductor_zones=None,
     zone_cache_token: str = "",
+    image: np.ndarray | None = None,
+    confidence_image: np.ndarray | None = None,
 ) -> GridFrameAnalysisResult | None:
-    """Load one image, analyze it, and cache only compact analysis data."""
+    """Load one image, analyze it, and cache only compact analysis data.
+
+    ``image`` / ``confidence_image`` skip a second decode when the caller already holds the arrays.
+    """
 
     path_obj = Path(path)
     cfg = (config or GridDamageAnalysisConfig()).normalized()
@@ -1774,7 +1822,7 @@ def analyze_grid_frame_path(
             profiler.increment("frames.processed")
         return result
     # External confidence fusion changes classify outcomes; skip shared path cache for those runs.
-    can_use_shared_cache = confidence_obj is None
+    can_use_shared_cache = confidence_obj is None and confidence_image is None
     if should_read_cache and can_use_shared_cache:
         with profile_stage("validation.cache.disk.read", frame_id=frame_id):
             cached = _load_cached_grid_result(
@@ -1796,8 +1844,10 @@ def analyze_grid_frame_path(
     if cv2 is None:
         return None
     with profile_stage("validation.image.read_decode", frame_id=frame_id):
-        image = _load_cv2_grayscale_image(path_obj)
-        confidence_image = _load_cv2_grayscale_image(confidence_obj) if confidence_obj is not None else None
+        if image is None:
+            image = _load_cv2_grayscale_image(path_obj)
+        if confidence_image is None and confidence_obj is not None:
+            confidence_image = _load_cv2_grayscale_image(confidence_obj)
     if image is None:
         return None
     with profile_stage("validation.grid.frame", frame_id=frame_id, frame_count=1):
@@ -1879,26 +1929,40 @@ class RunProfileRequest:
     markup_paths: tuple[str, ...] = ()
     # Cells the operator added by hand (normal_bank.ManualCell), put on top of the bank.
     manual_cells: tuple = ()
+    # Examples the operator took out (bank_edit.exemplar_key) and a bank read from a bank file (it
+    # stands in for the layer's own). Neither is in the key of the disk cache of banks: they are
+    # put on top of what the cache gives (with_bank_edits), so an old bank can never come back.
+    excluded_keys: tuple[str, ...] = ()
+    attached_bank: Any = None
+
+    def edited(self) -> bool:
+        return bool(self.excluded_keys) or self.attached_bank is not None
 
     def resolve(self, config: GridDamageAnalysisConfig | None = None) -> GridCellReferenceProfile | None:
+        if self.attached_bank is not None:
+            # The file's bank is the layer's bank: no mask is read.
+            return with_bank_edits(
+                None, self.manual_cells, self.excluded_keys, self.attached_bank, frame_id=f"file:{self.frame_id}"
+            )
         # The same masks give the same bank: a run computed again (other sliders, other defect
         # types) takes it from the disk instead of reading and splitting the masks once more.
         key = _run_profile_cache_key(self)
         cached = _load_run_profile(key)
-        if cached is not None:
-            return cached
-        profile = estimate_run_normal_profile(
-            self.mask_paths,
-            config=config,
-            sample_limit=int(self.sample_limit),
-            frame_id=self.frame_id,
-            min_frames=int(self.min_frames),
-            markup_paths=self.markup_paths,
-            manual_cells=self.manual_cells,
-        )
-        if profile is not None:
-            _store_run_profile(key, profile)
-        return profile
+        if cached is None:
+            cached = estimate_run_normal_profile(
+                self.mask_paths,
+                config=config,
+                sample_limit=int(self.sample_limit),
+                frame_id=self.frame_id,
+                min_frames=int(self.min_frames),
+                markup_paths=self.markup_paths,
+                manual_cells=self.manual_cells,
+            )
+            if cached is not None:
+                _store_run_profile(key, cached)
+        if cached is not None and self.excluded_keys:
+            cached = with_bank_edits(cached, self.manual_cells, self.excluded_keys)
+        return cached
 
 
 RUN_PROFILE_CACHE_DIR = CACHE_DIR / "normal_banks"
@@ -1910,6 +1974,7 @@ _RUN_PROFILE_CODE = (
     "cell_components.py",
     "cell_error_analysis.py",
     "conductor_ignore.py",
+    "dashed_conductor.py",
     "grid_anomaly.py",
     "grid_template.py",
     "mask_normalization.py",
@@ -2101,7 +2166,54 @@ def with_manual_cells(profile: GridCellReferenceProfile, manual_cells: Sequence[
     base = profile.base_bank if profile.base_bank is not None else profile.normal_bank
     if base is None:
         return profile
-    return _replace(profile, normal_bank=apply_manual_cells(base, tuple(manual_cells or ())), base_bank=base)
+    bank = apply_manual_cells(base, tuple(manual_cells or ()))
+    return _replace(profile, normal_bank=bank, base_bank=base, seed_count=int(bank.exemplar_count))
+
+
+def with_bank_edits(
+    profile: GridCellReferenceProfile | None,
+    manual_cells: Sequence[Any] = (),
+    excluded_keys: Sequence[str] = (),
+    attached_bank: Any = None,
+    *,
+    frame_id: str = "run",
+) -> GridCellReferenceProfile | None:
+    """The profile with the operator's edits of its bank: a bank from a file in place of the layer's,
+    the examples taken out, then the cells added by hand on top (in that order). ``base_bank`` keeps
+    the bank before any edit, so every edit starts from it. Without edits this is ``with_manual_cells``.
+    """
+
+    if attached_bank is None and not excluded_keys:
+        return with_manual_cells(profile, manual_cells) if profile is not None else None
+    from dataclasses import replace as _replace
+
+    from .bank_edit import apply_exclusions, exemplar_key, present_keys
+    from .normal_bank import apply_manual_cells
+
+    base = attached_bank
+    if base is None:
+        base = (profile.base_bank if profile.base_bank is not None else profile.normal_bank) if profile is not None else None
+    if base is None:
+        return profile
+    after_exclusions = apply_exclusions(base, excluded_keys)
+    extra_cells = tuple(manual_cells or ())
+    if attached_bank is not None and extra_cells:
+        known = present_keys(after_exclusions)
+        unique_cells = []
+        for cell in extra_cells:
+            key = exemplar_key(cell.view)
+            if key in known:
+                continue
+            known.add(key)
+            unique_cells.append(cell)
+        extra_cells = tuple(unique_cells)
+    edited = apply_manual_cells(after_exclusions, extra_cells)
+    made = _normal_bank_profile(edited, frame_id=str(profile.frame_id) if profile is not None and attached_bank is None else frame_id)
+    return _replace(
+        made,
+        base_bank=base,
+        markup_report=profile.markup_report if profile is not None and attached_bank is None else None,
+    )
 
 
 def estimate_run_cell_reference_profile(
@@ -2226,6 +2338,17 @@ def configure_grid_worker_process(opencv_threads: int = 1) -> None:
 
     if cv2 is not None:
         cv2.setNumThreads(max(1, int(opencv_threads)))
+    try:
+        limit_mb = int(load_performance_config().ram_cache_limit_mb)
+    except Exception:
+        limit_mb = 256
+    _GRID_DECODE_CACHE.set_max_bytes(max(32, limit_mb) * 1024 * 1024 // 2)
+
+
+def clear_grid_decode_cache() -> None:
+    """Drop the process-local grayscale decode LRU (tests / low-memory paths)."""
+
+    _GRID_DECODE_CACHE.clear()
 
 
 def analyze_grid_frame_chunk(
@@ -2573,6 +2696,7 @@ def analyze_grid_frame_pair_chunk(
             zone_token = "|".join(str(part) for part in _grid_cache_identity(binary_obj))
             confidence_file = Path(confidence_path) if confidence_path else None
             # Binary geometry is required for confidence fill (cells come from the mask).
+            # Pass the already-decoded mask so analyze_grid_frame_path does not read it again.
             binary_result = analyze_grid_frame_path(
                 binary_obj,
                 frame_id=key,
@@ -2581,6 +2705,7 @@ def analyze_grid_frame_pair_chunk(
                 use_cache=use_cache,
                 conductor_zones=shared_zone,
                 zone_cache_token=zone_token,
+                image=binary_image,
             )
             confidence_result = None
             if need_confidence:
@@ -2823,37 +2948,59 @@ def _as_probability_map(image: np.ndarray | None) -> np.ndarray | None:
 
 
 def _load_cv2_grayscale_image(path: Path | str) -> np.ndarray | None:
-    """Load a grayscale image through OpenCV while supporting non-ASCII Windows paths."""
+    """Load a grayscale image through OpenCV while supporting non-ASCII Windows paths.
+
+    Uses a process-local LRU keyed by ``(path, mtime_ns, size)`` so paired grid /
+    conflict / topology paths that hit the same file do not decode twice.
+    """
 
     if cv2 is None:
         return None
     path_obj = Path(path)
     profiler = current_profiler()
+    cache_key: tuple[str, int, int] | None = None
+    try:
+        stat = path_obj.stat()
+        cache_key = (str(path_obj), int(stat.st_mtime_ns), int(stat.st_size))
+        cached = _GRID_DECODE_CACHE.get(cache_key)
+        if cached is not None:
+            if profiler is not None:
+                profiler.increment("cache.ram.hits")
+            return cached
+        if profiler is not None:
+            profiler.increment("cache.ram.misses")
+    except OSError:
+        cache_key = None
     if profiler is not None:
         profiler.increment("files.read")
     try:
         encoded = np.fromfile(str(path_obj), dtype=np.uint8)
     except Exception:
         encoded = np.asarray([], dtype=np.uint8)
+    image = None
     if encoded.size > 0:
         try:
-            image = cv2.imdecode(encoded, cv2.IMREAD_GRAYSCALE)
-            if image is not None:
+            decoded = cv2.imdecode(encoded, cv2.IMREAD_GRAYSCALE)
+            if decoded is not None:
                 if profiler is not None:
                     profiler.increment("files.decoded")
                     profiler.increment("bytes.read", int(encoded.nbytes))
-                return np.asarray(image, dtype=np.uint8)
+                image = np.asarray(decoded, dtype=np.uint8)
         except Exception as error:
             _LOGGER.debug("OpenCV imdecode failed for %s: %s", path_obj, error)
-    try:
-        image = cv2.imread(str(path_obj), cv2.IMREAD_GRAYSCALE)
-    except Exception:
-        image = None
     if image is None:
-        return None
-    if profiler is not None:
-        profiler.increment("files.decoded")
-    return np.asarray(image, dtype=np.uint8)
+        try:
+            loaded = cv2.imread(str(path_obj), cv2.IMREAD_GRAYSCALE)
+        except Exception:
+            loaded = None
+        if loaded is None:
+            return None
+        if profiler is not None:
+            profiler.increment("files.decoded")
+        image = np.asarray(loaded, dtype=np.uint8)
+    if cache_key is not None:
+        _GRID_DECODE_CACHE.put(cache_key, image)
+    return image
 
 
 def _normalize_grayscale(image: np.ndarray) -> np.ndarray:
@@ -2956,7 +3103,11 @@ def _recover_binary_dirt_components(
 
 
 def _foreground_count_tables(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Integral image plus column/row prefixes of a nonzero mask."""
+    """Integral image plus column/row prefixes of a nonzero mask.
+
+    Column/row prefixes are differences of the integral (same integers as a cumsum of the
+    binary mask). Building them that way avoids a second full-frame scan on large images.
+    """
 
     binary = np.asarray(mask > 0, dtype=np.uint8)
     height, width = binary.shape[:2]
@@ -2969,11 +3120,13 @@ def _foreground_count_tables(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, 
         integral = np.zeros((height + 1, width + 1), dtype=np.int64)
         if binary.size:
             integral[1:, 1:] = np.cumsum(np.cumsum(binary, axis=0, dtype=np.int64), axis=1)
-    column_prefix = np.zeros((height + 1, width), dtype=np.int64)
-    row_prefix = np.zeros((height, width + 1), dtype=np.int64)
-    if height and width:
-        np.cumsum(binary, axis=0, out=column_prefix[1:], dtype=np.int64)
-        np.cumsum(binary, axis=1, out=row_prefix[:, 1:], dtype=np.int64)
+    if height and width and integral.size:
+        column_prefix = integral[:, 1:] - integral[:, :-1]
+        row_prefix = integral[1:, :] - integral[:-1, :]
+    else:
+        dtype = integral.dtype if getattr(integral, "size", 0) else np.int64
+        column_prefix = np.zeros((height + 1, width), dtype=dtype)
+        row_prefix = np.zeros((height, width + 1), dtype=dtype)
     return integral, column_prefix, row_prefix
 
 

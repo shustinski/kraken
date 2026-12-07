@@ -9,6 +9,14 @@ For every frame, in ``dirt/<layer>/``:
 
 ``dirt/dirt_regions.csv`` lists every region of the run, one row each; its outline is one cell
 of ``x:y`` points joined by ``;``.
+
+The JSON follows ``karakal.dirt_report.v1`` (``report_format``): every region also has its layer,
+weight and the errors of the cell check that lie in it (only those passing the list's filters);
+``outside`` holds the frame's other errors; ``partner_regions`` the zones of the other layer of a
+pair. ``errors_known`` is false when the export had no errors for the frame (the lists are empty);
+``filters`` says which filters chose the errors of the layer (null without errors); ``listed`` is
+false for a frame the frame filters of the list leave out (its error lists are then empty), true
+otherwise, null without errors. The CSV keeps one row per region with the count of its errors only; the errors are in the JSON.
 """
 
 from __future__ import annotations
@@ -27,6 +35,8 @@ try:
 except Exception:  # pragma: no cover - OpenCV is a hard dependency of the app
     cv2 = None
 
+from .dirt_error_tree import frame_report, region_weight, result_pitch
+from .dirt_geometry import region_contours, region_holes
 from .dirt_regions import (
     DirtConfig,
     FrameDirtResult,
@@ -53,6 +63,9 @@ CSV_FIELDS = (
     "dirty_area_px",
     "edge",
     "contour",
+    "peak",
+    "weight",
+    "error_count",
 )
 
 
@@ -75,7 +88,7 @@ class DirtExportReport:
 
 def region_payload(region) -> dict:
     x, y, w, h = region.bbox
-    return {
+    payload = {
         "id": int(region.id),
         "level": str(region.level),
         "dirtiness": round(float(region.dirtiness), 3),
@@ -93,10 +106,44 @@ def region_payload(region) -> dict:
             "crumb_px": int(region.crumb_px),
         },
     }
+    outers = region_contours(region)
+    if len(outers) > 1:
+        payload["contours"] = [[[int(px), int(py)] for px, py in ring] for ring in outers]
+    holes = region_holes(region)
+    if holes:
+        payload["holes"] = [[[int(px), int(py)] for px, py in hole] for hole in holes]
+    return payload
 
 
-def frame_payload(result: FrameDirtResult, *, frame: str = "", layer: str = "") -> dict:
+def _own_report(result: FrameDirtResult, report: dict | None, report_layer: str) -> dict:
+    return report if report is not None else frame_report(str(result.frame_id), {report_layer: result}, None)
+
+
+def frame_payload(
+    result: FrameDirtResult,
+    *,
+    frame: str = "",
+    layer: str = "",
+    report: dict | None = None,
+    report_layer: str = "",
+) -> dict:
+    """``report`` (dirt_error_tree.frame_report) gives the errors of the zones; ``report_layer``
+    is the layer id ``result`` belongs to in it (the other layers' zones go to ``partner_regions``)."""
+
+    report_layer = str(report_layer or layer)
+    report = _own_report(result, report, report_layer)
+    zones = {(str(zone["layer"]), int(zone["id"])): zone for zone in report.get("zones", ())}
+    regions = []
+    for region in result.regions:
+        payload = region_payload(region)
+        zone = zones.pop((report_layer, int(region.id)), None)
+        payload["layer"] = report_layer
+        payload["weight"] = zone["weight"] if zone else region_weight(region, result_pitch(result))
+        payload["error_count"] = zone["error_count"] if zone else 0
+        payload["errors"] = list(zone["errors"]) if zone else []
+        regions.append(payload)
     return {
+        "report_format": report.get("format"),
         "frame": str(frame or result.frame_id),
         "layer": str(layer),
         "width": int(result.width),
@@ -106,11 +153,31 @@ def frame_payload(result: FrameDirtResult, *, frame: str = "", layer: str = "") 
             "confidence": str(result.confidence_path) if result.used_confidence else None,
         },
         "settings": dict(result.settings or {}),
-        "regions": [region_payload(region) for region in result.regions],
+        "errors_known": bool(report.get("errors_known")),
+        "filters": report.get("filters"),
+        "listed": report.get("listed"),
+        "regions": regions,
+        "partner_regions": list(zones.values()),
+        "outside": list(report.get("outside", ())),
     }
 
 
-def csv_rows(result: FrameDirtResult, *, frame: str = "", layer: str = "") -> list[dict]:
+def csv_rows(
+    result: FrameDirtResult,
+    *,
+    frame: str = "",
+    layer: str = "",
+    report: dict | None = None,
+    report_layer: str = "",
+) -> list[dict]:
+    report_layer = str(report_layer or layer)
+    counts = {
+        int(zone["id"]): int(zone["error_count"])
+        for zone in (report or {}).get("zones", ())
+        if str(zone["layer"]) == report_layer
+    }
+    known = bool((report or {}).get("errors_known"))
+    pitch = result_pitch(result)
     rows = []
     for region in result.regions:
         x, y, w, h = region.bbox
@@ -130,6 +197,9 @@ def csv_rows(result: FrameDirtResult, *, frame: str = "", layer: str = "") -> li
                 "dirty_area_px": int(region.dirty_area_px),
                 "edge": int(bool(region.edge)),
                 "contour": ";".join(f"{int(px)}:{int(py)}" for px, py in region.contour),
+                "peak": round(float(region.peak), 3),
+                "weight": region_weight(region, pitch),
+                "error_count": counts.get(int(region.id), 0) if known else "",
             }
         )
     return rows
@@ -151,15 +221,16 @@ def write_frame_dirt_files(
     layer: str = "",
     config: DirtConfig | None = None,
     write_view: bool = True,
+    report: dict | None = None,
+    report_layer: str = "",
 ) -> tuple[Path, ...]:
     """The JSON, the label image and (when the mask can be read) the picture of one frame."""
 
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     json_path = folder / f"{file_stem}.dirt.json"
-    json_path.write_text(
-        json.dumps(frame_payload(result, frame=file_stem, layer=layer), ensure_ascii=False, indent=1), encoding="utf-8"
-    )
+    payload = frame_payload(result, frame=file_stem, layer=layer, report=report, report_layer=report_layer)
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
     written = [json_path]
     if result.width > 0 and result.height > 0:
         label_path = folder / f"{file_stem}.dirt.png"

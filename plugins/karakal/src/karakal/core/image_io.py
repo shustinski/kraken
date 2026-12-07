@@ -145,8 +145,7 @@ def iter_image_paths(folder: Path, *, recursive: bool, extensions: tuple[str, ..
     """Return image paths from one folder using natural sorting."""
 
     normalized_extensions = {str(ext).lower() for ext in extensions}
-    iterator = folder.rglob("*") if recursive else folder.glob("*")
-    paths = [path for path in iterator if path.is_file() and path.suffix.lower() in normalized_extensions]
+    paths = list(_iter_folder_files(folder, recursive=recursive, extensions=normalized_extensions))
     return sorted(paths, key=lambda item: natural_sort_key(item.as_posix()))
 
 
@@ -672,7 +671,11 @@ def _load_grayscale_image_cached(path_text: str, _mtime_ns: int, _size: int) -> 
 
 
 def _load_resized_grayscale_image_cached(
-    path_text: str, _mtime_ns: int, _size: int, target_shape: tuple[int, int]
+    path_text: str,
+    _mtime_ns: int,
+    _size: int,
+    target_shape: tuple[int, int],
+    source: np.ndarray | None = None,
 ) -> np.ndarray:
     key = (path_text, int(_mtime_ns), int(_size), tuple(int(value) for value in target_shape))
     cached = _RESIZED_IMAGE_CACHE.get(key)
@@ -683,7 +686,8 @@ def _load_resized_grayscale_image_cached(
         return cached
     if profiler is not None:
         profiler.increment("cache.ram.misses")
-    source = load_grayscale_image(Path(path_text))
+    if source is None:
+        source = _load_grayscale_image_cached(path_text, _mtime_ns, _size)
     resized = resize_grayscale_image(source, target_shape)
     _RESIZED_IMAGE_CACHE.put(key, resized)
     return resized
@@ -710,7 +714,10 @@ def _load_optional_gray(
     final_shape = tuple(int(v) for v in target_shape) if target_shape is not None else limited_shape
     if tuple(int(v) for v in source.shape) == final_shape:
         return np.asarray(source, dtype=np.uint8)
-    return np.asarray(_load_resized_grayscale_image_cached(*_image_signature(source_path), final_shape), dtype=np.uint8)
+    return np.asarray(
+        _load_resized_grayscale_image_cached(*_image_signature(source_path), final_shape, source=source),
+        dtype=np.uint8,
+    )
 
 
 def _path_signature(path_text: str | None) -> tuple[str, int, int] | None:

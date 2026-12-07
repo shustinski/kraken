@@ -2,9 +2,9 @@
 
 A tab gets its project when its cell check finishes: a new folder in the projects folder (beside
 karakal.exe), or the folder the operator chose with «Save project as…». The results are written
-again after every run of that tab (cells, dirt, memory map), the view (drop rules, sets, layer of
-the matrix) also when the app closes. Opening a project puts back the layers, the settings and the
-results of the run, with no folder scan, no cache lookup and no analysis.
+again after every run of that tab (cells, dirt), the view (drop rules, sets, layer of the matrix)
+also when the app closes. Opening a project puts back the layers, the settings and the results of
+the run, with no folder scan, no cache lookup and no analysis.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, Qt, QThread, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox, QProgressDialog
 
 from ..core.project_store import (
     PROJECT_SUFFIX,
@@ -52,22 +52,21 @@ RESULT_FIELDS = (
     "grid_inspection_calculation_record_keys",
     "grid_inspection_reference_record_keys",
     "grid_inspection_run_profiles",
-    "memory_map",
-    "memory_map_signature",
 )
 # How the run is looked at.
+# Legacy keys memory_map / memory_map_signature / memory_map_roles from old projects are ignored.
 VIEW_FIELDS = (
     "grid_inspection_layer",
     "grid_inspection_model_id",
     "grid_inspection_matrix_selection",
     "excluded_record_keys",
     "frame_sets",
-    "memory_map_roles",
     "gradient_name",
     "matrix_score_view_mode",
+    "grid_matrix_fill_mode",
     "cell_size",
 )
-PATH_KEYS = ("path", "confidence_path", "original_path", "markup_path")
+PATH_KEYS = ("path", "confidence_path", "original_path", "markup_path", "bank_file_path")
 
 
 def _copy(value):
@@ -105,6 +104,27 @@ class _SaveThread(QThread):
             self.failed.emit(str(error))
 
 
+class _OpenReadThread(QThread):
+    """Load manifest + pickles off the UI thread so the progress dialog can keep painting."""
+
+    def __init__(self, folder: Path, parent=None) -> None:
+        super().__init__(parent)
+        self._folder = folder
+        self.manifest: dict | None = None
+        self.results: dict | None = None
+        self.view: dict | None = None
+        self.error: str | None = None
+
+    def run(self) -> None:
+        try:
+            self.manifest = read_manifest(self._folder)
+            self.results = read_results(self._folder)
+            self.view = read_results(self._folder, VIEW_FILE)
+        except Exception as error:  # message shown on the UI thread
+            _LOGGER.exception("Reading the project failed")
+            self.error = str(error)
+
+
 class ProjectController(QObject):
     recentChanged = pyqtSignal()
     statusChanged = pyqtSignal(str)
@@ -119,7 +139,13 @@ class ProjectController(QObject):
         self._folders: dict[object, Path] = {}
         self._thread: _SaveThread | None = None
         self._pending: tuple | None = None
+        self._opening = False
         self._move_legacy_projects()
+
+    def is_opening(self) -> bool:
+        """True while a project is being read or applied (blocks another open / analysis / tab close)."""
+
+        return bool(self._opening)
 
     def _move_legacy_projects(self) -> None:
         """Projects of versions before 0.4.98 lay beside karakal.exe: moved to the data folder once."""
@@ -277,9 +303,14 @@ class ProjectController(QObject):
 
     def _view(self, state) -> dict:
         dirt = getattr(self._p, "_dirt_controller", None)
+        hide_fn = getattr(self._p, "_hide_dirt_errors_enabled", None)
+        view_fn = getattr(self._p, "_grid_error_view_mode", None)
         return {
             "tab": {name: _copy(getattr(state, name)) for name in VIEW_FIELDS},
             "dirt_settings": dirt.settings_payload() if dirt is not None else {},
+            "hide_dirt_errors": bool(hide_fn()) if callable(hide_fn) else False,
+            # «By type» (list) or «By dirt zones» (dirt_tree) view of the error list.
+            "error_view": str(view_fn()) if callable(view_fn) else "list",
         }
 
     def save(self, state=None, *, folder: Path | None = None, results: bool = True, wait: bool = False) -> Path | None:
@@ -349,7 +380,7 @@ class ProjectController(QObject):
             self._start(pending, wait=False)
 
     def results_changed(self) -> None:
-        """A run of the shown tab finished (cells, dirt, memory map): its project follows."""
+        """A run of the shown tab finished (cells, dirt): its project follows."""
 
         state = self._p._current_tab_state()
         if state is not None and getattr(state, "grid_inspection_results_ready", False):
@@ -402,33 +433,82 @@ class ProjectController(QObject):
     def open(self, folder: Path | str) -> bool:
         folder = Path(folder)
         p = self._p
+        if self._opening:
+            QMessageBox.information(p._view, self._t("project.title"), self._t("project.busy_opening"))
+            return False
         if p._worker_thread is not None:
             QMessageBox.information(p._view, self._t("project.title"), self._t("project.busy"))
             return False
         if not is_project(folder):
             QMessageBox.warning(p._view, self._t("project.title"), self._t("project.not_a_project", path=str(folder)))
             return False
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        self._opening = True
+        progress = QProgressDialog(self._t("project.open_progress.read"), self._t("common.cancel"), 0, 100, p._view)
+        progress.setWindowTitle(self._t("project.title"))
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+        progress.show()
+        QApplication.processEvents()
         try:
-            try:
-                manifest = read_manifest(folder)
-                results = read_results(folder)
-                view = read_results(folder, VIEW_FILE)
-            except Exception as error:
-                QApplication.restoreOverrideCursor()
-                QMessageBox.warning(p._view, self._t("project.title"), self._t("project.open_failed", error=str(error)))
-                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            thread = _OpenReadThread(folder, self)
+            thread.start()
+            cancelled = False
+            while not thread.wait(40):
+                QApplication.processEvents()
+                if progress.wasCanceled():
+                    cancelled = True
+            if thread.error is not None:
+                progress.close()
+                QMessageBox.warning(
+                    p._view, self._t("project.title"), self._t("project.open_failed", error=str(thread.error))
+                )
                 return False
-            self._apply(folder, manifest, results, view)
+            if cancelled:
+                # Read finished; skip apply so the tab is not left half-applied.
+                progress.close()
+                return False
+            # Apply cannot be cancelled safely — hide the cancel button for UI stages.
+            progress.setCancelButton(None)
+            progress.setValue(15)
+            progress.setLabelText(self._t("project.open_progress.layers"))
+            QApplication.processEvents()
+            self._apply(folder, thread.manifest or {}, thread.results or {}, thread.view or {}, progress=progress)
+        except Exception as error:
+            progress.close()
+            QMessageBox.warning(p._view, self._t("project.title"), self._t("project.open_failed", error=str(error)))
+            return False
         finally:
-            QApplication.restoreOverrideCursor()
+            self._opening = False
+            progress.close()
+            QApplication.processEvents()
         self._remember(folder)
         self.projectStored.emit(str(folder))
         self.statusChanged.emit(self._t("project.opened", name=folder.name[: -len(PROJECT_SUFFIX)]))
         return True
 
-    def _apply(self, folder: Path, manifest: dict, results: dict, view: dict) -> None:
+    def _progress(self, progress: QProgressDialog | None, value: int, label_key: str) -> None:
+        if progress is None:
+            return
+        progress.setValue(int(value))
+        progress.setLabelText(self._t(label_key))
+        QApplication.processEvents()
+
+    def _apply(
+        self,
+        folder: Path,
+        manifest: dict,
+        results: dict,
+        view: dict,
+        *,
+        progress: QProgressDialog | None = None,
+    ) -> None:
         p = self._p
+        # Floating matrices belong to the previous run — drop them before the project paints.
+        closer = getattr(p, "_close_detached_matrix_windows", None)
+        if callable(closer):
+            closer()
+        self._progress(progress, 18, "project.open_progress.layers")
         # Folders: as they were, else beside the project as they were relative to it.
         path_moves: list[tuple[str, str]] = []
         for layer in manifest.get("layers") or ():
@@ -458,6 +538,12 @@ class ProjectController(QObject):
         dirt = getattr(p, "_dirt_controller", None)
         if dirt is not None and view.get("dirt_settings"):
             dirt.apply_settings(view["dirt_settings"])
+        set_hide = getattr(p, "_set_hide_dirt_errors", None)
+        if callable(set_hide):
+            set_hide(bool(view.get("hide_dirt_errors", False)))
+        set_view = getattr(p, "_set_grid_error_view_mode", None)
+        if callable(set_view):
+            set_view(str(view.get("error_view") or "list"))
         combo = getattr(p, "app_mode_combo", None)
         if combo is not None:
             index = combo.findData("grid_inspection")
@@ -465,13 +551,17 @@ class ProjectController(QObject):
                 combo.setCurrentIndex(index)
         p._refresh_folder_rows()
         p._refresh_pair_matrix()
+        self._progress(progress, 30, "project.open_progress.matrix")
         p._on_build_finished(results["build_result"])
+        self._progress(progress, 55, "project.open_progress.matrix")
         state = p._current_tab_state()
         if state is None:
             return
         for name, value in dict(results.get("tab") or {}).items():
             if name in RESULT_FIELDS:
                 setattr(state, name, value)
+        # A bank file that is gone or changed since the project was saved: said once, the layer's own bank is used.
+        p._bank_controller.check_project_files()
         for name, value in dict(view.get("tab") or {}).items():
             if name in VIEW_FIELDS:
                 setattr(state, name, value)
@@ -479,16 +569,14 @@ class ProjectController(QObject):
         if not getattr(state, "grid_inspection_markup_signature", ()):
             # A project made by «Compute and export» has no markup: the layers' signature as they are.
             state.grid_inspection_markup_signature = p._grid_markup_signature()
+        self._progress(progress, 62, "project.open_progress.matrix")
         p._refresh_grid_inspection_mode_view()
+        self._progress(progress, 80, "project.open_progress.dirt")
         if dirt is not None:
             dirt.import_state(dict(results.get("dirt") or {}))
-        memory_map = getattr(p, "_memory_map_controller", None)
-        if memory_map is not None:
-            try:
-                memory_map.refresh()
-            except Exception:
-                _LOGGER.exception("Showing the memory map of the project failed")
+        self._progress(progress, 95, "project.open_progress.dirt")
         frame_sets = getattr(p, "_frame_sets_controller", None)
         if frame_sets is not None:
             frame_sets.refresh()
         p._sync_action_buttons()
+        self._progress(progress, 100, "project.open_progress.dirt")

@@ -15,6 +15,7 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QFileDialog, QMenu, QProgressDialog
 
 from ..core.frame_set_export import (
+    ITEM_DIRT,
     ITEM_ERRORS,
     ITEM_ERRORS_OVER_MASK,
     ITEM_MASK,
@@ -661,7 +662,9 @@ class FrameSetsController(QObject):
                 results[frame_key] = self._p._with_conflict_cells(result, marks)
         return results
 
-    def _build_plan(self, state, qualities, all_keys, selected) -> FrameSetExportPlan:
+    def _build_plan(self, state, qualities, all_keys, selected, *, for_export: bool = False) -> FrameSetExportPlan:
+        """``for_export``: also gather the errors of the dirt report (the preview does not need them)."""
+
         model = self._model(state)
         keys = model.set_keys(self._export_set_id, all_keys, qualities, selected)
         set_name = next(
@@ -751,7 +754,99 @@ class FrameSetsController(QObject):
             if dirt is not None
             else {},
             dirt_config=dirt.config() if dirt is not None else None,
+            **(
+                self._dirt_report_fields(state, models, results_by_model)
+                if for_export and ITEM_DIRT in self._export_items
+                else {}
+            ),
         )
+
+    def _dirt_report_fields(self, state, models, results_by_model) -> dict:
+        """Errors of every exported model for the dirt report, with the layers whose zones they may
+        lie in. The layer (or pair) of the error list gives the list's own errors, all its filters
+        applied; another layer gives the errors of its exported results with the list's type filter
+        and «hide errors in dirt»."""
+
+        dirt = getattr(self._p, "_dirt_controller", None)
+        if dirt is None:
+            return {}
+        from ..core.dirt_error_link import combine_dirt_regions
+
+        pair = self._p._shown_grid_pair(state)
+        listed = str(pair.key) if pair is not None else str(self._p._matrix_layer_model_id(state) or "")
+        pair_layers = tuple(dirt.dirt_layers(state=state, pair_only=True))
+        filter_key = str(self._p._grid_inspection_error_filter() or "all")
+        errors: dict[str, dict[str, tuple]] = {}
+        zone_layers: dict[str, tuple[str, ...]] = {}
+        source_layers: dict[str, dict[int, tuple[str, ...]]] = {}
+        partner: dict[str, dict] = {}
+        filters: dict[str, dict] = {}
+        unlisted: dict[str, frozenset[str]] = {}
+        for model_id, _title in models:
+            own = self._mask_model_id(model_id)
+            results = results_by_model.get(model_id) or {}
+            if pair is not None and model_id == listed:
+                layers = (str(pair.first_id), str(pair.second_id))
+                sources = {0: layers}
+            else:
+                extra = tuple(layer for layer in pair_layers if layer != own) if model_id == listed else ()
+                layers = (own,) + extra
+                sources = {0: (own,), 1: tuple(pair_layers) or (own,)}
+            zone_layers[model_id] = layers
+            source_layers[model_id] = sources
+            for layer in layers[1:]:
+                partner[layer] = dirt.results_for(layer)
+            frames: dict[str, tuple] = {
+                str(key): () for key, result in results.items() if result is not None
+            }
+            if model_id == listed:
+                for items in self._p._grid_error_tree_inputs(state).values():
+                    for item in items:
+                        frames[item.record_key] = frames.get(item.record_key, ()) + tuple(item.errors)
+                shown = self._p._grid_error_listed_keys(state)
+                unlisted[model_id] = frozenset(key for key in frames if key not in shown)
+            else:
+                for key, result in results.items():
+                    if result is None:
+                        continue
+                    regions = combine_dirt_regions(dirt.result_for(own, key))
+                    # Rows of results the window does not show: not kept in the list's cache.
+                    rows = self._p._grid_error_cells(result, None, dirt_regions=regions, keep=False)
+                    frames[str(key)] = self._p._grid_error_entries(
+                        str(key), result, rows, layer=model_id, source=0, filter_key=filter_key
+                    )
+            errors[model_id] = frames
+            filters[model_id] = self._dirt_report_filters(state, listed=model_id == listed, filter_key=filter_key)
+        return {
+            "dirt_errors": errors,
+            "dirt_zone_layers": zone_layers,
+            "dirt_partner_results": partner,
+            "dirt_source_layers": source_layers,
+            "dirt_filters": filters,
+            "dirt_unlisted": unlisted,
+        }
+
+    def _dirt_report_filters(self, state, *, listed: bool, filter_key: str) -> dict:
+        """The ``filters`` block of the dirt JSON: what chose the errors of one exported layer."""
+
+        narrowing = self._p._grid_narrowing_for_state(state) if listed else None
+        types = getattr(narrowing, "enabled_reason_types", None)
+        percentile = (
+            state.percentile_filter_metric_key is not None and state.percentile_filter_bin_index is not None
+        ) or state.correlation_filter_band in {"bad", "good"}
+        return {
+            # error_list: the errors of the list as shown; layer_results: the layer's exported results.
+            "source": "error_list" if listed else "layer_results",
+            "error_types": "all" if filter_key == "all" else [filter_key],
+            "hide_dirt_errors": bool(self._p._hide_dirt_errors_enabled()),
+            # Defect types and debris size of the matrix (narrowing the run without a new analysis).
+            "matrix_types": sorted(types) if types is not None else None,
+            "debris_min_area_px": int(narrowing.debris_min_area_px) if narrowing is not None else None,
+            "excluded_frames_applied": bool(listed),
+            "percentile_filters_applied": bool(listed and percentile),
+            "frame_set_applied": bool(listed and getattr(state, "frame_set_participating", None) is not None),
+            "pair_findings_included": bool(listed and self._p._class_conflict_selected()),
+        }
 
     def _browse_output_dir(self) -> None:
         folder = QFileDialog.getExistingDirectory(
@@ -766,7 +861,7 @@ class FrameSetsController(QObject):
         if state is None or self._export_thread is not None:
             return
         plan = self._build_plan(
-            state, self._qualities(), self._all_keys(state), self.matrix.range_selected_keys()
+            state, self._qualities(), self._all_keys(state), self.matrix.range_selected_keys(), for_export=True
         )
         if not plan.frames:
             return

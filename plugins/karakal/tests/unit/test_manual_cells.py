@@ -149,12 +149,16 @@ def test_window_adds_and_removes_hand_cells(qtbot) -> None:
     assert dialog.gallery_model.rowCount() == 1
     assert dialog.gallery_model.entries[0].origin == ORIGIN_MANUAL
 
+    # Removing goes through the confirmed path of the controller (the window only asks for it).
     removed = []
-    dialog.removeRequested.connect(removed.append)
+    dialog.removeExamplesRequested.connect(removed.append)
     dialog.gallery_view.setCurrentIndex(dialog.gallery_model.index(0))
+    dialog.gallery_view.selectionModel().select(
+        dialog.gallery_model.index(0), dialog.gallery_view.selectionModel().SelectionFlag.ClearAndSelect
+    )
     assert dialog.remove_button.isEnabled()
     dialog.remove_button.click()
-    assert removed == ["c1"]
+    assert len(removed) == 1 and [entry.cell_id for entry in removed[0]] == ["c1"]
 
 
 def test_presenter_keeps_hand_cells_with_the_layer(tmp_path, qtbot) -> None:

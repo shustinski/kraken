@@ -39,3 +39,8 @@ include = ["karakal", "karakal.*"]
 
 [tool.setuptools.package-data]
 karakal = ["resources/**/*"]
+
+[tool.pytest.ini_options]
+markers = [
+    "large: slow large-dataset quality regressions (perf20k / 2k–10k frames)",
+]

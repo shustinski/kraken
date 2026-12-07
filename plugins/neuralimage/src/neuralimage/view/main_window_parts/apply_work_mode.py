@@ -29,6 +29,9 @@ class ApplyWorkModeMixin:
         return self.settings_dock.width()
 
     def _show_side_panel_fully(self):
+        if hasattr(self, 'workflow_steps'):
+            self.show_workflow_stage('data')
+            return
         if self.settings_dock is None:
             return
         self.settings_dock.show()
@@ -87,3 +90,4 @@ class ApplyWorkModeMixin:
         self.model_path.setVisible(show_model)
         self.epochs_title_label.setVisible(show_epochs)
         self.le_epochs.setVisible(show_epochs)
+        self._update_workflow_stages()

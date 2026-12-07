@@ -1,6 +1,7 @@
 """model_train_and_recognition: combined optimizer."""
 from __future__ import annotations
 import datetime
+from multiprocessing.connection import wait
 from queue import Empty
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -90,6 +91,13 @@ class _RecordingQueue:
 
     def log(self, message: str) -> None:
         self.put(['logging', message])
+
+def _wait_for_process_message(queue: Any, process: Any) -> bool:
+    # A message or child exit wakes the parent immediately. The timeout bounds
+    # cancellation latency while an idle child is still running.
+    reader = queue._reader
+    return reader in wait([reader, process.sentinel], timeout=0.1)
+
 
 def _drain_process_queue(
     queue: Any,

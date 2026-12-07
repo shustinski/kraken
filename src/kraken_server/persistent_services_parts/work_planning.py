@@ -42,6 +42,41 @@ class WorkPlanningMixin:
             self._translate_planning_error(exc)
             raise
 
+    def resolve_work_item_reference(self, project_id, plan_id, item_id):
+        from kraken_manager.application.work_plan_transfer import WorkPlanTransferService
+
+        try:
+            self._planning_project(self.projections, project_id)
+            plan, item = WorkPlanTransferService.resolve(self.events, str(project_id), str(plan_id), str(item_id))
+            return {"project_id": str(project_id), "plan_id": plan.id, "item_id": item.id}
+        except Exception as exc:
+            self._translate_planning_error(exc)
+            raise
+
+    def transport_transfer_work_item(self, project_id, plan_id, item_id, payload, context):
+        from kraken_manager.application.work_plan_transfer import WorkPlanTransferService
+        from kraken_server.services import ValidationError
+
+        if set(payload) != {"target_plan_id", "target_expected_revision"}:
+            raise ValidationError("Укажите план назначения и его ревизию")
+        actor = self._actor(context.actor_id)
+        try:
+            with self.uow_factory() as unit:
+                project = self._planning_project(unit.projections, project_id, mutate=True)
+                unit.lock_project_acl(project.id)
+                source, target = WorkPlanTransferService(unit).transfer(
+                    plan_id, payload["target_plan_id"], item_id, project_id=project.id, principal=actor,
+                    expected_revision=context.expected_revision,
+                    target_expected_revision=payload["target_expected_revision"],
+                    storage=self.profiles.get(project.storage_profile), roles=unit.acl.roles_for(project.id, actor.id),
+                    gitlab_identity_verified=True, idempotency_key=context.idempotency_key,
+                )
+                unit.commit()
+                return {"source": source.to_dict()["plan"], "target": target.to_dict()["plan"]}
+        except Exception as exc:
+            self._translate_planning_error(exc)
+            raise
+
     def transport_create_work_plan(self, project_id, payload, context):
         actor = self._actor(context.actor_id)
         try:

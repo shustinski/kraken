@@ -152,10 +152,14 @@ class ImportAgentResultMixin:
             actor = self.identities.get(job.actor_principal_id)
             if actor is None or not actor.active:
                 raise ApplicationAuthorizationError("Initiating principal is inactive")
-            references = {
-                output.relative_path: self.agent_gateway.output_blob(job_id, output.output_id)
-                for output in transport.outputs
-            }
+            if "compute_batches" in transport.applied_parameters and hasattr(self.agent_gateway, "output_blobs"):
+                stored = self.agent_gateway.output_blobs(job_id)
+                references = {output.relative_path: stored[output.output_id] for output in transport.outputs}
+            else:
+                references = {
+                    output.relative_path: self.agent_gateway.output_blob(job_id, output.output_id)
+                    for output in transport.outputs
+                }
             reader = _AgentBlobResultReader(self.uow_factory.blobs, references)
             imported = ImportPluginResultHandler(
                 self.uow_factory,
@@ -252,6 +256,11 @@ class ImportAgentResultMixin:
     def _encode_cursor(position: int) -> str:
         raw = json.dumps({"position": position}, separators=(",", ":")).encode()
         return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    def recent_own_history(self, project_id: str, principal_id: str) -> dict[str, Any]:
+        self.get_project(project_id)
+        rows = self.events.recent_actor_events(_project_id(project_id), principal_id)
+        return {"items": [_history_item(position, event) for position, event in rows]}
 
     def history(
         self,

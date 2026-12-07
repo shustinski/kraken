@@ -140,6 +140,7 @@ class WorkPlanAnalytics:
         capacity_by_performer=None,
         baseline_ids=None,
         assume_sorted=False,
+        transfer_history=None,
     ):
         project_id = validate_uuid(str(project_id))
         as_of = timestamp(as_of)
@@ -208,6 +209,28 @@ class WorkPlanAnalytics:
                 source_event_ids.append(event_id)
                 for item in plan.items:
                     key = (identifier, item.id)
+                    transfer = payload.get("transfer_source")
+                    if transfer and transfer["item_id"] == item.id:
+                        inherited = timelines.get((transfer["plan_id"], item.id))
+                        if inherited is None and transfer_history is not None:
+                            related = cls.report(
+                                transfer_history(transfer), project_id=project_id, as_of=at,
+                                assume_sorted=True, transfer_history=transfer_history,
+                            )
+                            task = next((row for row in related["items"] if row["item_id"] == item.id), None)
+                            if task is not None:
+                                inherited = {
+                                    "created": timestamp(task["first_observed_at"]) if task["first_observed_at"] else None,
+                                    "started": None,
+                                    "accepted": [],
+                                    "changes": task["changes"],
+                                    "event_ids": task["event_ids"],
+                                }
+                        if inherited is not None:
+                            timelines[key] = {
+                                **inherited, "changes": list(inherited["changes"]), "event_ids": list(inherited["event_ids"]),
+                            }
+                            source_event_ids.extend(inherited["event_ids"])
                     facts = timelines.setdefault(
                         key,
                         {
@@ -219,7 +242,12 @@ class WorkPlanAnalytics:
                         },
                     )
                     old = previous.get(item.id)
-                    if old != item:
+                    explicit_comment = (
+                        command.get("operation") == "record_comment"
+                        and command.get("arguments", {}).get("item_id") == item.id
+                    )
+                    if old != item or explicit_comment:
+                        command_args = command.get("arguments", {})
                         facts["changes"].append(
                             {
                                 "at": iso(at),
@@ -230,6 +258,23 @@ class WorkPlanAnalytics:
                                 "actor_id": field(actor, "principal_id"),
                                 "actor_name": field(actor, "display_name"),
                                 "operation": command.get("operation") or field(event, "event_type"),
+                                "previous_state": str(old.state) if old else None,
+                                "performer_id": item.assignment.performer_id if item.assignment else None,
+                                "effort_delta": max(
+                                    0, item.progress.actual_effort_hours - (old.progress.actual_effort_hours if old else 0)
+                                ),
+                                "effective_at": iso(timestamp(field(event, "effective_at")))
+                                if field(event, "effective_at") else None,
+                                "department_note": payload.get("department_note")
+                                if command.get("arguments", {}).get("item_id") == item.id else None,
+                                "department_setup": bool(payload.get("department_setup")),
+                                "department_completed": bool(payload.get("department_completed")),
+                                "department_action": payload.get("department_action"),
+                                "escalation_reason": payload.get("escalation_reasons", {}).get(item.id),
+                                "department_comment": payload.get("department_comment"),
+                                "transition_reason": command_args.get("reason") if command.get("operation") == "move_item"
+                                else None,
+                                "department_mentioned_performer_id": payload.get("department_mentioned_performer_id"),
                             }
                         )
                         facts["event_ids"].append(event_id)
@@ -261,6 +306,15 @@ class WorkPlanAnalytics:
                 if states and str(item.state) not in states:
                     continue
                 facts = timelines[(plan.id, item.id)]
+                whole_history = completeness[plan.id]
+                period_changes = [
+                    change for change in facts["changes"]
+                    if start <= timestamp(change["effective_at"] or change["at"]) <= end
+                ] if whole_history else ()
+                returns = [
+                    change for change in period_changes
+                    if change["previous_state"] == "in_review" and change["state"] == "running"
+                ]
                 accepted_at = (
                     facts["accepted"][-1] if item.state is WorkItemState.ACCEPTED and facts["accepted"] else None
                 )
@@ -293,12 +347,23 @@ class WorkPlanAnalytics:
                         "plan_id": plan.id,
                         "plan_title": plan.title,
                         "plan_revision": plan.revision,
+                        "plan_state": str(plan.state),
                         "item_id": item.id,
                         "title": item.title,
+                        "kind": item.kind.value,
+                        "description": item.description,
+                        "archived": item.archived,
                         "parent_id": item.parent_id,
                         "hierarchy": list(reversed(breadcrumb)),
                         "is_leaf": item.id not in parents,
                         "state": str(item.state),
+                        "allowed_transitions": sorted(plan.workflow.available(item.state))
+                        if str(plan.state) == "active" and not item.archived
+                        else [],
+                        "transitions_requiring_reason": sorted(
+                            target for target in plan.workflow.available(item.state)
+                            if plan.workflow.requires_reason(item.state, target)
+                        ),
                         "priority": item.priority,
                         "performer_id": performer_id,
                         "layer_ids": list(item.scope.layer_ids),
@@ -307,10 +372,29 @@ class WorkPlanAnalytics:
                         "coordinate_system": item.scope.coordinate_system,
                         "progress_fraction": item.progress.fraction,
                         "reported_effort_hours": item.progress.actual_effort_hours,
+                        "effort_hours_in_period": sum(change["effort_delta"] for change in period_changes)
+                        if whole_history else None,
+                        "effort_event_ids_in_period": [
+                            change["event_id"] for change in period_changes if change["effort_delta"] > 0
+                        ],
+                        "created_in_period": start <= facts["created"] <= end if facts["created"] else None,
+                        "open_age_hours": (as_of - facts["created"]).total_seconds() / 3600
+                        if facts["created"] and item.state not in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}
+                        else None,
+                        "returns_in_period": len(returns) if whole_history else None,
+                        "return_reasons_in_period": [
+                            change["department_comment"] or change["transition_reason"]
+                            for change in returns if change["department_comment"] or change["transition_reason"]
+                        ],
                         "planned_effort_hours": item.estimate.effort_hours,
                         "remaining_estimated_hours": remaining,
                         "planned_start": iso(item.estimate.planned_start),
                         "planned_finish": iso(item.estimate.planned_finish),
+                        "response_due_at": iso(item.estimate.response_due_at),
+                        "response_overdue": bool(
+                            item.estimate.response_due_at and item.estimate.response_due_at < as_of
+                            and item.assignment is None and item.state not in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}
+                        ),
                         "first_observed_at": iso(facts["created"]),
                         "first_started_at": iso(facts["started"]),
                         "accepted_at": iso(accepted_at),
@@ -448,6 +532,9 @@ class WorkPlanAnalytics:
             if all(r["acceptances_in_period"] is not None for r in leaves)
             else None
         )
+        def total_if_complete(entries, key):
+            return sum(row[key] for row in entries) if all(row[key] is not None for row in entries) else None
+
         summary = {
             "total_items": len(rows),
             "plan_count": len(plans),
@@ -457,6 +544,11 @@ class WorkPlanAnalytics:
             "accepted_items": len(accepted),
             "readiness_fraction": len(accepted) / len(active) if active else None,
             "reported_effort_hours": sum(r["reported_effort_hours"] for r in rows),
+            "planned_effort_hours": sum(r["planned_effort_hours"] for r in rows),
+            "effort_hours_in_period": total_if_complete(rows, "effort_hours_in_period"),
+            "created_items_in_period": total_if_complete(rows, "created_in_period"),
+            "mean_open_age_hours": mean([row["open_age_hours"] for row in leaves if row["open_age_hours"] is not None]),
+            "returns_in_period": total_if_complete(leaves, "returns_in_period"),
             "leaf_reported_effort_hours": sum(r["reported_effort_hours"] for r in leaves),
             "mean_lead_hours": mean([r["lead_hours"] for r in accepted if r["lead_hours"] is not None]),
             "mean_cycle_hours": mean([r["cycle_hours"] for r in accepted if r["cycle_hours"] is not None]),
@@ -530,11 +622,12 @@ class WorkPlanAnalytics:
             "summary": summary,
             "state_counts": dict(Counter(r["state"] for r in leaves)),
             "blocking_reasons": dict(Counter(r["blocking_reason"] for r in leaves if r["blocking_reason"])),
+            "return_reasons": dict(Counter(reason for row in leaves for reason in row["return_reasons_in_period"])),
             "layers": layers,
             "workload": workload,
             "baseline_variance": variances,
             "compute_workload": compute,
             "items": rows,
             "forecast": forecast,
-            "source_event_ids": source_event_ids,
+            "source_event_ids": list(dict.fromkeys(source_event_ids)),
         }

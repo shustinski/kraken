@@ -11,6 +11,8 @@ from kraken_server.interface.http.routes.analysis import register_analysis_route
 from kraken_server.interface.http.routes.artifacts import register as register_artifacts
 from kraken_server.interface.http.routes.auth import register as register_auth
 from kraken_server.interface.http.routes.commands import register as register_commands
+from kraken_server.interface.http.routes.department import register as register_department
+from kraken_server.interface.http.routes.shared_work_views import register as register_shared_work_views
 from kraken_server.interface.http.routes.electrical import register_electrical_routes
 from kraken_server.interface.http.routes.jobs import register as register_jobs
 from kraken_server.interface.http.routes.layers import register as register_layers
@@ -84,6 +86,8 @@ def create_app(
     register_work_orders(context)
     register_agent(context)
     register_realtime(context)
+    register_department(context)
+    register_shared_work_views(context)
     register_work_planning_routes(
         context.app,
         context.backend,

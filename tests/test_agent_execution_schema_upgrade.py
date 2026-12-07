@@ -38,5 +38,7 @@ def test_execution_state_upgrade_preserves_existing_job_and_unblocks_gateway(dat
         head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
         assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == head
     assert after.pop("execution_state") is None
+    assert after.pop("lease_host_id") is None
+    assert after.pop("lease_resources") is None
     assert after == before
     assert gateway.project_execution_states(project_id) == {job_id: {}}

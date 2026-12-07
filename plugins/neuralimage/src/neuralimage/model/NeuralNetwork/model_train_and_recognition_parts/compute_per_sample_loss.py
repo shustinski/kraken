@@ -87,7 +87,7 @@ class ComputePerSampleLossMixin:
             if self._uses_homoscedastic_loss_weighting() and getattr(self, '_loss_weighter', None) is not None
             else None
         )
-        confidence_output = self._extract_confidence_output_tensor(outputs)
+        confidence_output = self._extract_confidence_output_tensor(outputs) if self._confidence_training_enabled() else None
         if confidence_output is not None:
             confidence_output = self._resize_output_like_label(confidence_output, label)
             confidence_target = 1.0 - torch.abs(torch.sigmoid(primary_output).detach() - label)

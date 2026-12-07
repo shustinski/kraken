@@ -23,6 +23,7 @@ def _principal_from_server_payload(payload: Mapping[str, Any]) -> Principal:
         display_name=str(payload.get("display_name", "")),
         email=None if payload.get("email") is None else str(payload["email"]),
         active=bool(payload.get("active", True)),
+        login=None if payload.get("login") is None else str(payload["login"]),
         system_roles=frozenset(
             SystemRole(str(role)) for role in payload.get("system_roles", ())
         ),

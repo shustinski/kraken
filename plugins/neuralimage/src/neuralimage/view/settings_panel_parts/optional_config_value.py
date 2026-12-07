@@ -25,11 +25,6 @@ class OptionalConfigValueMixin:
             self.sem_normalization_editor.setTitle(
                 'Нормализация SEM' if russian else 'SEM normalization'
             )
-        if hasattr(self, 'patch_sampling_mode_groupbox'):
-            russian = get_ui_language().startswith('ru')
-            self.patch_sampling_mode_groupbox.setTitle('Режим нарезки' if russian else 'Patch layout')
-            self.grid_sampling_radio.setText('По сетке' if russian else 'Grid')
-            self.random_sampling_radio.setText('Случайная' if russian else 'Random')
 
     def _request_reset_defaults(self) -> None:
         language = get_ui_language()

@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
+from kraken_manager.domain.identity import SystemRole
+
 
 class PasswordHasher(Protocol):
     def hash(self, password: str) -> str: ...
@@ -320,7 +322,7 @@ class LocalAccountStore:
 
     def grant_global_role(self, account_id: str, role: str, *, actor_id: str | None = None) -> None:
         value = role.strip()
-        if value not in {"server_admin"}:
+        if value not in set(SystemRole):
             raise ValueError("Unsupported global role")
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -349,8 +351,9 @@ class LocalAccountStore:
         preserve_last_enabled: bool = False,
     ) -> None:
         value = role.strip()
-        if value != "server_admin":
+        if value not in set(SystemRole):
             raise ValueError("Unsupported global role")
+        preserve_last_enabled = preserve_last_enabled and value == SystemRole.SERVER_ADMIN
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:

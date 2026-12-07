@@ -180,9 +180,15 @@ def test_postgres_http_named_work_and_attachment_acceptance_reopen(qtbot, databa
         click(qtbot, dialog, dialog.complete_button)
         assert dialog.plan.state == "completed"
         dialog.grab().save(str(tmp_path / "named-planning.png"))
+        from kraken_manager.domain.work_reference import WorkReference
+
         saved = dialog.plan
+        click(qtbot, dialog, dialog.copy_work_link)
+        reference = WorkReference.parse(QApplication.clipboard().text())
         dialog.close()
-        reopened = WorkPlanningDialog(remote, owner, pid, language="Русский")
+        reopened = WorkPlanningDialog(
+            remote, owner, reference.project_id, initial_work=(reference.plan_id, reference.item_id), language="Русский",
+        )
         qtbot.addWidget(reopened)
         reopened.show()
         wait_done(qtbot, reopened)

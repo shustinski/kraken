@@ -125,7 +125,11 @@ def run_manager_gui(
             performers_page.set_content(_performer_panel(service))
         my_work_page = shell.page("my_work")
         if my_work_page is not None:
-            my_work_page.set_content(_my_work_panel(service, session, controller))
+            from kraken_hub.presentation.qt.department_panel import install_personal_department
+
+            install_personal_department(
+                my_work_page, _my_work_panel(service, session, controller), service, controller._background_workers
+            )
         from kraken_hub.presentation.qt.work_plan_board import install_works_page
 
         install_works_page(shell, service, session.principal, controller._background_workers)

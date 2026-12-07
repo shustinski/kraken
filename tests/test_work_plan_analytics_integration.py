@@ -71,6 +71,9 @@ def test_local_reports_capture_versions_real_events_names_and_historical_state(t
     assert report["source_plan_revisions"] == {plan.id: plan.revision}
     assert report["summary"]["readiness_fraction"] == 0.5
     assert report["summary"]["reported_effort_hours"] == 3
+    assert report["summary"]["effort_hours_in_period"] == 3
+    assert report["summary"]["created_items_in_period"] == 2
+    assert report["summary"]["mean_open_age_hours"] >= 0
     assert report["performer_names"][performer.id] == performer.name
     assert report["layer_names"][layer.id] == layer.name
     assert report["summary"]["mean_lead_hours"] >= report["summary"]["mean_cycle_hours"] >= 0
@@ -80,6 +83,10 @@ def test_local_reports_capture_versions_real_events_names_and_historical_state(t
     assert historical["source_plan_revisions"][plan.id] == prior_revision
     assert historical["summary"]["accepted_items"] == 0
     assert historical["state_counts"] == {"in_review": 1, "planned": 1}
+    late = local.work_plan_analytics(project.id, principal=principal, start=before)
+    assert late["summary"]["reported_effort_hours"] == 3
+    assert late["summary"]["effort_hours_in_period"] == 0
+    assert late["summary"]["created_items_in_period"] == 0
     with pytest.raises(AuthorizationError):
         local.work_plan_analytics(project.id, principal=replace(principal, active=False))
 

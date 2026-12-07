@@ -28,6 +28,10 @@ from kraken_hub.infrastructure.remote.parts.remote_history_event import _RemoteH
 
 
 class SubmitPluginJobMixin:
+    def compute_hosts(self) -> list[dict]:
+        payload = self._call("GET", "/api/v1/compute/hosts", timeout=8)
+        return payload["hosts"]
+
     def confirm_partial_plugin_job(self, *, principal, job, idempotency_key):
         del principal
         return self._call(
@@ -167,6 +171,10 @@ class SubmitPluginJobMixin:
 
     def is_remote_project(self, project_id: object) -> bool:
         return True
+
+    def recent_own_history(self, project_id: object, principal: object) -> tuple[object, ...]:
+        payload = self._call("GET", f"/api/v1/projects/{project_id}/history/recent-own")
+        return tuple(_RemoteHistoryEvent(item, project_id=str(project_id)) for item in payload["items"])
 
     def history(
         self, project_id: object, *, as_of: datetime | None = None, event_types=None, scope_id: str | None = None

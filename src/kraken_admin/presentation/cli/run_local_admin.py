@@ -18,6 +18,7 @@ def _run_local_admin(args: argparse.Namespace) -> None:
         revoke_maintainer,
         revoke_sessions,
         set_account_enabled,
+        set_department_manager,
         set_server_admin,
     )
     from kraken_admin.infrastructure.composition import open_project_services
@@ -56,6 +57,12 @@ def _run_local_admin(args: argparse.Namespace) -> None:
         return
     if command == "revoke-admin":
         print(f"Роль администратора снята: {set_server_admin(store, args.username, grant=False)}")
+        return
+    if command in {"grant-department-manager", "revoke-department-manager"}:
+        grant = command == "grant-department-manager"
+        account_id = set_department_manager(store, args.username, grant=grant)
+        action = "Назначен руководитель отдела" if grant else "Роль руководителя отдела снята"
+        print(f"{action} · {account_id}")
         return
     if command == "reset-password":
         print(f"Пароль обновлён: {reset_password(store, args.username, _password('Новый пароль: '))}")

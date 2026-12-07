@@ -272,6 +272,13 @@ def register(ctx: HttpContext) -> None:
             return {"count": len({item["frame_id"] for item in items if not item.get("missing")})}
         return {"items": items, "revision": viewport["revision"]}
 
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/history/recent-own")
+    def recent_own_history(
+        project_id: str,
+        actor: SessionPrincipal = Depends(project_reader),
+    ) -> dict[str, Any]:
+        return backend.recent_own_history(project_id, actor.principal_id)
+
     @app.get(f"{API_PREFIX}/projects/{{project_id}}/history")
     def history(
         project_id: str,

@@ -2,10 +2,11 @@ from threading import Event
 
 import pytest
 from PyQt6.QtCore import QSettings, Qt
-from PyQt6.QtWidgets import QFileDialog, QPushButton
+from PyQt6.QtWidgets import QApplication, QFileDialog, QPushButton
 
 from kraken_hub.presentation.qt.work_plan_board import WorkPlanBoardDialog, WorkPlanBoardWidget
 from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
+from kraken_manager.domain.work_reference import WorkReference
 from tests.test_work_plan_analytics_integration import seed_plan
 from tests.test_work_planning_integration import setup_project
 
@@ -41,6 +42,12 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
     assert performer.name in widget.details.toPlainText()
     assert widget.changes.rowCount() >= 2
     assert widget.details.isVisible()
+    summary = widget.details.toPlainText()
+    assert summary.index("Performer:") < summary.index("Due:") < summary.index("Blocking reason:") < summary.index("Number:")
+    assert not widget.changes.isVisible()
+    widget.detail_tabs.setCurrentWidget(widget.changes)
+    assert widget.changes.isVisible()
+    widget.detail_tabs.setCurrentWidget(widget.details)
     assert (
         widget.details.mapToGlobal(widget.details.rect().topLeft()).x()
         > column.mapToGlobal(column.rect().topLeft()).x()
@@ -48,6 +55,12 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
     with qtbot.waitSignal(widget.workItemActivated, timeout=2000) as signal:
         qtbot.mouseClick(widget.open_button, Qt.MouseButton.LeftButton)
     assert signal.args == [plan.id, second]
+    reference = WorkReference(project.id, plan.id, second)
+    qtbot.mouseClick(widget.copy_link_button, Qt.MouseButton.LeftButton)
+    assert QApplication.clipboard().text() == str(reference)
+    widget.search.setText(reference.short_label)
+    assert widget.columns["blocked"].count() == 1 and widget.columns["accepted"].count() == 0
+    widget.search.clear()
     metric_row = next(
         r
         for r in range(widget.metrics.rowCount())
@@ -61,6 +74,16 @@ def test_shown_board_has_named_filters_hierarchy_events_metrics_and_task_drilldo
     assert widget.columns["accepted"].count() == 1 and widget.columns["blocked"].count() == 0
     qtbot.mouseClick(widget.clear_drilldown, Qt.MouseButton.LeftButton)
     assert widget.columns["blocked"].count() == 1
+    hours_row = next(
+        r for r in range(widget.metrics.rowCount())
+        if widget.metrics.item(r, 0).data(Qt.ItemDataRole.UserRole) == "effort_hours_in_period"
+    )
+    scope = [widget.report[key] for key in ("project_id", "start", "end", "as_of")]
+    widget._metric_selected(hours_row, 0)
+    assert widget.columns["accepted"].count() == 1 and widget.columns["blocked"].count() == 0
+    assert widget._drilldown == {(plan.id, first)}
+    assert [widget.report[key] for key in ("project_id", "start", "end", "as_of")] == scope
+    qtbot.mouseClick(widget.clear_drilldown, Qt.MouseButton.LeftButton)
     widget.filters_button.setChecked(True)
     widget.states.setCurrentIndex(widget.states.findData("blocked"))
     wait_board(qtbot, widget)
@@ -167,6 +190,13 @@ def test_board_capacity_and_xlsx_export_use_real_services_in_background(qtbot, t
     wait_board(qtbot, widget)
     assert widget.report["workload"][0]["capacity_hours_per_calendar_day"] == 6
     assert "Unknown" in widget.forecast.text()
+    report = widget.report
+    widget.capacity.setValue(9)
+    qtbot.mouseClick(widget.preview_capacity, Qt.MouseButton.LeftButton)
+    wait_board(qtbot, widget)
+    assert widget.report is report
+    assert widget._capacity_preferences()[performer.id] == 6
+    assert "9" in widget.scenario.text() and "Unknown" in widget.scenario.text()
     output = tmp_path / "board.xlsx"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(output), "XLSX"))
     widget.findChild(QPushButton, "workBoardExport").menu().actions()[1].trigger()
@@ -269,7 +299,7 @@ def test_statistics_page_keeps_qt_responsive_during_real_background_report_read(
     panel.close()
 
 
-@pytest.mark.parametrize("backend", ("local", "server", "older-server"))
+@pytest.mark.parametrize("backend", ("local", "server", "older-server", "server-without-overdue-details"))
 def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, backend):
     from dataclasses import replace
     from datetime import UTC, datetime, timedelta
@@ -301,6 +331,7 @@ def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, 
             payload={"title": "Accepted work", "review_batch_id": "batch"},
         ),
         ActivityRecord("changes", at, "ReviewChangesRequested", str(project.id), payload={"title": "Rework"}),
+        ActivityRecord("late", at, "work.updated", str(project.id), status="overdue", payload={"title": "Late work"}),
         ActivityRecord("other", at, "ReviewBatchAccepted", other.id, payload={"title": "Other work"}),
         ActivityRecord(
             "old", at - timedelta(days=1), "ReviewBatchAccepted", str(project.id), payload={"title": "Old work"}
@@ -328,6 +359,10 @@ def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, 
                     metrics,
                     values={key: value for key, value in metrics.values.items() if key != "reported_effort_hours"},
                 )
+            elif backend == "server-without-overdue-details":
+                metrics = replace(metrics, event_ids_by_metric={
+                    key: value for key, value in metrics.event_ids_by_metric.items() if key != "overdue"
+                })
             return metrics, {
                 unit.value: report.aggregate_series(records, filters, unit, timezone=timezone)
                 for unit in ReportGranularity
@@ -356,6 +391,7 @@ def test_statistics_metric_details_preserve_project_and_period(qtbot, tmp_path, 
     qtbot.waitUntil(lambda: panel._report_worker is None)
     for key, expected_name, expected_value in (
         ("accepted", "Accepted work", "2"),
+        ("overdue", "Late work", "1"),
         ("changes_requested", "Rework", "1"),
         ("reported_effort_hours", "Mask review", "3 ч"),
     ):

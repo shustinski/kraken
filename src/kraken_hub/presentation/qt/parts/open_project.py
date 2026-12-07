@@ -17,7 +17,7 @@ from kraken_hub.presentation.qt.matrix_source import KrakenMatrixAssetSource, Kr
 
 
 class OpenProjectMixin:
-    def open_project(self, item: ProjectListItem) -> None:
+    def open_project(self, item: ProjectListItem, *, setup_workspace: bool = True) -> None:
         project = self.service.get_project(item.project_id)
         if project is None:
             self._error("Проект больше не доступен")
@@ -31,6 +31,7 @@ class OpenProjectMixin:
         workspace_binding = self.service.project_workspace(project.id)
         if (
             workspace_binding is None
+            and setup_workspace
             and not is_remote
             and Permission.MANAGE_STRUCTURE in self.service.project_permissions(project.id, self.session.principal)
         ):

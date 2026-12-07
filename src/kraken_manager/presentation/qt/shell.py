@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from html import escape
 from collections.abc import Mapping
 from typing import Callable
 
@@ -71,6 +72,7 @@ class ProjectManagerShell(QMainWindow):
     thumbnailsRequested = pyqtSignal(bool)
     cziViewerRequested = pyqtSignal()
     workPlanningRequested = pyqtSignal()
+    workReferenceRequested = pyqtSignal()
     multilayerRequested = pyqtSignal()
     electricalRequested = pyqtSignal()
     qualityRequested = pyqtSignal()
@@ -90,6 +92,7 @@ class ProjectManagerShell(QMainWindow):
         ("performers", "Исполнители"),
         ("plugins", "Плагины"),
         ("administration", "Администрирование"),
+        ("profile", "Мой профиль"),
     )
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -121,6 +124,9 @@ class ProjectManagerShell(QMainWindow):
         self._session_summary_label = QLabel("Нет активной сессии")
         self._session_summary_label.setObjectName("sessionSummary")
         self._session_summary_label.setWordWrap(True)
+        self._session_summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self._session_summary_label.setToolTip("Открыть мой профиль")
+        self._session_summary_label.linkActivated.connect(lambda _: self._on_rail_clicked("profile"))
         self._sync_status_label = QLabel("")
         self._sync_status_label.setObjectName("syncStatus")
         self._sync_status_label.setWordWrap(True)
@@ -165,6 +171,8 @@ class ProjectManagerShell(QMainWindow):
         self.work_planning_action = QAction("План восстановления…", self)
         self.work_planning_action.triggered.connect(self.workPlanningRequested)
         management.addAction(self.work_planning_action)
+        work_reference = management.addAction("Открыть задачу по ссылке…")
+        work_reference.triggered.connect(self.workReferenceRequested)
         self.multilayer_action = QAction("Физические слои и контакты…", self)
         self.multilayer_action.triggered.connect(self.multilayerRequested)
         management.addAction(self.multilayer_action)
@@ -255,18 +263,20 @@ class ProjectManagerShell(QMainWindow):
         # button unchecked, so exclusivity is enforced by show_page() instead.
         group.setExclusive(False)
         for key, label in self.DEFAULT_NAVIGATION:
+            if key == "profile":
+                layout.addStretch(1)
             button = QToolButton()
             button.setObjectName(f"railButton_{key}")
             button.setCheckable(True)
             button.setAutoRaise(True)
             button.setToolTip(str(label))
+            button.setAccessibleName(str(label))
             button.setIcon(self._rail_icon(key))
             button.setIconSize(QSize(22, 22))
             button.clicked.connect(lambda _checked=False, section=key: self._on_rail_clicked(section))
             group.addButton(button)
             self.rail_actions[key] = button
             layout.addWidget(button)
-        layout.addStretch(1)
         return rail
 
     def _on_rail_clicked(self, key: str) -> None:
@@ -294,6 +304,7 @@ class ProjectManagerShell(QMainWindow):
     @classmethod
     def _rail_icon_svg(cls, key: str) -> str:
         bodies = {
+            "profile": '<circle cx="12" cy="8" r="3.5"/><path d="M4.5 21v-2a7.5 7.5 0 0 1 15 0v2z"/>',
             # Folder with a tab.
             "projects": (
                 '<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2.5h8.5A1.5 1.5 0 0 1 21 10v8.5'
@@ -420,6 +431,7 @@ class ProjectManagerShell(QMainWindow):
             "performers": PerformersPage(),
             "plugins": PluginsPage(),
             "administration": AdministrationPage(),
+            "profile": QWidget(),
         }
         for key, page in pages.items():
             self.register_page(key, page)
@@ -618,7 +630,11 @@ class ProjectManagerShell(QMainWindow):
         self.frame_properties_action.setEnabled(count == 1)
 
     def set_session_summary(self, text: str) -> None:
-        self._session_summary_label.setText(str(text) or "Нет активной сессии")
+        name, _, connection = str(text).partition("\n")
+        label = f'<a href="profile">{escape(name)}</a>' if name else "Нет активной сессии"
+        if connection:
+            label += "<br>" + escape(connection)
+        self._session_summary_label.setText(label)
 
     def set_sync_status(self, status: str) -> None:
         labels = {

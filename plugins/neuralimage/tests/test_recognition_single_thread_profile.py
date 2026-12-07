@@ -76,3 +76,27 @@ def test_single_thread_no_report_when_disabled(monkeypatch, tmp_path):
         collect_memory_metrics=lambda: None,
     )
     assert calls == []
+
+def test_memory_collection_is_rate_limited_without_skipping_results(monkeypatch, tmp_path):
+    from neuralimage.model.NeuralNetwork.recognition_pipeline_parts import run_single_thread_recognition as rst
+
+    _patched(monkeypatch, enabled=False, calls=[])
+    now = [0.0]
+    samples = []
+    completed = []
+
+    def publish(topic, payload):
+        if topic == 'metrics' and payload['type'] == 'recognition_completed':
+            completed.append(payload)
+            now[0] += 0.4
+
+    monkeypatch.setattr(rst, 'perf_counter', lambda: now[0])
+    monkeypatch.setattr(rst, '_publish_memory_metrics', lambda **kwargs: samples.append(now[0]))
+    rst.run_single_thread_recognition(
+        source_files=[tmp_path / f'{i}.png' for i in range(5)], result_folder=tmp_path,
+        part_size=(8, 8), overlap=0, batch_size=1, colors=3, model=_FakeModel(),
+        device=torch.device('cpu'), stop_event=Event(), publish=publish, collect_memory_metrics=lambda: None,
+    )
+    assert len(completed) == 5
+    assert len(samples) == 2
+    assert samples[0] == 0 and 1 <= samples[1] < 1.5

@@ -9,9 +9,6 @@ import tempfile
 import threading
 from pathlib import Path
 
-from .runner import PluginRegistry, SubprocessPluginRunner
-from .service import AgentControlServer
-
 
 def _default_data_dir() -> Path:
     override = os.environ.get("KRAKEN_AGENT_DATA")
@@ -34,8 +31,22 @@ def main() -> int:
     parser.add_argument("--server-url", help="Kraken Server URL for remote worker mode")
     parser.add_argument("--server-token", help="Revocable machine token (or KRAKEN_AGENT_TOKEN)")
     parser.add_argument("--lease-seconds", type=int, default=60)
+    parser.add_argument("--daemon", choices=("contour", "neuralimage"), help="Run this plugin's machine worker")
+    parser.add_argument("--profile", type=Path, help="Local JSON profile for the plugin daemon")
+    parser.add_argument("--autostart", choices=("enable", "disable"), help="Configure Windows sign-in startup")
+    parser.add_argument("--execute-lease", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.daemon:
+        from .compute_daemon import daemon_main
+
+        if not args.profile:
+            parser.error("--daemon requires --profile")
+        return daemon_main(args)
+    if args.profile or args.autostart or args.execute_lease:
+        parser.error("--profile, --autostart and --execute-lease require --daemon")
     bind_child_process_lifetime(independent=args.independent)
+    from .runner import PluginRegistry, SubprocessPluginRunner
+    from .service import AgentControlServer
 
     args.data_dir.mkdir(parents=True, exist_ok=True)
     if args.server_url:
@@ -106,10 +117,7 @@ def main() -> int:
                 pass
         finally:
             Path(temporary_name).unlink(missing_ok=True)
-    print(
-        f"Kraken Agent listening on http://{args.host}:{control.port}; "
-        f"recovered={recovered}"
-    )
+    print(f"Kraken Agent listening on http://{args.host}:{control.port}; recovered={recovered}")
     try:
         httpd.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:

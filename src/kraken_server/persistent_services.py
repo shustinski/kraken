@@ -18,6 +18,8 @@ from .persistent_services_parts.create_external_layer import CreateExternalLayer
 from .persistent_services_parts.create_project import CreateProjectMixin
 from .persistent_services_parts.create_representation import CreateRepresentationMixin
 from .persistent_services_parts.create_review_batch import CreateReviewBatchMixin
+from .persistent_services_parts.department import DepartmentMixin
+from .persistent_services_parts.shared_work_views import SharedWorkViewsMixin
 from .persistent_services_parts.discard_workspace_layer import DiscardWorkspaceLayerMixin
 from .persistent_services_parts.electrical import ElectricalMixin
 from .persistent_services_parts.import_agent_result import ImportAgentResultMixin
@@ -61,6 +63,8 @@ _RESOURCES = (
     AppendAuxiliaryEventMixin,
     AppendPipelineEventMixin,
     WorkPlanningMixin,
+    DepartmentMixin,
+    SharedWorkViewsMixin,
     QualityMixin,
     PipelineExecutionMixin,
     MultilayerMixin,

@@ -784,6 +784,19 @@ class ProjectApplication:
     def list_work_plans(self, project_id: object) -> object:
         return self._project_operations(project_id).list_work_plans(project_id)
 
+    def resolve_work_item_reference(self, project_id: object, plan_id: object, item_id: object) -> object:
+        return self._project_operations(project_id).resolve_work_item_reference(project_id, plan_id, item_id)
+
+    def transfer_work_item(
+        self, *, project_id: object, source_plan_id: object, target_plan_id: object, item_id: object,
+        principal: object, expected_revision: int, target_expected_revision: int, idempotency_key: str,
+    ) -> object:
+        return self._project_operations(project_id).transfer_work_item(
+            project_id=project_id, source_plan_id=source_plan_id, target_plan_id=target_plan_id, item_id=item_id,
+            principal=principal, expected_revision=expected_revision, target_expected_revision=target_expected_revision,
+            idempotency_key=idempotency_key,
+        )
+
     def list_work_templates(self, project_id: object) -> object:
         return self._project_operations(project_id).list_work_templates(project_id)
 

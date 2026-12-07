@@ -4,14 +4,17 @@ from collections.abc import Mapping
 from typing import Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QResizeEvent
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -28,6 +31,37 @@ from neuralimage.configuration import (
 )
 from neuralimage.configuration.sem_ui_compact_layout import SEM_UI_COMPACT_LAYOUTS, CompactRow
 from neuralimage.view.sem_config_section_editor import SemConfigSectionEditor
+
+
+class _PredictionGrid(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cards: list[QWidget] = []
+        self.columns = 1
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(6)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def add_card(self, card: QWidget) -> None:
+        self.grid.addWidget(card, len(self.cards), 0)
+        self.cards.append(card)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        gap = self.grid.spacing()
+        card_width = max(165, self.fontMetrics().horizontalAdvance('Расстояние до фона') + 48)
+        columns = max(1, (event.size().width() + gap) // (card_width + gap))
+        if columns == self.columns:
+            return
+        for column in range(max(columns, self.columns)):
+            self.grid.setColumnStretch(column, int(column < columns))
+        self.columns = columns
+        for index, card in enumerate(self.cards):
+            self.grid.removeWidget(card)
+            self.grid.addWidget(card, *divmod(index, columns))
+        self.setMinimumHeight(self.grid.minimumSize().height())
+        self.updateGeometry()
 
 
 class CompactSemSectionEditor(QGroupBox):
@@ -64,8 +98,15 @@ class CompactSemSectionEditor(QGroupBox):
         content_layout.setContentsMargins(6, 6, 6, 6)
         content_layout.setSpacing(6)
 
+        prediction_grid = None
         for row_spec in self.layout_spec.rows:
-            content_layout.addWidget(self._build_row(row_spec))
+            if row_spec.kind == 'bool_weight':
+                if prediction_grid is None:
+                    prediction_grid = _PredictionGrid()
+                    content_layout.addWidget(prediction_grid)
+                prediction_grid.add_card(self._build_bool_weight_row(row_spec))
+            else:
+                content_layout.addWidget(self._build_row(row_spec))
 
         if self.layout_spec.master_key is not None:
             self.controls[self.layout_spec.master_key] = self
@@ -109,8 +150,6 @@ class CompactSemSectionEditor(QGroupBox):
     def _build_row(self, row_spec: CompactRow) -> QWidget:
         if row_spec.kind == 'effect':
             return self._build_effect_row(row_spec)
-        if row_spec.kind == 'bool_weight':
-            return self._build_bool_weight_row(row_spec)
         if row_spec.kind == 'labeled':
             return self._build_labeled_row(row_spec.field_keys[0])
         return self._build_inline_row(row_spec.field_keys)
@@ -166,29 +205,23 @@ class CompactSemSectionEditor(QGroupBox):
         enable_field = SEM_UI_FIELDS_BY_KEY[enable_key]
         weight_field = SEM_UI_FIELDS_BY_KEY[weight_key]
 
-        row = QWidget(self)
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
+        row = QGroupBox(sem_ui_field_label(enable_field, self._language), self)
+        row.setCheckable(True)
+        row.setChecked(bool(enable_field.default))
+        row.setObjectName('predictionCard')
+        row.setToolTip(sem_ui_field_help(enable_field, self._language))
+        layout = QVBoxLayout(row)
+        layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(6)
-
-        enable_checkbox = QCheckBox('', row)
-        enable_checkbox.setToolTip(sem_ui_field_help(enable_field, self._language))
-
-        label = QLabel(sem_ui_field_label(enable_field, self._language), row)
-        label.setWordWrap(True)
-        label.setToolTip(sem_ui_field_help(enable_field, self._language))
 
         weight_control = SemConfigSectionEditor.build_control(weight_field, row)
         weight_control.setToolTip(sem_ui_field_help(weight_field, self._language))
         weight_control.setProperty('baseToolTip', weight_control.toolTip())
 
-        layout.addWidget(enable_checkbox, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(label, 1)
-        layout.addWidget(weight_control, 0)
-
-        self._register_control(enable_key, enable_checkbox, label=label, row_widget=row)
+        layout.addWidget(weight_control, 1, Qt.AlignmentFlag.AlignCenter)
+        self._register_control(enable_key, row, row_widget=row)
         self._register_control(weight_key, weight_control, row_widget=row)
-        enable_checkbox.toggled.connect(self._on_dependent_toggled)
+        row.toggled.connect(self._on_dependent_toggled)
         self._connect_value_signal(weight_control)
         return row
 
@@ -359,6 +392,8 @@ class CompactSemSectionEditor(QGroupBox):
                 continue
             label = self.labels.get(field.key)
             control = self.controls.get(field.key)
+            if isinstance(control, QGroupBox):
+                control.setTitle(sem_ui_field_label(field, self._language))
             if label is not None:
                 if any(row.kind == 'effect' and field.key == row.enable_key for row in self.layout_spec.rows):
                     label.setText(f'{sem_ui_field_label(field, self._language)} (P)')

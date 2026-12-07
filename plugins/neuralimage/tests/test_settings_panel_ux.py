@@ -30,7 +30,7 @@ def test_settings_panel_has_three_responsibility_pages(qapp):
         'data_source', 'preprocessing', 'augmentation', 'sampling', 'validation_data',
         'architecture', 'training', 'supervision', 'losses', 'schedule',
         'confidence_training', 'validation_metrics', 'runtime', 'recognition',
-        'inference_uncertainty', 'active_learning',
+        'inference_uncertainty', 'active_learning', 'recognition_mask', 'recognition_output',
     }
 
 
@@ -131,11 +131,12 @@ def test_expert_mode_hides_in_place_and_preserves_values(qapp):
     panel.expert_mode_check_box.setChecked(False)
     panel.learning_rate_spinbox.setValue(0.0123)
     assert panel.model_variants_groupbox.isHidden()
-    assert panel._settings_cards['supervision'].isHidden()
+    assert panel._settings_cards['schedule'].isHidden()
+    assert not panel._settings_cards['supervision'].isHidden()
 
     panel.expert_mode_check_box.setChecked(True)
-    assert not panel.model_variants_groupbox.isHidden()
-    assert not panel._settings_cards['supervision'].isHidden()
+    assert panel.model_variants_groupbox.isHidden()
+    assert not panel._settings_cards['schedule'].isHidden()
     assert panel.learning_rate_spinbox.value() == pytest.approx(0.0123)
 
 
@@ -168,13 +169,31 @@ def test_search_navigates_to_expert_setting(qapp):
     panel.settings_search.setText('attention dimension')
     panel._activate_first_search_result()
 
-    assert panel.expert_mode_check_box.isChecked()
+    assert not panel.expert_mode_check_box.isChecked()
     assert panel.settings_tabs.currentIndex() == panel._page_indexes['training']
     assert panel._settings_cards['architecture'].is_expanded()
 
 
+def test_navigating_to_normalization_preserves_disabled_preprocessing(qapp):
+    panel = SettingsPanel()
+    panel.preprocessing_groupbox.setChecked(False)
+    panel._navigate_to_setting('sem:pre_mode')
+    assert not panel.preprocessing_groupbox.isChecked()
+    assert panel.sem_segmentation_controls['pre_mode'].currentData() == 'none'
+
+
+def test_search_omits_training_choices_in_recognition_only_mode(qapp):
+    panel = SettingsPanel()
+    panel.sync_business_logic_controls(WorkMode.recognition_only.value)
+    for display in panel.settings_search_model.stringList():
+        key = panel._search_display_to_key[display]
+        assert panel._settings_registry[key]['page'] == 'recognition'
+
+
 def test_live_validation_marks_field_card_and_status(qapp):
     panel = SettingsPanel()
+    panel.set_model('FrameUnet')
+    panel.sem_segmentation_controls['context_enabled'].setChecked(True)
     errors = []
     panel.configuration_validity_changed.connect(lambda valid, messages: errors.append((valid, messages)))
     panel.sem_segmentation_controls['context_dim'].setValue(128)

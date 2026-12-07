@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 from neuralimage.losses.composite import (
     AuxiliaryHeadLoss,
     HomoscedasticLossWeighter,
@@ -74,22 +74,18 @@ class ComputeAuxiliarySupervisionLossMixin:
 
     @staticmethod
     def _resolve_dataset_attribute(dataloader: DataLoader | None, attribute_name: str) -> Any:
-        if dataloader is None:
-            return None
-        dataset = getattr(dataloader, 'dataset', None)
+        pending = [getattr(dataloader, 'dataset', None)]
         visited: set[int] = set()
-        while dataset is not None and id(dataset) not in visited:
+        while pending:
+            dataset = pending.pop()
+            if dataset is None or id(dataset) in visited:
+                continue
             visited.add(id(dataset))
             value = getattr(dataset, attribute_name, None)
             if value is not None:
                 return value
-            dataset = getattr(dataset, '_base_dataset', None)
-            if dataset is None and hasattr(getattr(dataloader, 'dataset', None), '_datasets'):
-                for nested in getattr(dataloader.dataset, '_datasets', []):
-                    value = getattr(nested, attribute_name, None)
-                    if value is not None:
-                        return value
-                break
+            pending.extend(reversed(getattr(dataset, '_datasets', ())))
+            pending.append(dataset.dataset if isinstance(dataset, Subset) else getattr(dataset, '_base_dataset', None))
         return None
 
     def _resolved_supervision_targets(self) -> Any:
@@ -134,6 +130,22 @@ class ComputeAuxiliarySupervisionLossMixin:
     def _resolved_confidence_loss_weight(self) -> float:
         uncertainty = self._resolve_dataset_attribute(getattr(self, '_train_dataloader', None), '_uncertainty')
         return max(0.0, float(getattr(uncertainty, 'confidence_loss_weight', CONFIDENCE_LOSS_WEIGHT)))
+
+    def _confidence_training_enabled(self) -> bool:
+        config = self._resolve_dataset_attribute(getattr(self, '_train_dataloader', None), '_uncertainty')
+        return config is not None and config.uses_confidence_head()
+
+    def _validate_training_predictions(self, outputs: Any, labels: Any) -> None:
+        """A restored checkpoint must actually expose each requested training head."""
+        supervision = self._resolved_supervision_targets()
+        expected_heads = supervision.enabled_targets() if supervision is not None else ()
+        for name in expected_heads:
+            if not isinstance(outputs, Mapping) or not torch.is_tensor(outputs.get(name)):
+                raise ValueError(f'В модели отсутствует выбранный выход «{name}». Проверьте раздел «Предсказания».')
+            if not isinstance(labels, Mapping) or not torch.is_tensor(labels.get(name)):
+                raise ValueError(f'В обучающем пакете отсутствует разметка для выхода «{name}».')
+        if self._confidence_training_enabled() and extract_confidence_output(outputs) is None:
+            raise ValueError('Включено обучение уверенности, но модель не возвращает выход confidence.')
 
     def _compute_auxiliary_supervision_loss(
         self,
@@ -186,8 +198,7 @@ class ComputeAuxiliarySupervisionLossMixin:
             self._loss_weighter = None
             return
         term_names = ['mask', *self._resolved_auxiliary_head_weights().keys()]
-        uncertainty = self._resolve_dataset_attribute(self._train_dataloader, '_uncertainty')
-        if bool(getattr(uncertainty, 'uses_confidence_head', lambda: False)()):
+        if self._confidence_training_enabled():
             term_names.append('confidence')
         supervision = self._resolved_supervision_targets()
         if float(getattr(supervision, 'distance_boundary_weight', 0.0)) > 0.0:

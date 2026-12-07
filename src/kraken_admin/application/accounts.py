@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from kraken_manager.domain.common import ProjectId, validate_uuid
-from kraken_manager.domain.identity import PrincipalProvider, ProjectRole
+from kraken_manager.domain.identity import PrincipalProvider, ProjectRole, SystemRole
 
 
 def account_by_username(store: object, username: str) -> object:
@@ -79,19 +79,24 @@ def _remove_principal(services: object, principal_id: str) -> None:
 
 
 def set_server_admin(store: object, username: str, *, grant: bool) -> str:
+    return _set_system_role(store, username, SystemRole.SERVER_ADMIN, grant=grant)
+
+
+def set_department_manager(store: object, username: str, *, grant: bool) -> str:
+    return _set_system_role(store, username, SystemRole.DEPARTMENT_MANAGER, grant=grant)
+
+
+def _set_system_role(store: object, username: str, role: SystemRole, *, grant: bool) -> str:
     account = account_by_username(store, username)
-    try:
-        if grant:
-            store.grant_global_role(account.account_id, "server_admin", actor_id=None)  # type: ignore[attr-defined]
-        else:
-            store.revoke_global_role(  # type: ignore[attr-defined]
-                account.account_id,
-                "server_admin",
-                actor_id=None,
-                preserve_last_enabled=True,
-            )
-    except ValueError as exc:
-        raise ValueError(str(exc)) from exc
+    if grant:
+        store.grant_global_role(account.account_id, role.value, actor_id=None)  # type: ignore[attr-defined]
+    else:
+        store.revoke_global_role(  # type: ignore[attr-defined]
+            account.account_id,
+            role.value,
+            actor_id=None,
+            preserve_last_enabled=role is SystemRole.SERVER_ADMIN,
+        )
     return str(account.account_id)
 
 

@@ -5,12 +5,14 @@ from uuid import uuid4
 from datetime import UTC, datetime
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QDialogButtonBox
+from PyQt6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QDoubleSpinBox, QLineEdit, QListWidget, QTextEdit
 
 from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
 from kraken_manager.domain.planning import (
     AcceptanceCriterion, WorkAssignment, WorkItem, WorkPlan, WorkScope,
 )
+from kraken_manager.domain.work_reference import WorkReference
+from tests.test_work_planning_integration import setup_project
 
 
 def uid():
@@ -103,6 +105,122 @@ def create_plan_and_item(qtbot, dialog):
     dialog.performer.setCurrentIndex(1)
     dialog.criterion_description.setText("Reviewed against versioned artifact")
     click(qtbot, dialog, dialog.add_button)
+
+
+def test_matrix_task_saves_exact_frames_and_reopens_by_link(qtbot, tmp_path):
+    service, principal, project, layer, _ = setup_project(tmp_path)
+    plan = service.create_work_plan(
+        project_id=project.id, title="M1", principal=principal, idempotency_key="plan"
+    )
+    dialog = WorkPlanningDialog(
+        service, principal, project.id, matrix_scope=(layer.id, ((1, 1), (2, 1))),
+        language="English",
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    wait_done(qtbot, dialog)
+    assert not dialog.layer_ids.isEnabled()
+    dialog.item_title.setText("Trace selected frames")
+    dialog.item_type.setCurrentIndex(dialog.item_type.findData("defect"))
+    dialog.item_description.setText("Check for interrupted conductors")
+    click(qtbot, dialog, dialog.add_button)
+    item = dialog.selected_item()
+    assert item == service.get_work_plan(project.id, plan.id).items[0]
+    assert item.scope.layer_ids == (layer.id,)
+    assert item.scope.frame_ids == (project.frame_id_at(1, 1), project.frame_id_at(2, 1))
+    assert item.criteria[0].required
+    assert (item.kind, item.description) == ("defect", "Check for interrupted conductors")
+    assert not dialog.matrix_scope_hint.isVisible()
+    click(qtbot, dialog, dialog.copy_work_link)
+    reference = WorkReference.parse(QApplication.clipboard().text())
+    assert reference == WorkReference(project.id, plan.id, item.id)
+    assert dialog.work_number.text() == reference.short_label
+    click(qtbot, dialog, dialog.duplicate_work)
+    copy = dialog.selected_item()
+    assert copy.id != item.id
+    assert copy.scope == item.scope
+    assert copy.description == item.description
+    assert copy.criteria[0].id != item.criteria[0].id
+    assert copy.progress.actual_effort_hours == 0
+
+    def edit_copy():
+        editor = QApplication.activeModalWidget()
+        editor.findChild(QLineEdit).setText("Follow-up")
+        editor.findChild(QTextEdit).setPlainText("Record the review result")
+        estimate = editor.findChild(QDoubleSpinBox, "workEstimateHours")
+        if estimate is None:
+            editor.reject()
+            return
+        estimate.setValue(6.5)
+        editor.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+
+    QTimer.singleShot(0, edit_copy)
+    click(qtbot, dialog, dialog.edit_work)
+    assert dialog.selected_item().id == copy.id
+    assert dialog.selected_item().title == "Follow-up"
+    assert dialog.selected_item().description == "Record the review result"
+    assert dialog.selected_item().estimate.effort_hours == 6.5
+
+    older_payload = dialog.plan.to_dict()
+    for data in older_payload["plan"]["items"]:
+        del data["kind"]
+        del data["description"]
+    legacy = WorkPlan.from_dict(older_payload)
+    assert [(work.kind.value, work.description) for work in legacy.items] == [("task", ""), ("task", "")]
+
+    for item_id in (reference.item_id, uid()):
+        opened = WorkPlanningDialog(
+            service, principal, reference.project_id, initial_work=(reference.plan_id, item_id), language="English"
+        )
+        qtbot.addWidget(opened)
+        wait_done(qtbot, opened)
+        if item_id == item.id:
+            assert opened.selected_item() == item
+        else:
+            assert opened.selected_item() is None
+            assert opened.status.text() == "This work link is unavailable"
+
+
+def test_build_dependencies_and_milestone_in_planning_ui(qtbot, tmp_path):
+    service, principal, project, _, _ = setup_project(tmp_path)
+    dialog = WorkPlanningDialog(service, principal, project.id, language="English")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    wait_done(qtbot, dialog)
+    dialog.plan_title.setText("Restoration")
+    click(qtbot, dialog, dialog.create_button)
+    for title in ("Trace", "Inspect"):
+        dialog.item_title.setText(title)
+        click(qtbot, dialog, dialog.add_button)
+
+    def add_dependency():
+        editor = QApplication.activeModalWidget()
+        predecessor, successor = editor.findChildren(QComboBox)
+        predecessor.setCurrentIndex(0)
+        successor.setCurrentIndex(1)
+        editor.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+
+    QTimer.singleShot(0, add_dependency)
+    click(qtbot, dialog, dialog.dependency_button)
+    first, second = dialog.plan.items
+    edge, = dialog.plan.dependencies
+    assert (edge.predecessor_id, edge.successor_id) == (first.id, second.id)
+
+    def add_milestone():
+        editor = QApplication.activeModalWidget()
+        editor.findChild(QLineEdit).setText("Ready for handoff")
+        tasks = editor.findChild(QListWidget)
+        tasks.item(0).setCheckState(Qt.CheckState.Checked)
+        tasks.item(1).setCheckState(Qt.CheckState.Checked)
+        editor.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click()
+
+    QTimer.singleShot(0, add_milestone)
+    click(qtbot, dialog, dialog.milestone_button)
+    saved = service.get_work_plan(project.id, dialog.plan.id)
+    milestone, = saved.milestones
+    assert milestone.title == "Ready for handoff"
+    assert milestone.item_ids == (first.id, second.id)
+    assert not saved.milestone_reached(milestone.id)
 
 
 def move(qtbot, dialog, state):

@@ -16,6 +16,7 @@ from kraken_manager.application.dto import StoredContent
 from kraken_manager.infrastructure.filesystem._codec import decode_model, encode_model
 
 from .agent_auth import AgentIdentity, PostgresAgentTokenStore
+from . import compute_hosts
 from .agent_resources import QueueAdmission, QueueResourceBudget, requested_resources, validate_telemetry
 from .outbox import enqueue_notice
 
@@ -53,6 +54,8 @@ class PostgresAgentGateway:
             sa.Column("state", sa.Text, nullable=False),
             sa.Column("payload", sa.JSON, nullable=False),
             sa.Column("lease_owner", sa.Text),
+            sa.Column("lease_host_id", sa.Text),
+            sa.Column("lease_resources", sa.JSON(none_as_null=True)),
             sa.Column("lease_claim", sa.Text),
             sa.Column("telemetry", sa.JSON),
             sa.Column("execution_state", sa.JSON),
@@ -63,6 +66,7 @@ class PostgresAgentGateway:
             sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         )
         self.admission = QueueAdmission(self.jobs, resource_budget or QueueResourceBudget.from_environment())
+        self.profiles = compute_hosts.profile_table(self.metadata)
         # Job payloads are immutable after enqueue and can list every frame.
         # Download of one frame must not reload and revalidate that document.
         self._job_manifest_cache: dict[str, tuple[str, str, Any]] = {}
@@ -72,6 +76,7 @@ class PostgresAgentGateway:
             self.metadata,
             sa.Column("publication_id", sa.Text, primary_key=True),
             sa.Column("job_id", sa.Uuid(as_uuid=False), primary_key=True),
+            sa.Column("compute_host_id", sa.Text),
             sa.Column("payload", sa.JSON, nullable=False),
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         )
@@ -109,7 +114,21 @@ class PostgresAgentGateway:
             str(payload["project_id"]),
         )
 
+    @staticmethod
+    def validate_compute_request(capability, parameters):
+        from .plugin_batches import compute_batch_size
+        return compute_batch_size(capability, parameters)
+
     def submit(self, manifest: PluginJobManifestV1) -> None:
+        from .plugin_batches import build_batches, unique_input_stems
+        from .plugin_batch_queue import enqueue_batches
+
+        size = self.validate_compute_request(manifest.capability, manifest.parameters)
+        if size is not None:
+            manifest = unique_input_stems(manifest)
+            if len(manifest.inputs) > size:
+                enqueue_batches(self, manifest, build_batches(manifest, size))
+                return
         self._submit_payload(str(manifest.job_id), str(manifest.project_id), encode_model(manifest))
 
     def submit_analysis(self, partition, *, actor_id, resources=None) -> None:
@@ -166,37 +185,43 @@ class PostgresAgentGateway:
                 enqueue_notice(connection, str(row["project_id"]), "job.state_changed", "job", request.job_id)
 
     def _submit_payload(self, job_id, project_id, payload) -> None:
+        with self.engine.begin() as connection:
+            self._insert_queue_payload(connection, job_id, project_id, payload)
+
+    def _insert_queue_payload(self, connection, job_id, project_id, payload, *, state="queued", execution_state=None):
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
         requested_resources(payload.get("parameters", {}))
         now = datetime.now(UTC)
-        with self.engine.begin() as connection:
-            inserted = connection.execute(
-                pg_insert(self.jobs)
-                .values(
-                    job_id=job_id,
-                    project_id=project_id,
-                    state="queued",
-                    payload=payload,
-                    lease_owner=None,
-                    lease_until=None,
-                    lease_attempts=0,
-                    last_error=None,
-                    created_at=now,
-                    updated_at=now,
-                )
-                .on_conflict_do_nothing(index_elements=[self.jobs.c.job_id])
-                .returning(self.jobs.c.job_id)
+        inserted = connection.execute(
+            pg_insert(self.jobs)
+            .values(
+                job_id=job_id,
+                project_id=project_id,
+                state=state,
+                execution_state=execution_state,
+                payload=payload,
+                lease_owner=None,
+                lease_until=None,
+                lease_attempts=0,
+                last_error=None,
+                created_at=now,
+                updated_at=now,
             )
-            import sqlalchemy as sa
+            .on_conflict_do_nothing(index_elements=[self.jobs.c.job_id])
+            .returning(self.jobs.c.job_id)
+        )
+        import sqlalchemy as sa
 
-            stored = connection.execute(sa.select(self.jobs.c.payload).where(self.jobs.c.job_id == job_id)).scalar_one()
-            if json.dumps(stored, sort_keys=True, separators=(",", ":")) != json.dumps(
-                payload, sort_keys=True, separators=(",", ":")
-            ):
-                raise ValueError("Job ID was already enqueued with a different immutable manifest")
-            if inserted.scalar_one_or_none() is not None:
-                enqueue_notice(connection, project_id, "job.state_changed", "job", job_id)
+        stored = connection.execute(sa.select(self.jobs.c.payload).where(self.jobs.c.job_id == job_id)).scalar_one()
+        if json.dumps(stored, sort_keys=True, separators=(",", ":")) != json.dumps(
+            payload, sort_keys=True, separators=(",", ":")
+        ):
+            raise ValueError("Job ID was already enqueued with a different immutable manifest")
+        is_new = inserted.scalar_one_or_none() is not None
+        if is_new:
+            enqueue_notice(connection, project_id, "job.state_changed", "job", job_id)
+        return is_new
 
     def cancel(self, job_id: object) -> None:
         """Stop a queued or leased agent, and ignore a queue row that is already finished.
@@ -210,9 +235,14 @@ class PostgresAgentGateway:
         terminal = {"cancelled", "completed", "failed"}
         with self.engine.begin() as connection:
             row = connection.execute(
-                sa.select(self.jobs.c.state, self.jobs.c.project_id).where(self.jobs.c.job_id == str(job_id))
+                sa.select(self.jobs.c.job_id, self.jobs.c.state, self.jobs.c.project_id, self.jobs.c.payload)
+                .where(self.jobs.c.job_id == str(job_id)).with_for_update()
             ).one_or_none()
             if row is None or row.state in terminal:
+                return
+            if row.payload.get("kind") == "compute_batch_group":
+                from .plugin_batch_queue import cancel_batches
+                cancel_batches(connection, self, row)
                 return
             result = connection.execute(
                 sa.update(self.jobs)
@@ -237,18 +267,82 @@ class PostgresAgentGateway:
             return
         raise RuntimeError("Agent job is not cancellable")
 
-    def lease(self, agent: AgentIdentity, *, seconds: int = 60, job_id: str | None = None) -> dict[str, Any] | None:
+    def record_presence(self, agent: AgentIdentity, payload: dict[str, Any]) -> list[str]:
+        with self.engine.begin() as connection:
+            return compute_hosts.register_profile(connection, self.profiles, agent, payload,
+                                                  tokens=getattr(self.tokens, "tokens", None))
+
+    def _busy_hosts(self, now: datetime):
         import sqlalchemy as sa
 
+        return sa.select(self.jobs.c.lease_host_id).where(
+            self.jobs.c.state == "leased", self.jobs.c.lease_until > now, self.jobs.c.lease_host_id.is_not(None),
+        )
+
+    def compute_hosts(self) -> list[dict[str, Any]]:
+        import sqlalchemy as sa
+
+        now = datetime.now(UTC)
+        profiles = self.profiles.c
+        with self.engine.connect() as connection:
+            busy = profiles.host_id.in_(self._busy_hosts(now)).label("busy")
+            rows = connection.execute(sa.select(
+                profiles.host_id, profiles.plugin_id, profiles.hostname, profiles.hardware,
+                profiles.resources, profiles.capabilities, profiles.last_seen, profiles.token_id, busy,
+            ).order_by(profiles.hostname, profiles.host_id, profiles.plugin_id)).mappings().all()
+            tokens = getattr(self.tokens, "tokens", None)
+            revoked = set() if tokens is None else set(connection.scalars(
+                sa.select(tokens.c.token_id).where(tokens.c.revoked_at.is_not(None))
+            ))
+        hosts = []
+        for record in rows:
+            host = dict(record)
+            last_seen = compute_hosts.utc_timestamp(host["last_seen"])
+            occupied = host.pop("busy")
+            if host.pop("token_id") in revoked or now - last_seen > compute_hosts.PROFILE_TTL:
+                host["state"] = "offline"
+            else:
+                host["state"] = "busy" if occupied else "ready"
+            host["last_seen"] = last_seen.isoformat()
+            hosts.append(host)
+        return hosts
+
+    def lease(self, agent: AgentIdentity, *, seconds: int = 60, job_id: str | None = None,
+              host_id: str | None = None, plugin_id: str | None = None) -> dict[str, Any] | None:
+        import sqlalchemy as sa
+
+        pooled = host_id is not None or plugin_id is not None
+        capabilities = agent.capabilities
+        if pooled:
+            host_id, plugin_id = compute_hosts.profile_identity(host_id, plugin_id, agent)
+            capabilities = capabilities.intersection(compute_hosts.PLUGIN_OPERATIONS[plugin_id])
         with self.engine.begin() as connection:
             self.admission.lock(connection)
+            if pooled:
+                compute_hosts.lock_host(connection, host_id)
             now = datetime.now(UTC)
+            reservation = None
+            if pooled:
+                profiles = self.profiles.c
+                profile = connection.execute(sa.select(profiles.token_id, profiles.resources, profiles.last_seen,
+                                                       profiles.capabilities).where(
+                    profiles.host_id == host_id, profiles.plugin_id == plugin_id,
+                )).one_or_none()
+                if profile is None or profile.token_id != agent.token_id:
+                    raise PermissionError("Register this machine profile before requesting work")
+                if now - compute_hosts.utc_timestamp(profile.last_seen) > compute_hosts.PROFILE_TTL:
+                    return None
+                if connection.scalar(self._busy_hosts(now).where(self.jobs.c.lease_host_id == host_id).limit(1)):
+                    return None
+                reservation = compute_hosts.capacity(profile.resources)
+                capabilities = capabilities.intersection(profile.capabilities)
             lease_until = now + timedelta(seconds=max(15, min(int(seconds), 300)))
-            active, used, _legacy = self.admission.usage(connection, now)
+            active, used = 0, {}
+            usage_loaded = self.admission.budget is None
             host = self.jobs.c.payload["parameters"]["execution_host"].as_string()
             actor = self.jobs.c.payload["actor_principal_id"].as_string()
             statement = sa.select(self.jobs).where(
-                self.jobs.c.payload["capability"].as_string().in_(agent.capabilities),
+                self.jobs.c.payload["capability"].as_string().in_(capabilities),
                 sa.or_(
                     host.is_(None),
                     host != "desktop",
@@ -264,10 +358,23 @@ class PostgresAgentGateway:
                     sa.and_(self.jobs.c.state == "leased", self.jobs.c.lease_until < now),
                 ),
             )
+            selected = self.jobs.c.payload["parameters"]["compute_host_ids"].as_string()
+            if not pooled:
+                statement = statement.where(selected.is_(None))
+            elif connection.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import JSONB
+
+                statement = statement.where(sa.cast(selected, JSONB).contains([host_id]))
+            else:
+                hosts = sa.func.json_each(selected).table_valued("value")
+                statement = statement.where(sa.exists(sa.select(1).select_from(hosts).where(hosts.c.value == host_id)))
             if job_id is not None:
                 statement = statement.where(self.jobs.c.job_id == job_id)
             cursor = None
             row = None
+            # A fast worker may immediately ask for another small batch. Only
+            # lock its candidate so simultaneous hosts can take the next ones.
+            page_size = 1 if pooled else 100
             while row is None:
                 page = statement
                 if cursor is not None:
@@ -276,16 +383,23 @@ class PostgresAgentGateway:
                     connection.execute(
                         page.order_by(self.jobs.c.created_at, self.jobs.c.job_id)
                         .with_for_update(skip_locked=True)
-                        .limit(100)
+                        .limit(page_size)
                     )
                     .mappings()
                     .all()
                 )
                 if not candidates:
                     break
+                if not usage_loaded:
+                    active, used, _legacy = self.admission.usage(connection, now)
+                    usage_loaded = True
                 for candidate in candidates:
                     try:
-                        reason = self.admission.decision(candidate["payload"], active, used)
+                        if reservation is not None:
+                            required = requested_resources(candidate["payload"].get("parameters", {}))
+                            if required is not None and not required.fits(reservation):
+                                continue
+                        reason = self.admission.decision(candidate["payload"], active, used, reservation=reservation)
                     except ValueError:
                         reason = "admission:invalid_resource_request"
                     if reason is None:
@@ -298,7 +412,7 @@ class PostgresAgentGateway:
                             .values(last_error=reason, updated_at=now)
                         )
                 cursor = (candidates[-1]["created_at"], candidates[-1]["job_id"])
-                if len(candidates) < 100 or job_id is not None:
+                if len(candidates) < page_size or job_id is not None:
                     break
             if row is None:
                 return None
@@ -308,6 +422,8 @@ class PostgresAgentGateway:
                 .values(
                     state="leased",
                     lease_owner=agent.token_id,
+                    lease_host_id=host_id,
+                    lease_resources=reservation.to_dict() if reservation is not None else None,
                     lease_claim=(claim := secrets.token_urlsafe(32)),
                     lease_until=lease_until,
                     lease_attempts=self.jobs.c.lease_attempts + 1,
@@ -316,18 +432,25 @@ class PostgresAgentGateway:
                 )
             )
             enqueue_notice(connection, str(row["project_id"]), "job.state_changed", "job", str(row["job_id"]))
-            publications = connection.execute(sa.select(self.publications.c.payload).where(
-                self.publications.c.job_id == row["job_id"])).scalars().all()
+            result_ready = self._has_final_publication(connection, row["job_id"])
+            if pooled and row["state"] == "leased" and not result_ready:
+                # A different machine can produce different valid bytes for
+                # the same output ID. Only acknowledged checkpoints belong to
+                # the next attempt. Content-addressed blobs remain immutable.
+                checkpoint = (row["execution_state"] or {}).get("checkpoint") or {}
+                keep = ["checkpoint-" + file["sha256"] for file in checkpoint.get("files", [])]
+                stale = self.outputs.delete().where(self.outputs.c.job_id == row["job_id"])
+                if keep:
+                    stale = stale.where(self.outputs.c.output_id.not_in(keep))
+                connection.execute(stale)
+                connection.execute(self.publications.delete().where(self.publications.c.job_id == row["job_id"]))
         return {
             "job_id": str(row["job_id"]),
             "lease_until": lease_until.isoformat(),
             "lease_claim": claim,
             "manifest": dict(row["payload"].get("native_manifest", row["payload"])),
             "execution_state": dict(row["execution_state"] or {}),
-            "result_ready": any(
-                value.get("outcome") is not None and value.get("final", True)
-                for value in publications
-            ),
+            "result_ready": result_ready,
         }
 
     def resume_partial(self, agent: AgentIdentity, *, job_id: str, seconds: int = 60) -> dict[str, Any] | None:
@@ -652,6 +775,9 @@ class PostgresAgentGateway:
                 .values(
                     publication_id=publication_id,
                     job_id=job_id,
+                    compute_host_id=sa.select(self.jobs.c.lease_host_id).where(
+                        self.jobs.c.job_id == job_id
+                    ).scalar_subquery(),
                     payload=dict(payload),
                     created_at=datetime.now(UTC),
                 )
@@ -781,15 +907,37 @@ class PostgresAgentGateway:
             raise RuntimeError("An output ID was already published with different content")
         return {"sha256": sha256, "size_bytes": size_bytes}
 
+    def _has_final_publication(self, connection, job_id: str) -> bool:
+        import sqlalchemy as sa
+
+        rows = connection.execute(sa.select(self.publications.c.payload).where(
+            self.publications.c.job_id == job_id)).scalars()
+        return any(value.get("outcome") is not None and value.get("final", True) for value in rows)
+
     def finish(
-        self, job_id: str, agent: AgentIdentity, *, failed: bool, error: str = "", import_result: Any = None
+        self, job_id: str, agent: AgentIdentity, *, failed: bool, error: str = "", import_result: Any = None,
+        only_if_unpublished: bool = False,
     ) -> Any:
         import sqlalchemy as sa
 
         with self.engine.begin() as connection:
             self.admission.lock(connection)
-            self._require_lease(connection, job_id, agent)
-            imported = import_result() if import_result is not None else None
+            parent_id = connection.execute(sa.select(self.jobs.c.payload["batch_parent_id"].as_string())
+                .where(self.jobs.c.job_id == job_id)).scalar_one_or_none()
+            if parent_id:
+                from .plugin_batch_queue import finish_batch
+                # Both cancellation and completion lock the parent before any child.
+                parent = connection.execute(sa.select(self.jobs.c.job_id, self.jobs.c.state,
+                    self.jobs.c.project_id, self.jobs.c.execution_state)
+                    .where(self.jobs.c.job_id == parent_id).with_for_update()).one()
+            payload = self._require_lease(connection, job_id, agent)
+            if failed and only_if_unpublished and self._has_final_publication(connection, job_id):
+                from .services_parts.command_context import ConflictError
+                raise ConflictError("Final publication already exists for this job")
+            if parent_id:
+                imported = finish_batch(connection, self, payload, parent, failed=failed)
+            else:
+                imported = import_result() if import_result is not None else None
             now = datetime.now(UTC)
             result = connection.execute(
                 sa.update(self.jobs)
@@ -850,6 +998,15 @@ class PostgresAgentGateway:
         if not payload or payload.get("kind") != "analysis":
             return None
         return AnalysisPartitionJobManifest.from_payload(payload["native_manifest"])
+
+    def output_blobs(self, job_id: str) -> dict[str, BlobRef]:
+        """Fetch the complete batch group's output references in one query."""
+        import sqlalchemy as sa
+
+        with self.engine.connect() as connection:
+            rows = connection.execute(sa.select(self.outputs.c.output_id, self.outputs.c.sha256,
+                self.outputs.c.size_bytes).where(self.outputs.c.job_id == job_id))
+            return {row.output_id: BlobRef(row.sha256, row.size_bytes) for row in rows}
 
     def output_blob(self, job_id: str, output_id: str) -> BlobRef:
         import sqlalchemy as sa

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict
 import hashlib
 import json
@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from neuralimage.targets.basic import (
+    _to_binary_mask,
     generate_boundary_map,
     generate_distance_transform,
     generate_local_thickness_map,
@@ -19,6 +20,8 @@ from neuralimage.targets.basic import (
 )
 from neuralimage.targets.config import GeometrySupervisionConfig, SupervisionTargetConfig
 from neuralimage.targets.geometry import (
+    _local_axial_tangent,
+    _propagate_orientation,
     generate_corner_heatmap,
     generate_curvature_map,
     generate_endpoint_map,
@@ -150,6 +153,43 @@ def _target_validity(
     return valid.astype(np.float32)
 
 
+def iter_supervision_maps(
+    mask: np.ndarray,
+    *,
+    basic: SupervisionTargetConfig,
+    geometry: GeometrySupervisionConfig,
+    enabled_targets: tuple[str, ...],
+) -> Iterator[tuple[str, np.ndarray]]:
+    """Yield maps individually so disk preparation need not retain every head in RAM."""
+    shared_fields: dict[str, np.ndarray] = {}
+    if (
+        'tangent' in enabled_targets and 'orientation' in enabled_targets
+        and TargetGeneratorRegistry.get('tangent') is generate_tangent_field
+        and TargetGeneratorRegistry.get('orientation') is generate_orientation_field
+    ):
+        binary = _to_binary_mask(mask)
+        skeleton = generate_skeleton_map(binary)
+        tangent = _local_axial_tangent(skeleton, radius=geometry.orientation_radius)
+        shared_fields = {'tangent': tangent, 'orientation': _propagate_orientation(binary, skeleton, tangent)}
+        if basic.skeleton_iterations == 0 and TargetGeneratorRegistry.get('skeleton') is generate_skeleton_map:
+            shared_fields['skeleton'] = skeleton
+    for target_name in enabled_targets:
+        generator = TargetGeneratorRegistry.get(target_name)
+        if generator is None:
+            continue
+        kwargs = _generator_kwargs(target_name, basic_config=basic, geometry_config=geometry)
+        generated = shared_fields.pop(target_name) if target_name in shared_fields else generator(mask, **kwargs)
+        values = np.asarray(generated, dtype=np.float32)
+        yield target_name, values
+        yield f'{target_name}__valid', _target_validity(
+            target_name,
+            mask,
+            values,
+            basic_config=basic,
+            geometry_config=geometry,
+        )
+
+
 def generate_supervision_targets(
     mask: np.ndarray,
     *,
@@ -169,23 +209,12 @@ def generate_supervision_targets(
             cached = _TARGET_CACHE.get(cache_key)
             if cached is not None:
                 _TARGET_CACHE.move_to_end(cache_key)
+                while len(_TARGET_CACHE) > max(1, int(cache_size)):
+                    _TARGET_CACHE.popitem(last=False)
                 return {name: value.copy() for name, value in cached.items()}
 
     targets: dict[str, np.ndarray] = {'mask': np.asarray(mask, dtype=np.float32)}
-    for target_name in enabled_targets:
-        generator = TargetGeneratorRegistry.get(target_name)
-        if generator is None:
-            continue
-        kwargs = _generator_kwargs(target_name, basic_config=basic, geometry_config=geometry)
-        generated = generator(mask, **kwargs)
-        targets[target_name] = np.asarray(generated, dtype=np.float32)
-        targets[f'{target_name}__valid'] = _target_validity(
-            target_name,
-            mask,
-            targets[target_name],
-            basic_config=basic,
-            geometry_config=geometry,
-        )
+    targets.update(iter_supervision_maps(mask, basic=basic, geometry=geometry, enabled_targets=enabled_targets))
     if cache_key is not None:
         with _TARGET_CACHE_LOCK:
             _TARGET_CACHE[cache_key] = {name: value.copy() for name, value in targets.items()}

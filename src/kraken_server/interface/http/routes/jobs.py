@@ -31,11 +31,36 @@ def register(ctx: HttpContext) -> None:
             raise HTTPException(status_code=503, detail="Server agent queue is not configured")
         requested = frozenset(str(item) for item in payload.get("capabilities", ()))
         if requested and not requested.issubset(agent.capabilities):
-            raise HTTPException(status_code=403, detail="Requested capability is not granted to this agent")
+            if "host_id" not in payload or "plugin_id" not in payload:
+                raise HTTPException(status_code=403, detail="Requested capability is not granted to this agent")
+            requested &= agent.capabilities
+            if not requested:
+                raise HTTPException(status_code=403, detail="Machine token grants no requested operation")
         effective = agent if not requested else type(agent)(agent.token_id, agent.name, requested)
-        lease = agent_gateway.lease(effective, seconds=int(payload.get("lease_seconds", 60)),
-                                    **({"job_id": job_id} if job_id is not None else {}))
+        options = {key: payload[key] for key in ("host_id", "plugin_id") if key in payload}
+        if job_id is not None:
+            options["job_id"] = job_id
+        try:
+            lease = agent_gateway.lease(effective, seconds=int(payload.get("lease_seconds", 60)), **options)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"job": lease}
+
+    @app.post(f"{API_PREFIX}/agent/presence")
+    def record_compute_presence(payload: dict[str, Any], agent: Any = Depends(agent_identity)) -> dict[str, Any]:
+        if agent_gateway is None:
+            raise HTTPException(status_code=503, detail="Server agent queue is not configured")
+        try:
+            capabilities = agent_gateway.record_presence(agent, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"registered": True, "capabilities": capabilities}
+
+    @app.get(f"{API_PREFIX}/compute/hosts")
+    def list_compute_hosts(_: SessionPrincipal = Depends(ctx.principal)) -> dict[str, Any]:
+        if agent_gateway is None:
+            raise HTTPException(status_code=503, detail="Server agent queue is not configured")
+        return {"hosts": agent_gateway.compute_hosts()}
 
     @app.post(f"{API_PREFIX}/agent/lease")
     def lease_agent_job(payload: dict[str, Any], agent: Any = Depends(agent_identity)) -> dict[str, Any]:

@@ -10,6 +10,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from math import isfinite
+from uuid import UUID, uuid5
 
 from .common import (
     DomainValidationError,
@@ -35,6 +36,13 @@ class WorkItemState(StrEnum):
     CANCELLED = "cancelled"
 
 
+class WorkItemKind(StrEnum):
+    TASK = "task"
+    DEFECT = "defect"
+    REVIEW = "review"
+    RESEARCH = "research"
+
+
 class WorkPlanState(StrEnum):
     DRAFT = "draft"
     ACTIVE = "active"
@@ -56,6 +64,50 @@ WORK_PLAN_TRANSITIONS = {
     WorkPlanState.COMPLETED: frozenset(),
     WorkPlanState.CANCELLED: frozenset(),
 }
+
+Transition = tuple[WorkItemState, WorkItemState]
+
+
+@dataclass(frozen=True, slots=True)
+class WorkTransitionPolicy:
+    disabled: tuple[Transition, ...] = ()
+    reason_required: tuple[Transition, ...] = ()
+    start_requires_estimate: bool = False
+    start_requires_deadline: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.start_requires_estimate) is not bool or type(self.start_requires_deadline) is not bool:
+            raise DomainValidationError("Требования к срокам и оценке должны быть включены или выключены")
+        for name in ("disabled", "reason_required"):
+            values = getattr(self, name)
+            if not isinstance(values, (tuple, list)) or len(values) > 20:
+                raise DomainValidationError("Передайте пары состояний из списка переходов")
+            known = set()
+            for pair in values:
+                if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+                    raise DomainValidationError("Укажите исходное и конечное состояние")
+                try:
+                    source, target = (WorkItemState(state) for state in pair)
+                except (TypeError, ValueError) as exc:
+                    raise DomainValidationError("Неизвестное состояние задачи") from exc
+                if target not in WORK_ITEM_TRANSITIONS[source]:
+                    raise DomainValidationError("Для этой пары состояний нет допустимого перехода")
+                known.add((source, target))
+            object.__setattr__(self, name, tuple(sorted(known)))
+        if set(self.disabled) & set(self.reason_required):
+            raise DomainValidationError("Отключённый переход нельзя сделать обязательным для объяснения")
+        terminal = {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}
+        reachable = set(terminal)
+        for _ in WORK_ITEM_TRANSITIONS:
+            reachable.update(state for state in WORK_ITEM_TRANSITIONS if self.available(state) & reachable)
+        if set(WORK_ITEM_TRANSITIONS) - reachable:
+            raise DomainValidationError("Из каждого открытого состояния нужен путь к приёмке или отмене")
+
+    def available(self, state: WorkItemState) -> frozenset[WorkItemState]:
+        return WORK_ITEM_TRANSITIONS[state].difference(target for source, target in self.disabled if source == state)
+
+    def requires_reason(self, source: WorkItemState, target: WorkItemState) -> bool:
+        return target is WorkItemState.BLOCKED or (source, target) in self.reason_required
 
 
 def _uuid(value: str) -> str:
@@ -121,10 +173,11 @@ class WorkEstimate:
     effort_hours: float = 0
     planned_start: datetime | None = None
     planned_finish: datetime | None = None
+    response_due_at: datetime | None = None
 
     def __post_init__(self) -> None:
         _number(self.effort_hours, "effort_hours")
-        for name in ("planned_start", "planned_finish"):
+        for name in ("planned_start", "planned_finish", "response_due_at"):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, as_utc(value, field=name))
@@ -208,11 +261,25 @@ class WorkItem:
     attempt: int = 0
     work_order_ids: tuple[str, ...] = ()
     plugin_job_ids: tuple[str, ...] = ()
+    kind: WorkItemKind = WorkItemKind.TASK
+    description: str = ""
+    archived: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _uuid(self.id))
         object.__setattr__(self, "title", require_non_empty(self.title, field="item.title"))
+        try:
+            object.__setattr__(self, "kind", WorkItemKind(self.kind))
+        except ValueError as exc:
+            raise DomainValidationError("Неизвестный тип задачи") from exc
+        if not isinstance(self.description, str) or len(self.description) > 4000:
+            raise DomainValidationError("Описание задачи должно содержать до 4000 символов")
+        object.__setattr__(self, "description", self.description.strip())
         object.__setattr__(self, "state", WorkItemState(self.state))
+        if type(self.archived) is not bool or (
+            self.archived and self.state not in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}
+        ):
+            raise DomainValidationError("В архиве могут быть только принятые или отменённые задачи")
         if self.parent_id is not None:
             object.__setattr__(self, "parent_id", _uuid(self.parent_id))
         _integer(self.priority, "priority")
@@ -321,6 +388,16 @@ class AppliedPlanTemplate:
 
 
 @dataclass(frozen=True, slots=True)
+class WorkItemRedirect:
+    item_id: str
+    target_plan_id: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "item_id", _uuid(self.item_id))
+        object.__setattr__(self, "target_plan_id", _uuid(self.target_plan_id))
+
+
+@dataclass(frozen=True, slots=True)
 class WorkPlan:
     id: str
     project_id: str
@@ -334,12 +411,16 @@ class WorkPlan:
     milestones: tuple[ProjectMilestone, ...] = ()
     baselines: tuple[PlanBaseline, ...] = ()
     template_applications: tuple[AppliedPlanTemplate, ...] = ()
+    workflow: WorkTransitionPolicy = WorkTransitionPolicy()
+    item_redirects: tuple[WorkItemRedirect, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _uuid(self.id))
         object.__setattr__(self, "project_id", _uuid(self.project_id))
         object.__setattr__(self, "title", require_non_empty(self.title, field="plan.title"))
         object.__setattr__(self, "state", WorkPlanState(self.state))
+        if not isinstance(self.workflow, WorkTransitionPolicy):
+            raise DomainValidationError("Некорректные правила переходов плана")
         _integer(self.revision, "plan.revision")
         for name in ("created_at", "updated_at"):
             object.__setattr__(self, name, as_utc(getattr(self, name), field=name))
@@ -350,6 +431,13 @@ class WorkPlan:
         items = {i.id: i for i in self.items}
         if len(items) != len(self.items):
             raise DomainValidationError("work item identities must be unique")
+        redirects = tuple(self.item_redirects)
+        object.__setattr__(self, "item_redirects", redirects)
+        if any(not isinstance(entry, WorkItemRedirect) or entry.target_plan_id == self.id for entry in redirects):
+            raise DomainValidationError("Некорректная ссылка на перенесённую задачу")
+        redirected = {entry.item_id for entry in redirects}
+        if len(redirected) != len(redirects) or redirected.intersection(items):
+            raise DomainValidationError("Перенесённая задача уже имеет постоянную ссылку в этом плане")
         application_ids = [a.application_id for a in self.template_applications]
         if len(application_ids) != len(set(application_ids)):
             raise DomainValidationError("template application identities must be unique")
@@ -431,11 +519,13 @@ class WorkPlan:
                 return item
         raise DomainValidationError("work item does not belong to this plan")
 
-    def _change(self, expected_revision: int, at: datetime | None, **changes: object) -> WorkPlan:
+    def _change(
+        self, expected_revision: int, at: datetime | None, *, allow_terminal: bool = False, **changes: object,
+    ) -> WorkPlan:
         _integer(expected_revision, "expected_revision")
         if expected_revision != self.revision:
             raise PlanRevisionConflict(f"expected revision {expected_revision}, found {self.revision}")
-        if self.state in {WorkPlanState.COMPLETED, WorkPlanState.CANCELLED}:
+        if not allow_terminal and self.state in {WorkPlanState.COMPLETED, WorkPlanState.CANCELLED}:
             raise InvalidStateTransition("terminal plans cannot be changed")
         now = as_utc(at or utc_now())
         if now < self.updated_at:
@@ -446,6 +536,89 @@ class WorkPlan:
         if item.state is not WorkItemState.PLANNED:
             raise DomainValidationError("new work must be planned")
         return self._change(expected_revision, at, items=(*self.items, item))
+
+    def configure_workflow(
+        self, policy: WorkTransitionPolicy, *, expected_revision: int, at: datetime | None = None,
+    ) -> WorkPlan:
+        return self._change(expected_revision, at, workflow=policy)
+
+    def record_comment(self, item_id: str, *, expected_revision: int, at: datetime | None = None) -> WorkPlan:
+        """Advance the plan revision for a comment carried by the event."""
+        if self.item(item_id).archived:
+            raise InvalidStateTransition("Чтобы добавить комментарий, верните задачу из архива")
+        return self._change(expected_revision, at)
+
+    def set_item_archive(
+        self, item_id: str, archived: bool, *, expected_revision: int, at: datetime | None = None,
+    ) -> WorkPlan:
+        item = self.item(item_id)
+        if type(archived) is not bool:
+            raise DomainValidationError("Некорректное состояние архива")
+        if item.state not in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}:
+            raise InvalidStateTransition("В архив можно отправить только принятую или отменённую задачу")
+        items = tuple(replace(work, archived=archived) if work.id == item_id else work for work in self.items)
+        return self._change(expected_revision, at, allow_terminal=True, items=items)
+
+    def transfer_item(
+        self, item_id: str, target: WorkPlan, *, expected_revision: int,
+        target_expected_revision: int, at: datetime | None = None,
+    ) -> tuple[WorkPlan, WorkPlan]:
+        item = self.item(item_id)
+        if target.id == self.id or target.project_id != self.project_id:
+            raise DomainValidationError("Выберите другой план того же проекта")
+        if (
+            item.archived or item.state not in {WorkItemState.PLANNED, WorkItemState.BLOCKED}
+            or item.progress.started_at is not None
+            or item.attempt or item.progress.fraction or item.progress.actual_effort_hours
+        ):
+            raise InvalidStateTransition("Перенос доступен до начала выполнения задачи")
+        if (
+            item.parent_id or any(child.parent_id == item_id for child in self.items)
+            or item.work_order_ids or item.plugin_job_ids
+            or any(item_id in {edge.predecessor_id, edge.successor_id} for edge in self.dependencies)
+            or any(item_id in milestone.item_ids for milestone in self.milestones)
+            or any(item_id in application.item_ids for application in self.template_applications)
+        ):
+            raise DomainValidationError("Задача связана со структурой текущего плана")
+        if any(entry.item_id == item_id for entry in target.item_redirects) or any(work.id == item_id for work in target.items):
+            raise DomainValidationError("Эта задача уже была в выбранном плане")
+        now = as_utc(at or utc_now())
+        source = self._change(
+            expected_revision, now, items=tuple(work for work in self.items if work.id != item_id),
+            item_redirects=(*self.item_redirects, WorkItemRedirect(item_id, target.id)),
+        )
+        return source, target._change(target_expected_revision, now, items=(*target.items, item))
+
+    def escalate_items(self, item_ids: tuple[str, ...], *, expected_revision: int, at: datetime) -> WorkPlan:
+        identifiers = frozenset(item_ids)
+        return self._change(
+            expected_revision,
+            at,
+            items=tuple(replace(item, priority=max(2, item.priority)) if item.id in identifiers else item
+                        for item in self.items),
+        )
+
+    def duplicate_item(
+        self, item_id: str, new_item_id: str, title: str, *, expected_revision: int, at: datetime | None = None,
+    ) -> WorkPlan:
+        original = self.item(item_id)
+        namespace = UUID(_uuid(new_item_id))
+        criteria = tuple(
+            AcceptanceCriterion(str(uuid5(namespace, criterion.id)), criterion.description, criterion.required)
+            for criterion in original.criteria
+        )
+        copy = WorkItem(
+            id=new_item_id,
+            title=title,
+            parent_id=original.parent_id,
+            scope=original.scope,
+            priority=original.priority,
+            estimate=WorkEstimate(effort_hours=original.estimate.effort_hours),
+            criteria=criteria,
+            kind=original.kind,
+            description=original.description,
+        )
+        return self.add_item(copy, expected_revision=expected_revision, at=at)
 
     def apply_template(self, materialization, *, expected_revision: int, at: datetime | None = None) -> WorkPlan:
         from .planning_templates import TemplateMaterialization
@@ -515,6 +688,18 @@ class WorkPlan:
             raise InvalidStateTransition("only planned or blocked work may be reassigned")
         return self._with_item(replace(item, assignment=assignment), expected_revision, at)
 
+    def assign_queued_items(
+        self, item_ids: tuple[str, ...], assignment: WorkAssignment, *, expected_revision: int, at: datetime,
+    ) -> WorkPlan:
+        incoming = frozenset(item_ids)
+        available = {item.id for item in self.items if item.state is WorkItemState.PLANNED and item.assignment is None}
+        if not incoming or not incoming <= available:
+            raise DomainValidationError("Все выбранные задачи должны быть запланированы и без назначения")
+        return self._change(
+            expected_revision, at,
+            items=tuple(replace(item, assignment=assignment) if item.id in incoming else item for item in self.items),
+        )
+
     def revise_item(
         self,
         item_id: str,
@@ -525,6 +710,8 @@ class WorkPlan:
         estimate: WorkEstimate | None = None,
         priority: int | None = None,
         criteria: tuple[AcceptanceCriterion, ...] | None = None,
+        kind: WorkItemKind | None = None,
+        description: str | None = None,
         at: datetime | None = None,
     ) -> WorkPlan:
         """Revise planned work without rewriting completed execution history."""
@@ -539,6 +726,8 @@ class WorkPlan:
                 ("estimate", estimate),
                 ("priority", priority),
                 ("criteria", criteria),
+                ("kind", kind),
+                ("description", description),
             )
             if value is not None
         }
@@ -547,6 +736,20 @@ class WorkPlan:
         if criteria is not None and any(c.satisfied for c in criteria):
             raise DomainValidationError("new criteria cannot carry acceptance evidence")
         return self._with_item(replace(item, **changes), expected_revision, at)
+
+    def redistribute(
+        self, item_id: str, assignment: WorkAssignment | None, estimate: WorkEstimate,
+        *, expected_revision: int, at: datetime | None = None, priority: int | None = None,
+    ) -> WorkPlan:
+        item = self.item(item_id)
+        if item.state in {WorkItemState.ACCEPTED, WorkItemState.CANCELLED}:
+            raise InvalidStateTransition("Завершённую или отменённую задачу нельзя перенести")
+        if assignment is None and item.state is not WorkItemState.PLANNED:
+            raise InvalidStateTransition("Без исполнителя можно оставить только запланированную задачу")
+        revised = replace(
+            item, assignment=assignment, estimate=estimate, priority=item.priority if priority is None else priority,
+        )
+        return self._with_item(revised, expected_revision, at)
 
     def move_item(
         self,
@@ -561,8 +764,19 @@ class WorkPlan:
             raise InvalidStateTransition("work execution requires an active plan")
         item = self.item(item_id)
         state = WorkItemState(state)
-        if state not in WORK_ITEM_TRANSITIONS[item.state]:
+        if item.archived:
+            raise InvalidStateTransition("Чтобы изменить состояние, верните задачу из архива")
+        if state not in self.workflow.available(item.state):
             raise InvalidStateTransition(f"work cannot transition from {item.state} to {state}")
+        if state is WorkItemState.RUNNING:
+            if self.workflow.start_requires_estimate and item.estimate.effort_hours <= 0:
+                raise DomainValidationError("Перед началом укажите оценку трудозатрат")
+            if self.workflow.start_requires_deadline and item.estimate.planned_finish is None:
+                raise DomainValidationError("Перед началом укажите срок выполнения")
+        if reason is not None and (not isinstance(reason, str) or len(reason) > 4000):
+            raise DomainValidationError("Причина перехода должна содержать до 4000 символов")
+        if state is not WorkItemState.BLOCKED and self.workflow.requires_reason(item.state, state):
+            reason = require_non_empty(reason or "", field="Укажите причину перехода", maximum=4000)
         now = as_utc(at or utc_now())
         progress = item.progress
         criteria = item.criteria
@@ -703,7 +917,9 @@ class WorkPlan:
             values = dict(data)
             values["scope"] = WorkScope(**values["scope"])
             values["assignment"] = WorkAssignment(**values["assignment"]) if values["assignment"] else None
-            values["estimate"] = WorkEstimate(**dates(values["estimate"], ("planned_start", "planned_finish")))
+            values["estimate"] = WorkEstimate(**dates(
+                values["estimate"], ("planned_start", "planned_finish", "response_due_at"),
+            ))
             values["progress"] = WorkProgress(**dates(values["progress"], ("started_at", "finished_at")))
             values["criteria"] = tuple(AcceptanceCriterion(**v) for v in values["criteria"])
             return WorkItem(**values)
@@ -720,4 +936,6 @@ class WorkPlan:
             AppliedPlanTemplate(**v) for v in values.get("template_applications", ())
         )
         values["baselines"] = tuple(PlanBaseline(**collection(dates(v, ("captured_at",)))) for v in values["baselines"])
+        values["workflow"] = WorkTransitionPolicy(**values.get("workflow", {}))
+        values["item_redirects"] = tuple(WorkItemRedirect(**entry) for entry in values.get("item_redirects", ()))
         return cls(**values)

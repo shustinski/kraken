@@ -19,6 +19,7 @@ class TaskQueueItemsMixin:
         self.btn_start.setVisible(True)
         self.btn_stop.setVisible(False)
         if show_stop:
+            self.show_workflow_stage('run')
             self._reset_runtime_metrics()
             self.metrics_panel.clear()
             self._batch_points_by_epoch.clear()
@@ -94,6 +95,7 @@ class TaskQueueItemsMixin:
         self.queue_list.verticalScrollBar().setValue(
             max(0, min(previous_scroll_value, self.queue_list.verticalScrollBar().maximum()))
         )
+        self._translate_workflow_navigation()
 
     def update_task_queue_item_progress(
         self,
@@ -164,16 +166,16 @@ class TaskQueueItemsMixin:
         self._ui_mode = normalized_mode
         is_simple = normalized_mode == "simple"
         self.simple_workflows_group.setVisible(is_simple)
-        self.log_dock.setVisible(not is_simple)
-        self.metrics_panel.setVisible(not is_simple)
+        self.log_dock.hide()
+        self.metrics_panel.hide()
         if self.settings_dock is not None:
-            self.settings_dock.setVisible(not is_simple)
+            self.settings_dock.hide()
         if self._metrics_toggle_action is not None:
             self._metrics_toggle_action.setVisible(not is_simple)
         if self._log_toggle_action is not None:
             self._log_toggle_action.setVisible(not is_simple)
         if self._settings_toggle_action is not None:
-            self._settings_toggle_action.setVisible(not is_simple)
+            self._settings_toggle_action.setVisible(False)
         if self._settings_menu is not None:
             self._settings_menu.menuAction().setVisible(not is_simple)
         self.apply_work_mode(self._current_work_mode)

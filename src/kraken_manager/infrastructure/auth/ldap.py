@@ -23,6 +23,8 @@ class LdapIdentity:
     display_name: str
     email: str | None
     avatar_url: str | None
+    department: str | None = None
+    groups: tuple[str, ...] = ()
 
 
 class LdapTransport(Protocol):
@@ -157,7 +159,31 @@ class LdapClient:
         email = attrs.get("mail")
         email = None if email is None or "@" not in str(email) else str(email)
         # Binary thumbnailPhoto is not converted in v1; avatar URL storage is a future feature.
-        return LdapIdentity(username=username, display_name=display_name, email=email, avatar_url=None)
+        department = attrs.get("department") or None
+        memberships = attrs.get("memberOf", ())
+        if isinstance(memberships, str):
+            memberships = (memberships,)
+        return LdapIdentity(username=username, display_name=display_name, email=email, avatar_url=None,
+                            department=department, groups=_group_names(memberships))
+
+
+def _group_names(memberships) -> tuple[str, ...]:
+    if not memberships:
+        return ()
+    from ldap3.core.exceptions import LDAPInvalidDnError
+    from ldap3.utils.dn import parse_dn
+
+    by_name: dict[str, list[str]] = {}
+    for dn in sorted(set(memberships)):
+        try:
+            attr, value, _ = parse_dn(dn)[0]
+        except LDAPInvalidDnError:
+            # Preserve a directory's original label if it is not a DN.
+            attr, value = "", dn
+        name = value if attr.casefold() == "cn" else dn
+        by_name.setdefault(name, []).append(dn)
+    return tuple(label for name in sorted(by_name, key=str.casefold)
+                 for label in ([name] if len(by_name[name]) == 1 else by_name[name]))
 
 
 class Ldap3Transport:
@@ -236,7 +262,7 @@ class Ldap3Transport:
             ok = connection.search(
                 self.base_dn,
                 search_filter,
-                attributes=("sAMAccountName", "displayName", "cn", "mail"),
+                attributes=("sAMAccountName", "displayName", "cn", "mail", "department", "memberOf"),
                 auto_escape=False,
             )
         except (LDAPCommunicationError, LDAPResponseTimeoutError, OSError) as exc:
@@ -249,12 +275,11 @@ class Ldap3Transport:
         if len(entries) > 1:
             raise LdapUnavailable("LDAP search matched more than one user")
         entry = entries[0]
-        attrs: dict[str, str] = {}
-        for name in entry:
-            values = entry[name].value
+        attrs: dict[str, Any] = {}
+        for name, values in entry.entry_attributes_as_dict.items():
             if values:
-                attrs[str(name)] = str(values[0])
-        return str(entry.dn), attrs
+                attrs[name] = tuple(map(str, values)) if name == "memberOf" else str(values[0])
+        return entry.entry_dn, attrs
 
     def user_bind(self, dn: str, password: str) -> bool:
         from ldap3.core.exceptions import (

@@ -42,7 +42,8 @@ class IndexedDataset(Dataset):
         resolver = getattr(self._base_dataset, 'geometry_score', None)
         if callable(resolver):
             return float(resolver(int(index)))
-        _image, label = self._base_dataset[int(index)]
+        raw_mask = getattr(self._base_dataset, 'raw_mask', None)
+        label = raw_mask(int(index)) if callable(raw_mask) else self._base_dataset[int(index)][1]
         if isinstance(label, dict):
             label = label['mask']
         if torch.is_tensor(label):

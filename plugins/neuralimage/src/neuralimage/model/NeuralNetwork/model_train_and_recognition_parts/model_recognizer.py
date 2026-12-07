@@ -18,6 +18,7 @@ from neuralimage.lib.message_bus import AbstractMessageBus
 from neuralimage.model.NeuralNetwork.model_train_and_recognition_parts.combined_optimizer import (
     _drain_process_queue,
     _join_process_with_escalation,
+    _wait_for_process_message,
 )
 
 from neuralimage.model.NeuralNetwork.model_train_and_recognition_parts.recognizer_process import RecognizerProcess
@@ -169,11 +170,11 @@ class ModelRecognizer(threading.Thread):
                     self._process_stop_event.set()
                     _join_process_with_escalation(recognition_process)
                     break
-                self._drain_recognition_queue(
-                    append_elapsed_suffix=True,
-                    started_at=started_at,
-                )
-                time.sleep(1)
+                if _wait_for_process_message(self.message_queue, recognition_process):
+                    self._drain_recognition_queue(
+                        append_elapsed_suffix=True,
+                        started_at=started_at,
+                    )
 
             _join_process_with_escalation(recognition_process)
             self._drain_recognition_queue(append_elapsed_suffix=False, started_at=started_at)

@@ -242,6 +242,7 @@ class ProgramPreferencesDialog(QDialog):
         self._pages.addTopLevelItem(storage_item)
         self._pages.addTopLevelItem(account_item)
         self._pages.addTopLevelItem(theme_item)
+        self._pages.addTopLevelItem(QTreeWidgetItem(["Вычисления на этом ПК"]))
         body.addWidget(self._pages)
 
         content = QVBoxLayout()
@@ -252,6 +253,14 @@ class ProgramPreferencesDialog(QDialog):
         self._stack.addWidget(self._build_storage_page())
         self._stack.addWidget(self._build_account_page())
         self._stack.addWidget(self._build_theme_page())
+        compute_page = QWidget(self)
+        compute_layout = QVBoxLayout(compute_page)
+        for plugin_id, name in (("contour", "Contour"), ("neuralimage", "NeuralImage")):
+            button = QPushButton(f"{name} — ресурсы и автозапуск…")
+            button.clicked.connect(lambda _, plugin=plugin_id: self._open_compute_profile(plugin))
+            compute_layout.addWidget(button)
+        compute_layout.addStretch(1)
+        self._stack.addWidget(compute_page)
         content.addWidget(self._stack, 1)
         body.addLayout(content, 1)
         root.addLayout(body, 1)
@@ -271,6 +280,16 @@ class ProgramPreferencesDialog(QDialog):
         self._pages.currentItemChanged.connect(self._show_page)
         self._pages.setCurrentItem(storage_item)
         self._refresh_accounts()
+
+    def _open_compute_profile(self, plugin_id):
+        from kraken_agent.__main__ import _default_data_dir
+        from kraken_hub.presentation.qt.compute_profile_dialog import ComputeProfileDialog
+
+        try:
+            dialog = ComputeProfileDialog(plugin_id, _default_data_dir(), self._server_url.text().strip(), self)
+            dialog.exec()
+        except (OSError, ValueError, KeyError) as exc:
+            QMessageBox.warning(self, "Профиль вычислений", str(exc))
 
     def _build_theme_page(self) -> QWidget:
         from kraken_core.theme import THEME_SYSTEM, normalize_theme

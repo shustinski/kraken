@@ -29,6 +29,7 @@ class PrincipalProvider(StrEnum):
 
 class SystemRole(StrEnum):
     SERVER_ADMIN = "server_admin"
+    DEPARTMENT_MANAGER = "department_manager"
 
 
 class ProjectRole(StrEnum):

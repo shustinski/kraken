@@ -13,9 +13,9 @@ from neuralimage.view.settings_panel_widgets import (
 from neuralimage.configuration import (
     SEM_UI_FIELDS,
     build_sem_segmentation_config,
-    sem_config_from_form_values,
-    sem_config_to_form_values,
 )
+from neuralimage.configuration.sem_ui_schema import sem_config_snapshot_from_form_values, sem_form_values_from_snapshot
+from neuralimage.lib.ui_texts import get_ui_language
 
 from neuralimage.view.settings_panel_parts.module_state import LOSS_FUNCTIONS
 
@@ -68,8 +68,8 @@ class SyncLossControlsMixin:
 
     def set_sem_segmentation_config(self, payload: Mapping[str, Any] | None) -> None:
         preserve_legacy_uncertainty = not bool(payload) and self._legacy_uncertainty_pending
-        canonical = build_sem_segmentation_config(payload)
-        values = sem_config_to_form_values(canonical.to_dict())
+        snapshot = payload or build_sem_segmentation_config({}).to_dict()
+        values = sem_form_values_from_snapshot(snapshot)
         self._sem_segmentation_update_guard = True
         try:
             for field in SEM_UI_FIELDS:
@@ -78,7 +78,7 @@ class SyncLossControlsMixin:
                     self.sem_segmentation_controls[field.key],
                     values[field.form_name],
                 )
-            self.preprocessing_groupbox.setChecked(canonical.preprocessing.mode != 'none')
+            self.preprocessing_groupbox.setChecked(values['sem__pre_mode'] != 'none')
         finally:
             self._sem_segmentation_update_guard = False
         if preserve_legacy_uncertainty:
@@ -104,7 +104,7 @@ class SyncLossControlsMixin:
             values['sem__hard_mode'] = 'off'
         elif values.get('sem__hard_mode') == 'off':
             values['sem__hard_mode'] = 'online'
-        return sem_config_from_form_values(values, preset='custom')
+        return sem_config_snapshot_from_form_values(values, preset='custom')
 
     def _validate_sem_segmentation_settings(self) -> None:
         self._validate_configuration_live()
@@ -169,18 +169,31 @@ class SyncLossControlsMixin:
                 )
         self.loss_formula_label.setText(f'{formula_html}<br>{total_html}{topograph_html}')
         self._sync_active_loss_preset()
+        if self._settings_cards:
+            self._update_card_summaries()
 
     def _sync_early_stopping_controls(self, enabled: bool) -> None:
         control_enabled = self._training_controls_applicable and bool(enabled)
         self._set_field_visible(self.epochs_spinbox, not control_enabled)
         self._set_field_enabled(self.epochs_spinbox, self._training_controls_applicable and not control_enabled)
-        show_warning = control_enabled and not self.validation_check_box.isChecked()
-        warning_text = (
-            'Без validation используется фиксированный train-control set. '
-            'Этот режим не позволяет объективно определить переобучение.'
-        )
+        russian = get_ui_language() == 'ru'
+        if self.validation_check_box.isChecked():
+            source = self.get_validation_source_value()
+            warning_text = (
+                ('Контроль остановки: отдельная валидационная выборка.' if russian else
+                 'Stopping metric: external validation dataset.') if source == 'external' else
+                ((f'Контроль остановки: {self.validation_spinbox.value()}% исходной выборки для валидации.') if russian else
+                 (f'Stopping metric: {self.validation_spinbox.value()}% held-out validation split.'))
+            )
+        else:
+            warning_text = (
+                'Контроль остановки: фиксированная часть обучающих данных без аугментации. '
+                'Она не позволяет объективно определить переобучение.' if russian else
+                'Stopping metric: a fixed training control set without augmentation. '
+                'It cannot objectively detect overfitting.'
+            )
         self.early_stopping_control_warning.setText(warning_text)
-        self.early_stopping_control_warning.setVisible(show_warning)
+        self.early_stopping_control_warning.setVisible(control_enabled)
 
     def _sync_random_patch_size_controls(self, _enabled: bool | None = None) -> None:
         online_mode = self._training_controls_applicable

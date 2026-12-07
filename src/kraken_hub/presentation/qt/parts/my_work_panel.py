@@ -297,6 +297,24 @@ def _my_work_panel(
             )
         refresh()
 
+    def create_failed_job_task(job) -> None:
+        from kraken_hub.presentation.qt.failed_job_intake import FailedJobIntakeDialog
+
+        dialogs = getattr(host, "_failed_job_intakes", None)
+        if dialogs is None:
+            dialogs = host._failed_job_intakes = {}
+        job_id = str(job.id)
+        dialog = dialogs.get(job_id)
+        if dialog is None:
+            dialog = FailedJobIntakeDialog(
+                service, session.principal, job, host,
+                open_work=lambda reference: controller.open_work_planning(reference=reference),
+                background_workers=getattr(controller, "_background_workers", None),
+            )
+            dialogs[job_id] = dialog
+        dialog.show()
+        dialog.raise_()
+
     def delete_job(job) -> None:
         if (
             QMessageBox.question(
@@ -559,6 +577,10 @@ def _my_work_panel(
             action_layout = QHBoxLayout(action_host)
             action_layout.setContentsMargins(0, 0, 0, 0)
             permissions = project_permissions.get(str(job.project_id), frozenset())
+            if job.state.value in {"failed", "recovery_required"} and Permission.ASSIGN_WORK in permissions:
+                intake_button = QPushButton("Создать задачу по сбою…", action_host)
+                intake_button.clicked.connect(lambda _checked=False, value=job: create_failed_job_task(value))
+                action_layout.addWidget(intake_button)
             if (
                 job.state.value == "recovery_required"
                 and Permission.RUN_PLUGIN in permissions

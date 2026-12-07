@@ -32,7 +32,7 @@ from neuralimage.lib.data_interfaces import (
     parse_work_mode,
 )
 from neuralimage.lib.loss_config import resolve_loss_term_weights
-from neuralimage.configuration import build_sem_segmentation_config
+from neuralimage.configuration.effective_sem_config import build_effective_sem_config, NEW_TRAINING_MODES
 
 
 def resolve_work_mode(value: str) -> WorkMode | None:
@@ -44,6 +44,7 @@ def build_workflow_parameters(
     settings: SettingsState,
 ) -> tuple[WorkMode | None, TrainingParameters, RecognitionParameters]:
     work_mode = resolve_work_mode(main_window.work_mode)
+    mode_value = work_mode.value if work_mode is not None else main_window.work_mode
     channels = 3 if settings.color_mode == 'RGB' else 1
     if settings.sample_cut_mode != SampleCutMode.online.value:
         raise ValueError('Disk-cut datasets are no longer supported. Use sample_cut_mode="online".')
@@ -56,14 +57,17 @@ def build_workflow_parameters(
     sync_patch_sizes = bool(
         getattr(settings, 'sync_patch_sizes', patch_batch_sync_mode in ('patch', 'patch_and_batch'))
     )
-    if sync_patch_sizes:
+    if sync_patch_sizes and work_mode != WorkMode.recognition_only:
         recognition_patch_size = train_patch_size
     local_crop_size = tuple(getattr(settings, 'local_crop_size', None) or train_patch_size)
     context_crop_size = getattr(settings, 'context_crop_size', None)
     context_input_size = getattr(settings, 'context_input_size', None)
     requested_context_branch = getattr(settings, 'use_context_branch', None)
     sem_raw = getattr(settings, 'sem_segmentation_config', {})
-    sem_config = build_sem_segmentation_config(sem_raw)
+    sem_config = build_effective_sem_config(
+        sem_raw, work_mode=mode_value, model_name=settings.model,
+        validation_enabled=settings.use_validation,
+    )
     sem_enabled = bool(sem_raw)
     if sem_enabled:
         requested_context_branch = sem_config.context.enabled
@@ -73,6 +77,8 @@ def build_workflow_parameters(
         'quasi_dual_scale_unet', 'FrameUnet', 'UNetWithContextBranch',
     }:
         requested_context_branch = False
+    if mode_value not in NEW_TRAINING_MODES:
+        requested_context_branch = None
     model = (
         settings.model
         if work_mode in (WorkMode.train_only, WorkMode.train_and_recognition)
@@ -316,7 +322,7 @@ def build_workflow_parameters(
         context_input_size=tuple(context_input_size) if context_input_size is not None else None,
         context_branch_channels=tuple(getattr(settings, 'context_branch_channels', (16, 32, 64, 128))),
         fusion_type=(sem_config.context.fusion_type if sem_enabled else str(getattr(settings, 'fusion_type', 'concat'))),
-        use_context_branch=bool(requested_context_branch),
+        use_context_branch=requested_context_branch,
         use_cross_attention=(sem_config.context.cross_attention if sem_enabled else True),
         attention_dim=(sem_config.context.attention_dim if sem_enabled else 128),
         attention_heads=(sem_config.context.attention_heads if sem_enabled else 4),
@@ -371,12 +377,12 @@ def build_workflow_parameters(
         ),
         use_context_branch=(
             bool(requested_context_branch)
-            if getattr(settings, 'use_context_branch', None) is not None
+            if mode_value in NEW_TRAINING_MODES and requested_context_branch is not None
             else None
         ),
-        use_cross_attention=(sem_config.context.cross_attention if sem_enabled else None),
-        context_crop_size=tuple(context_crop_size) if context_crop_size is not None else None,
-        context_input_size=tuple(context_input_size) if context_input_size is not None else None,
+        use_cross_attention=(sem_config.context.cross_attention if sem_enabled and mode_value in NEW_TRAINING_MODES else None),
+        context_crop_size=tuple(context_crop_size) if context_crop_size is not None and mode_value in NEW_TRAINING_MODES else None,
+        context_input_size=tuple(context_input_size) if context_input_size is not None and mode_value in NEW_TRAINING_MODES else None,
         recursive_file_search=bool(getattr(settings, 'recursive_file_search', False)),
         compression_factor=max(1, int(getattr(settings, 'compression_factor', 1))),
         preprocessing=sem_config.preprocessing,

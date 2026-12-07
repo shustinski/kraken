@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
@@ -39,6 +40,7 @@ from kraken_manager.domain.workflows import PluginJobManifestV1
 from kraken_manager.infrastructure.filesystem._codec import decode_model, encode_model
 from kraken_manager.infrastructure.filesystem.locking import ProjectLockTimeout, kernel_file_gate
 
+from .agent_http import request_json, retryable_transport_error, validate_server_url
 from .jobs import DurableJobStore, StagingWorkspace
 from .runner import PluginRegistry, SubprocessPluginRunner
 
@@ -65,15 +67,10 @@ class ServerAgentWorker:
         registry: PluginRegistry,
         lease_seconds: int = 60,
         headers: dict[str, str] | None = None,
+        compute_host_id: str | None = None,
     ) -> None:
-        parsed_server = urlparse(server_url)
-        if parsed_server.scheme != "https" and parsed_server.hostname not in {
-            "127.0.0.1",
-            "::1",
-            "localhost",
-        }:
-            raise ValueError("Kraken Agent requires HTTPS except for a loopback server")
-        self.server_url = server_url.rstrip("/")
+        self.server_url = validate_server_url(server_url)
+        self.compute_host_id = compute_host_id
         self.token = token
         self.headers = dict(headers or {})
         self.data_dir = data_dir.resolve()
@@ -91,21 +88,7 @@ class ServerAgentWorker:
         self.runner.stop()
 
     def _request(self, method: str, path: str, payload: dict[str, Any] | None = None, *, timeout=30) -> dict[str, Any]:
-        body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        request = urllib.request.Request(
-            self.server_url + path,
-            data=body,
-            method=method,
-            headers={
-                **self.headers,
-                "Authorization": f"Bearer {self.token}",
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read()
-        return {} if not raw else json.loads(raw.decode("utf-8"))
+        return request_json(self.server_url, self.token, self.headers, method, path, payload, timeout=timeout)
 
     def _download(
         self,
@@ -312,6 +295,17 @@ class ServerAgentWorker:
 
     def _transport_manifest(self, manifest: PluginJobManifestV1, workspace: StagingWorkspace) -> PluginJobManifest:
         stream_inputs = manifest.parameters.get("input_transport") == "server"
+        # NeuralImage checks that the two validation partitions are disjoint
+        # using files from the same verified archive on the training machine.
+        training = manifest.parameters.get("training")
+        stage_dataset = (
+            manifest.capability == "dataset.model.train.v1"
+            and manifest.parameters.get("compute_host_ids")
+            and isinstance(training, Mapping)
+            and training.get("validation_relative_root")
+        )
+        if stage_dataset:
+            stream_inputs = False
         if stream_inputs and manifest.capability not in {
             "frames.vectorize.v1",
             "frames.dataset.prepare.v1",
@@ -387,6 +381,8 @@ class ServerAgentWorker:
                 )
             )
         parameters = encode_model(manifest.parameters)
+        if stage_dataset:
+            parameters.pop("input_transport", None)
         for vector in parameters.get("vector_inputs", ()):
             self._download(
                 f"/api/v1/agent/jobs/{manifest.job_id}/inputs/{vector['artifact_version_id']}",
@@ -483,6 +479,8 @@ class ServerAgentWorker:
                 return
             try:
                 telemetry = sample_host()
+                if self.compute_host_id:
+                    telemetry["host_id"] = self.compute_host_id
                 sent_at = monotonic()
                 if sent_at >= deadline:
                     self._cancel_lost_lease(job_id, lost)
@@ -718,9 +716,11 @@ class ServerAgentWorker:
                 result.to_dict(),
             )
             return self._request("POST", f"/api/v1/agent/jobs/{job_id}/complete", {})
-        except Exception as exc:  # noqa: BLE001 - plugin and transport failures must fail the lease
+        except Exception as exc:  # Preserve a reclaimable lease when a pool host loses connectivity.
             if self._stop.is_set():
                 return {"imported": {"job": {"state": "interrupted"}}}
+            if self.compute_host_id and retryable_transport_error(exc):
+                raise
             try:
                 self._request(
                     "POST",

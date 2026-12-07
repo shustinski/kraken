@@ -23,6 +23,12 @@ class ConfidenceExportModeValueMixin:
         self._set_field_enabled(self.confidence_save_mode_combo, recognition_enabled)
         self.recognition_postprocess_check_box.setEnabled(binarize_output)
         self._set_field_enabled(self.recognition_postprocess_kernel_size_spinbox, postprocess_enabled)
+        if hasattr(self, 'recognition_threshold_mode_widget'):
+            self.recognition_threshold_mode_widget.setEnabled(binarize_output)
+            use_auto = self.recognition_use_auto_threshold_check_box.isChecked()
+            self.recognition_auto_threshold_radio.setChecked(use_auto)
+            self.recognition_manual_threshold_radio.setChecked(not use_auto)
+            self.recognition_preview_button.setEnabled(recognition_enabled)
 
     def get_confidence_export_mode_value(self) -> str:
         controls = getattr(self, 'sem_segmentation_controls', {})

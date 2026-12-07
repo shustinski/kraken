@@ -107,6 +107,10 @@ class RunRemoteInteractiveJobMixin:
             action = "vectorize"
         if not has_permission(Permission.RUN_PLUGIN):
             return False, "Недостаточно прав для запуска плагинов"
+        if action in {"pool_vectorize", "pool_recognize", "pool_confidence", "pool_train"}:
+            if getattr(self.service, "is_remote_project", lambda _id: False)(self._project_id):
+                return True, ""
+            return False, "Для запуска на выбранных ПК нужен серверный проект"
         if action == "continue_pipeline_step":
             return True, ""
         requirement = self._action_requirement(action)

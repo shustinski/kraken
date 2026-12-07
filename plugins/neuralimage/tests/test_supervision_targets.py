@@ -123,3 +123,24 @@ def test_curvature_is_measured_along_traced_skeleton_paths():
 
     assert float(generate_curvature_map(straight, radius=4).max()) == 0.0
     assert float(generate_curvature_map(corner, radius=4).max()) > 0.1
+
+def test_shared_geometry_is_identical_to_individual_generators(monkeypatch):
+    from neuralimage.targets import registry
+
+    mask = _square_mask()
+    mask[:15, 12:14] = 1
+    names = ('orientation', 'skeleton', 'tangent')
+    expected = {name: generate_supervision_targets(mask, enabled_targets=(name,)) for name in names}
+    calls = []
+    calculate = registry._local_axial_tangent
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return calculate(*args, **kwargs)
+
+    monkeypatch.setattr(registry, '_local_axial_tangent', counted)
+    actual = generate_supervision_targets(mask, enabled_targets=names)
+    assert len(calls) == 1
+    for name in names:
+        for key, values in expected[name].items():
+            np.testing.assert_array_equal(actual[key], values)

@@ -18,6 +18,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import anyio
 
+from kraken_manager.application.department_work import DEPARTMENT_SCOPE
 from kraken_server.interface.http.prefix import API_PREFIX
 from kraken_server.interface.session import SessionPrincipal
 from kraken_server.services import (
@@ -134,7 +135,16 @@ def build_http_context(
 
         async def pipeline_loop():
             import logging
+            clock = asyncio.get_running_loop().time
+            automation = getattr(backend, "run_department_automation", None)
+            next_automation = 0.0
             while not pipeline_stop.is_set():
+                if automation is not None and clock() >= next_automation:
+                    next_automation = clock() + 60
+                    try:
+                        await run_in_threadpool(automation)
+                    except Exception:
+                        logging.getLogger(__name__).exception("Department automation cycle failed")
                 try:
                     await run_in_threadpool(backend.run_pipeline_cycle)
                     if hasattr(backend, "run_analysis_cycle"):
@@ -389,6 +399,8 @@ def build_http_context(
         return frozenset(() if actor is None or not actor.get("active", True) else actor.get("system_roles", ()))
 
     def has_project_access(project_id: str, subject: SessionPrincipal) -> bool:
+        if project_id.casefold() == DEPARTMENT_SCOPE:
+            return False
         if development and subject.provider == "development":
             return True
         if access_mode == "trusted_network":

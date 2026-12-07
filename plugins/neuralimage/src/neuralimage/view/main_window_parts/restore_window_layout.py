@@ -13,6 +13,10 @@ from neuralimage.view.main_window_parts.responsive_preview_label import _main_wi
 
 class RestoreWindowLayoutMixin:
     def _managed_docks(self) -> tuple[QDockWidget, ...]:
+        if not hasattr(self, 'queue_dock'):
+            return ()
+        if hasattr(self, 'monitor_tabs'):
+            return (self.queue_dock,)
         docks = [self.queue_dock, self.metrics_panel, self.log_dock]
         if self.settings_dock is not None:
             docks.append(self.settings_dock)

@@ -61,6 +61,9 @@ def test_statistics_panel_has_human_readable_project_filtered_charts(qapp) -> No
         "По дням", "По неделям", "По месяцам", "По годам",
     )
     assert table.rowCount() == 19
+    assert table.isHidden()
+    next(button for button in panel.findChildren(QPushButton) if button.text() == "Все показатели").click()
+    assert not table.isHidden()
     assert table.item(0, 0).text() == "Импортировано файлов"
     assert table.item(0, 1).text() == "2"
     assert project.itemText(0) == "Все проекты"

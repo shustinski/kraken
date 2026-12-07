@@ -20,6 +20,7 @@ dist/
 htmlcov/
 .idea/
 *.log
+*.log.[0-9]*
 *.tmp
 *.bak
 kraken.ini

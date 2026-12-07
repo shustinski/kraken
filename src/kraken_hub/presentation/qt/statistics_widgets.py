@@ -17,14 +17,16 @@ from kraken_manager.infrastructure.reports import (
 class MetricChartWidget(QWidget):
     """Compact themed time-series card rendered with stock Qt."""
 
-    def __init__(self, definition: MetricDefinition, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, definition: MetricDefinition, parent: QWidget | None = None, *, title: str | None = None
+    ) -> None:
         super().__init__(parent)
         self.definition = definition
         self._points: tuple[tuple[str, float, str], ...] = ()
         self._total = format_metric_value(definition, 0)
         self._plot_rect = QRectF()
         self.setObjectName(f"statisticsChart_{definition.key}")
-        self.setAccessibleName(definition.label)
+        self.setAccessibleName(title or definition.label)
         self.setToolTip(definition.description)
         self.setMouseTracking(True)
         self.setMinimumSize(320, 210)
@@ -72,7 +74,7 @@ class MetricChartWidget(QWidget):
         painter.setFont(title_font)
         painter.setPen(palette.color(palette.ColorRole.Text))
         title = painter.fontMetrics().elidedText(
-            self.definition.label,
+            self.accessibleName(),
             Qt.TextElideMode.ElideRight,
             int(title_rect.width() * 0.7),
         )
@@ -179,22 +181,23 @@ class MetricChartWidget(QWidget):
     ) -> None:
         if not positions:
             return
-        indices = sorted({0, len(positions) // 2, len(positions) - 1})
         painter.setPen(color)
         metrics = painter.fontMetrics()
-        for index in indices:
-            label = metrics.elidedText(
-                self._points[index][0],
-                Qt.TextElideMode.ElideRight,
-                90,
-            )
-            label_rect = QRectF(
-                positions[index].x() - 47.0,
-                self._plot_rect.bottom() + 5.0,
-                94.0,
-                20.0,
-            )
+        left = 8
+        right = self.width() - 8
+        label_width = min(right - left, max(metrics.horizontalAdvance(point[0]) for point in self._points) + 4)
+        slots = max(1, (right - left) // (label_width + 12))
+        count = min(len(positions), slots)
+        previous_right = left - 10
+        for tick in range(count):
+            index = round(tick * (len(positions) - 1) / max(1, count - 1))
+            label = self._points[index][0]
+            x = max(left, min(right - label_width, positions[index].x() - label_width / 2))
+            if x < previous_right + 8 or (tick < count - 1 and x + label_width + 8 > right - label_width):
+                continue
+            label_rect = QRectF(x, self._plot_rect.bottom() + 5, label_width, metrics.height())
             painter.drawText(label_rect, Qt.AlignmentFlag.AlignCenter, label)
+            previous_right = label_rect.right()
 
     def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
         if event is None:

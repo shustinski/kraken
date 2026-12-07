@@ -54,6 +54,7 @@ from .main_window_parts.style_action_button import StyleActionButtonMixin
 from .main_window_parts.update_item import UpdateItemMixin
 from .main_window_parts.row_progress import RowProgressMixin
 from .main_window_parts.construction_2 import Construction2Mixin
+from .main_window_parts.workflow_navigation import WorkflowNavigationMixin
 from .main_window_parts.setup_ui_2 import SetupUi2Mixin
 from .main_window_parts.restore_window_layout import RestoreWindowLayoutMixin
 from .main_window_parts.create_menubar import CreateMenubarMixin
@@ -92,6 +93,7 @@ class TaskQueueRowWidget(
     retry_requested: pyqtSignal = pyqtSignal(int)
 
 class MainView(
+    WorkflowNavigationMixin,
     Construction2Mixin,
     SetupUi2Mixin,
     RestoreWindowLayoutMixin,

@@ -34,6 +34,18 @@ class DualCatalogService(ProjectApplication):
     def local_administration(self):
         return self.local
 
+    def supports_shared_work_views(self, project_id):
+        return bool(project_id and self.remote is not None and self.is_remote_project(project_id))
+
+    def list_shared_work_views(self, project_id):
+        return self._project_operations(project_id).list_shared_work_views(project_id)
+
+    def save_shared_work_view(self, project_id, view_id, payload, **command):
+        return self._project_operations(project_id).save_shared_work_view(project_id, view_id, payload, **command)
+
+    def delete_shared_work_view(self, project_id, view_id, **command):
+        return self._project_operations(project_id).delete_shared_work_view(project_id, view_id, **command)
+
     @property
     def supports_server_connection(self) -> bool:
         return True
@@ -130,6 +142,11 @@ class DualCatalogService(ProjectApplication):
 
     def project_storage_label(self, project_id: object) -> str:
         return storage_label(remote=self.is_remote_project(project_id))
+
+    def compute_hosts(self) -> list[dict]:
+        if self.remote is None:
+            raise RemoteServerError("Kraken Server is not configured")
+        return self.remote.compute_hosts()
 
     def _backend(self, project_id: object) -> ProjectOperations:
         if self.is_remote_project(project_id):
@@ -465,6 +482,10 @@ class DualCatalogService(ProjectApplication):
     def run_interactive_job(self, project_id, job_id, *, registry, live_environment=None):
         options = {"live_environment": live_environment} if live_environment else {}
         return self._backend(project_id).run_interactive_job(project_id, job_id, registry=registry, **options)
+
+    def recent_own_history(self, project_id, principal):
+        actor = self.project_session_principal(project_id, principal)
+        return self._backend(project_id).recent_own_history(project_id, actor)
 
     def activity_records(self, *, project_id=None, as_of: datetime | None = None):
         if project_id is not None:

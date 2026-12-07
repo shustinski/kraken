@@ -100,25 +100,68 @@ class ConstructionMixin:
         )
         self._quality_dialog.show()
 
-    def open_work_planning(self) -> None:
+    def open_work_planning(self, *, matrix_scope=None, reference=None) -> None:
         from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
 
-        project_id = self._project_id
+        project_id = reference.project_id if reference else self._project_id
         if project_id is None:
             self.shell.statusBar().showMessage("Откройте проект для планирования работ", 6000)
             return
         dialog = getattr(self, "_work_planning_dialog", None)
         if dialog is not None:
             if dialog._worker is not None:
-                dialog.show()
-                dialog.raise_()
-                return
-            dialog.close()
+                if matrix_scope is None and reference is None:
+                    dialog.show()
+                    dialog.raise_()
+                    return
+                # Keep the running request alive and open the explicitly requested card or new draft.
+            else:
+                dialog.close()
         self._work_planning_dialog = WorkPlanningDialog(
             self.service, self.session.principal, str(project_id), self.shell,
             background_workers=self._background_workers,
+            initial_work=(reference.plan_id, reference.item_id) if reference else None,
+            matrix_scope=matrix_scope,
         )
         self._work_planning_dialog.show()
+
+    def open_work_reference(self) -> None:
+        from PyQt6.QtWidgets import QInputDialog
+        from urllib.parse import urlsplit
+
+        from kraken_manager.domain.work_reference import DepartmentTaskReference, WorkReference
+
+        value, accepted = QInputDialog.getText(self.shell, "Открыть задачу", "Ссылка на задачу Kraken")
+        if not accepted:
+            return
+        try:
+            department_link = urlsplit(value.strip()).netloc == "department-task"
+            reference = DepartmentTaskReference.parse(value) if department_link else WorkReference.parse(value)
+        except ValueError as exc:
+            self._error(str(exc))
+            return
+        if isinstance(reference, DepartmentTaskReference):
+            self.open_department_task_reference(reference)
+        else:
+            self.open_work_planning(reference=reference)
+
+    def open_department_task_reference(self, reference) -> None:
+        from kraken_hub.presentation.qt.department_panel import DepartmentTaskDialog
+
+        remote = getattr(self.service, "remote", None)
+        if not callable(getattr(remote, "department_get_task", None)):
+            self._error("Подключитесь к серверу, чтобы открыть задачу отдела")
+            return
+        previous = getattr(self, "_department_task_dialog", None)
+        if previous is not None and previous._worker is None:
+            previous.close()
+        self._department_task_dialog = DepartmentTaskDialog(
+            remote,
+            reference,
+            self.shell,
+            background_workers=self._background_workers,
+        )
+        self._department_task_dialog.show()
 
     def __init__(
         self,
@@ -156,6 +199,13 @@ class ConstructionMixin:
         self._layer_dialog: LayerManagerDialog | None = None
         self._project_workspaces: dict[str, ProjectWorkspacePage] = {}
         self._background_workers: set[QThread] = set()
+        from kraken_hub.presentation.qt.personal_profile import PersonalProfilePage
+        from kraken_hub.presentation.qt.parts.profile_navigation import open_profile_target
+
+        self.profile_page = PersonalProfilePage(service, session, self._background_workers)
+        shell.replace_page("profile", self.profile_page).deleteLater()
+        self.profile_page.openRequested.connect(lambda row: open_profile_target(self, row))
+        shell.pageChanged.connect(lambda key: self.profile_page.refresh() if key == "profile" else None)
         self._source_preparation_keys: set[tuple[str, str]] = set()
         self._pending_wakes: dict[tuple[str, str, str, str], ProjectEventWake] = {}
         self._pending_catalog_refresh = False
@@ -189,6 +239,7 @@ class ConstructionMixin:
         self.shell.thumbnailsRequested.connect(self.generate_thumbnails)
         self.shell.cziViewerRequested.connect(self.open_czi_viewer)
         self.shell.workPlanningRequested.connect(self.open_work_planning)
+        self.shell.workReferenceRequested.connect(self.open_work_reference)
         self.shell.multilayerRequested.connect(self.open_multilayer)
         self.shell.electricalRequested.connect(self.open_electrical)
         self.shell.qualityRequested.connect(self.open_quality)

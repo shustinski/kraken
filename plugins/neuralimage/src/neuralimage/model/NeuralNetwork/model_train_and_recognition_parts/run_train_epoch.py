@@ -11,7 +11,6 @@ from neuralimage.model.NeuralNetwork.model_train_and_recognition_parts.epoch_sta
 
 from neuralimage.model.NeuralNetwork.model_train_and_recognition_parts.stop_process_descendants import (
     _SupportsLossAwareSampling,
-    _SupportsSetEpoch,
 )
 
 from neuralimage.model.NeuralNetwork.model_train_and_recognition_parts.train_step_profile import train_step_profile_context
@@ -28,7 +27,30 @@ class RunTrainEpochMixin:
         distributed: bool = False,
         active_profiler: _ActiveTrainProfiler | None = None,
     ) -> _EpochStats:
-        epoch_stats = _EpochStats()
+        from neuralimage.targets.prepared_maps import prepared_epoch_targets
+
+        train_sampler = self._setup_epoch_sampler()
+        with prepared_epoch_targets(self._train_dataloader, lambda line: self._bus.put(['logging', line])):
+            train_iterator = iter(self._train_dataloader)
+            completed = False
+            try:
+                stats = self._run_prepared_train_epoch(
+                    epoch, device, run_context, train_sampler, train_iterator=train_iterator,
+                    is_main_process=is_main_process, distributed=distributed, active_profiler=active_profiler,
+                )
+                completed = True
+                return stats
+            finally:
+                # Tracebacks retain iterator locals on pause/error. Release worker
+                # mmap handles before the epoch context removes its files on Windows.
+                if not completed or not getattr(self._train_dataloader, 'persistent_workers', False):
+                    shutdown = getattr(train_iterator, '_shutdown_workers', None)
+                    if shutdown is not None:
+                        shutdown()
+                    if getattr(self._train_dataloader, '_iterator', None) is train_iterator:
+                        self._train_dataloader._iterator = None
+
+    def _setup_epoch_sampler(self):
         if not hasattr(self, '_global_batch'):
             self._global_batch = 0
         if not hasattr(self, '_resume_batch'):
@@ -37,12 +59,9 @@ class RunTrainEpochMixin:
             self._resume_epoch_torch_rng_state = None
         if not hasattr(self, '_resume_runtime_torch_rng_state'):
             self._resume_runtime_torch_rng_state = None
-        last_automatic_check_batch: int | None = None
-        validation_check_interval = self._validation_check_interval()
-
         train_dataset = self._train_dataloader.dataset
         if hasattr(train_dataset, 'set_epoch'):
-            cast(_SupportsSetEpoch, train_dataset).set_epoch()
+            train_dataset.set_epoch()
         train_sampler = getattr(self._train_dataloader, 'sampler', None)
         batch_sampler = getattr(self._train_dataloader, 'batch_sampler', None)
         wrapped_sampler = getattr(batch_sampler, 'sampler', None)
@@ -65,7 +84,15 @@ class RunTrainEpochMixin:
         if self._resume_batch > 0 and self._resume_epoch_torch_rng_state is not None:
             torch.set_rng_state(self._resume_epoch_torch_rng_state)
         self._epoch_start_torch_rng_state = torch.get_rng_state().clone()
-        train_iterator = iter(self._train_dataloader)
+        return train_sampler
+
+    def _run_prepared_train_epoch(
+        self, epoch: int, device: torch.device, run_context: _RunContext, train_sampler,
+        *, train_iterator, is_main_process: bool, distributed: bool, active_profiler: _ActiveTrainProfiler | None,
+    ) -> _EpochStats:
+        epoch_stats = _EpochStats()
+        last_automatic_check_batch: int | None = None
+        validation_check_interval = self._validation_check_interval()
         batch_index = 0
         while True:
             with train_step_profile_context(epoch=epoch, batch_index=batch_index, global_batch=self._global_batch):

@@ -321,6 +321,7 @@ class SubprocessPluginRunner:
                     "dataset.model.train.v1",
                     "frames.binary-segment.v1",
                     "frames.binary-segment.v2",
+                    "frames.confidence.v1",
                 }
                 if not supported or not self.environment.get("KRAKEN_ASSET_TOKEN"):
                     raise ValueError("Server input streams require a supported operation and authenticated runner")

@@ -3,6 +3,7 @@ import pytest
 from neuralimage.application.dto import MainWindowState, SettingsState
 from neuralimage.application.services.workflow_mapper import build_workflow_parameters, resolve_work_mode
 from neuralimage.configuration import get_sem_preset
+from neuralimage.configuration.effective_sem_config import build_effective_sem_config
 from neuralimage_test_helpers import make_test_dir
 
 
@@ -49,14 +50,16 @@ def test_sem_topology_config_maps_to_training_and_recognition_runtime():
         epochs=1,
     )
     config = get_sem_preset('sem_topology_experimental_v1')
-    settings = SettingsState(sem_segmentation_config=config.to_dict())
+    settings = SettingsState(model='FrameUnet', sem_segmentation_config=config.to_dict())
 
     _mode, training, recognition = build_workflow_parameters(main, settings)
 
     assert training.supervision_targets.basic.skeleton
     assert training.preprocessing.stable_hash() == recognition.preprocessing.stable_hash()
     assert training.loss_weighting_strategy == 'static'
-    assert recognition.sem_config_hash == config.stable_hash()
+    effective = build_effective_sem_config(config.to_dict(), work_mode='train_only',
+                                          model_name='FrameUnet', validation_enabled=settings.use_validation)
+    assert recognition.sem_config_hash == effective.stable_hash()
     assert training.hard_mining.enabled
 
 

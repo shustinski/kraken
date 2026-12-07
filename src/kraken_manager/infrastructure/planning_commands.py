@@ -19,6 +19,7 @@ from kraken_manager.domain.planning import (
     WorkPlan,
     WorkPlanState,
     WorkScope,
+    WorkTransitionPolicy,
 )
 from kraken_manager.domain.project import StructureState
 
@@ -41,11 +42,15 @@ def decode_arguments(operation, args, projections, project, performers, idempote
     """Resolve project-owned references; never trust client runtime snapshots."""
     allowed = {
         "add_item": {"item"},
+        "duplicate_item": {"item_id", "title"},
+        "add_failed_job": {"job_id", "title"},
         "apply_template": {"template_id", "version", "scope", "assignments"},
-        "revise_item": {"item_id", "title", "scope", "estimate", "priority", "criteria"},
+        "revise_item": {"item_id", "title", "scope", "estimate", "priority", "criteria", "kind", "description"},
         "assign": {"item_id", "assignment"},
         "add_dependency": {"dependency"},
         "add_milestone": {"milestone"},
+        "configure_workflow": {"disabled", "reason_required", "start_requires_estimate", "start_requires_deadline"},
+        "set_item_archive": {"item_id", "archived"},
         "capture_baseline": set(),
         "transition": {"state"},
         "move_item": {"item_id", "state", "reason"},
@@ -56,9 +61,12 @@ def decode_arguments(operation, args, projections, project, performers, idempote
     if operation not in allowed:
         raise DomainValidationError("Unknown planning command")
     required = {
-        "add_item": {"item"}, "apply_template": {"template_id", "version"},
+        "add_item": {"item"}, "duplicate_item": {"item_id", "title"}, "apply_template": {"template_id", "version"},
+        "add_failed_job": {"job_id", "title"},
         "revise_item": {"item_id"}, "assign": {"item_id", "assignment"},
         "add_dependency": {"dependency"}, "add_milestone": {"milestone"},
+        "configure_workflow": {"disabled", "reason_required"},
+        "set_item_archive": {"item_id", "archived"},
         "capture_baseline": set(), "transition": {"state"}, "move_item": {"item_id", "state"},
         "record_progress": {"item_id", "fraction", "actual_effort_hours"},
         "satisfy_criterion": {"item_id", "criterion_id", "evidence_version_ids"}, "link_execution": {"item_id"},
@@ -96,8 +104,8 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         return WorkAssignment(performer.id, performer.principal_id)
 
     def estimate(value):
-        data = _mapping(value, {"effort_hours", "planned_start", "planned_finish"}, "estimate")
-        for name in ("planned_start", "planned_finish"):
+        data = _mapping(value, {"effort_hours", "planned_start", "planned_finish", "response_due_at"}, "estimate")
+        for name in ("planned_start", "planned_finish", "response_due_at"):
             if data.get(name) is not None:
                 data[name] = datetime.fromisoformat(data[name])
         return WorkEstimate(**data)
@@ -127,11 +135,13 @@ def decode_arguments(operation, args, projections, project, performers, idempote
 
     if "item_id" in result:
         result["item_id"] = validate_uuid(result["item_id"])
+    if operation == "configure_workflow":
+        return {"policy": WorkTransitionPolicy(**result)}
     if operation in {"add_item", "revise_item"}:
         data = (
             _mapping(
                 result["item"],
-                {"title", "parent_id", "scope", "assignment", "priority", "estimate", "criteria"},
+                {"title", "parent_id", "scope", "assignment", "priority", "estimate", "criteria", "kind", "description"},
                 "work item",
                 required={"title"},
             )
@@ -150,6 +160,8 @@ def decode_arguments(operation, args, projections, project, performers, idempote
             result = {"item": WorkItem(id=command_id(project.id, idempotency_key, "item"), **data)}
         else:
             result = data
+    elif operation == "duplicate_item":
+        result["new_item_id"] = command_id(project.id, idempotency_key, "duplicate")
     elif operation == "assign":
         result["assignment"] = assignment(result["assignment"])
     elif operation == "add_dependency":

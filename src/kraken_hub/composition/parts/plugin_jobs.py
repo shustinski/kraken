@@ -49,6 +49,19 @@ class PluginJobsMixin:
         blob_store.verify(version.blob)
         return blob_store.path_for_read(version.blob)
 
+    def recent_own_history(self, project_id, principal) -> tuple[object, ...]:
+        from kraken_manager.domain.identity import Permission
+        from kraken_manager.application.authorization import AuthorizationPolicy
+
+        AuthorizationPolicy().require(principal=principal, storage=self.profile, permission=Permission.VIEW_PROJECT,
+                                      roles=self.project_roles(project_id, principal.id))
+        store = FilesystemEventStore(self.catalog_root, str(project_id))
+        events = []
+        for stored in store.recent_actor_events(str(principal.id)):
+            event = store._decode(stored)
+            events.append(GenericHistoryEvent.from_stored(event) if isinstance(event, StoredEvent) else event)
+        return tuple(events)
+
     def history(
         self, project_id: ProjectId | str, *, as_of: datetime | None = None,
         event_types: Iterable[str] | None = None,

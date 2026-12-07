@@ -12,6 +12,9 @@ from neuralimage.training.hard_mining import compute_geometry_difficulty_score
 class CompositeDataset(Dataset):
     def __init__(self, *datasets: Dataset):
         self._datasets = [dataset for dataset in datasets if dataset is not None]
+        self._refresh_lengths()
+
+    def _refresh_lengths(self) -> None:
         self._lengths = [int(len(dataset)) for dataset in self._datasets]
         self._offsets: list[int] = []
         total = 0
@@ -55,6 +58,7 @@ class CompositeDataset(Dataset):
             set_epoch_fn = getattr(dataset, 'set_epoch', None)
             if callable(set_epoch_fn):
                 set_epoch_fn()
+        self._refresh_lengths()
 
     def _resolve_dataset_index(self, index: int) -> tuple[Dataset, int, int]:
         if index < 0 or index >= self._total_length:
@@ -81,7 +85,8 @@ class CompositeDataset(Dataset):
         resolver = getattr(dataset, 'geometry_score', None)
         if callable(resolver):
             return float(resolver(local_index))
-        _image, label = dataset[local_index]
+        raw_mask = getattr(dataset, 'raw_mask', None)
+        label = raw_mask(local_index) if callable(raw_mask) else dataset[local_index][1]
         if isinstance(label, dict):
             label = label['mask']
         if torch.is_tensor(label):

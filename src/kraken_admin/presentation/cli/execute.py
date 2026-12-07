@@ -115,6 +115,8 @@ def _execute(args: argparse.Namespace) -> int:
         "account-disable",
         "grant-admin",
         "revoke-admin",
+        "grant-department-manager",
+        "revoke-department-manager",
         "reset-password",
         "revoke-sessions",
         "audit",

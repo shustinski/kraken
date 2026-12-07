@@ -382,7 +382,7 @@ class DomainAuthBroker:
         if holder is not None and str(holder.id) != str(principal_id):
             # The DB unique index is the final net: no silent rename, no silent overwrite.
             raise LdapUnavailable("conflicting principals for one login")
-        self.identities.save(principal)
+        self.identities.save(principal, directory_affiliations=(identity.department, identity.groups))
         if identity.avatar_url is not None:
             self.identities.sync_avatar(principal_id, identity.avatar_url)
         if self.performers is not None:

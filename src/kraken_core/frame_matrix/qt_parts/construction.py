@@ -73,7 +73,7 @@ class ConstructionMixin:
         self._selection_fill_rects: tuple[QRectF, ...] = ()
         self._selection_border_rects: tuple[QRectF, ...] = ()
         self._selection_paints: tuple[PreparedSelectionPaint, ...] = ()
-        self._selected_coordinates: frozenset[tuple[int, int]] = frozenset()
+        self._selection_blocks: tuple[FrameRect, ...] = ()
         self._selection_anchor: tuple[int, int] | None = None
         self._drag_anchor: tuple[int, int] | None = None
         self._drag_base_rectangles: tuple[FrameRect, ...] = ()
@@ -137,7 +137,8 @@ class ConstructionMixin:
             if cell.x <= self.matrix_width and cell.y <= self.matrix_height
         }
         self._selection = self._clamp_selection(self._selection)
-        self._store_selection_paints()
+        self._selection_blocks = self._selection.disjoint_rectangles()
+        self._clear_selection_paint_cache()
         self._store_cell_visuals(None)
         self._apply_scene_extent()
         self._clear_tiles()
@@ -178,7 +179,7 @@ class ConstructionMixin:
         self._cell_w, self._cell_h = cell_w, cell_h
         self._pitch_x, self._pitch_y = pitch_x, pitch_y
         self._apply_scene_extent()
-        self._store_selection_paints()
+        self._clear_selection_paint_cache()
         self._clear_tiles()
         self._indexed_tile_cells = 0
         self._update_visible_tiles()
@@ -212,7 +213,7 @@ class ConstructionMixin:
             return
         self._orientation = normalized
         self._indexed_tile_cells = 0
-        self._store_selection_paints()
+        self._clear_selection_paint_cache()
         self._invalidate_tiles()
 
     def set_cells(self, cells: Iterable[FrameCellData]) -> None:
@@ -342,51 +343,69 @@ class ConstructionMixin:
         normalized = self._clamp_selection(normalized)
         if normalized == self._selection:
             return
+        previous = self._selection
         self._selection = normalized
-        self._store_selection_paints()
+        self._selection_blocks = normalized.disjoint_rectangles()
+        self._clear_selection_paint_cache()
         if self._drag_anchor is None:
             if normalized.rectangles:
                 last = normalized.rectangles[-1]
                 self._selection_anchor = (last.x1, last.y1)
             else:
                 self._selection_anchor = None
-        self._invalidate_tiles()
+        old, new = previous.rectangles, normalized.rectangles
+        shared = 0
+        while shared < min(len(old), len(new)) and old[shared] == new[shared]:
+            shared += 1
+        old, new = old[shared:], new[shared:]
+        if len(old) == len(new) == 1:
+            changed = old[-1].excluding(new[-1]) + new[-1].excluding(old[-1])
+        else:
+            changed = old + new
+        margin = 2 / self.zoom_factor()
+        for block in changed:
+            bounds = (
+                self.scene_rect_for_frame(block.x1, block.y1)
+                .united(self.scene_rect_for_frame(block.x2, block.y2))
+                .adjusted(-margin, -margin, margin, margin)
+            )
+            self._selection_overlay.update(bounds)
+            # Custom renderers receive the selection state in their paint context.
+            for tile in self._visible_tiles.values():
+                if not tile._plain and tile.boundingRect().intersects(bounds):
+                    tile.update()
         self.selectionChanged.emit(normalized)
 
     def clear_selection(self) -> None:
         self.set_selection(None)
 
+    def _clear_selection_paint_cache(self) -> None:
+        self._selection_paints = ()
+        self._selection_fill_rects = ()
+        self._selection_border_rects = ()
+
     def selection_fill_rects(self) -> tuple[QRectF, ...]:
+        self.selection_paints()
         return self._selection_fill_rects
 
     def selection_border_rects(self) -> tuple[QRectF, ...]:
+        self.selection_paints()
         return self._selection_border_rects
 
     def selection_paints(self) -> tuple[PreparedSelectionPaint, ...]:
-        """Return the stored selection fill and frame array."""
+        """Materialize per-cell geometry only for callers requesting that representation."""
+        if not self._selection_paints:
+            paints = []
+            for x, y in self._selection.coordinates():
+                rect = self.scene_rect_for_frame(x, y)
+                paints.append(PreparedSelectionPaint(rect, QRectF(rect)))
+            self._selection_paints = tuple(paints)
+            self._selection_fill_rects = tuple(item.fill for item in paints)
+            self._selection_border_rects = tuple(item.border for item in paints)
         return self._selection_paints
 
-    def _store_selection_paints(self) -> None:
-        fills: list[QRectF] = []
-        borders: list[QRectF] = []
-        paints: list[PreparedSelectionPaint] = []
-        selected: dict[tuple[int, int], None] = {}
-        for rectangle in self._selection.rectangles:
-            for x, y in rectangle.coordinates():
-                if (x, y) in selected:
-                    continue
-                selected[(x, y)] = None
-                column = x - 1
-                row = self._row_for_y(y)
-                rect = self._cell_rect(column, row)
-                border = QRectF(rect)
-                fills.append(rect)
-                borders.append(border)
-                paints.append(PreparedSelectionPaint(rect, border))
-        self._selection_fill_rects = tuple(fills)
-        self._selection_border_rects = tuple(borders)
-        self._selection_paints = tuple(paints)
-        self._selected_coordinates = frozenset(selected)
+    def selected_frame_count(self) -> int:
+        return sum(block.frame_count for block in self._selection_blocks)
 
     def selected_coordinates(self, *, maximum: int | None = None) -> tuple[tuple[int, int], ...]:
         return tuple(self._selection.coordinates(maximum=maximum))

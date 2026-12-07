@@ -50,6 +50,23 @@ class FrameRect:
             or other.y2 < self.y1
         )
 
+    def excluding(self, other: FrameRect) -> tuple[FrameRect, ...]:
+        """Disjoint pieces of this rectangle outside the intersection."""
+        if not self.intersects(other):
+            return (self,)
+        left, right = max(self.x1, other.x1), min(self.x2, other.x2)
+        top, bottom = max(self.y1, other.y1), min(self.y2, other.y2)
+        pieces = []
+        if self.y1 < top:
+            pieces.append(FrameRect(self.x1, self.y1, self.x2, top - 1))
+        if bottom < self.y2:
+            pieces.append(FrameRect(self.x1, bottom + 1, self.x2, self.y2))
+        if self.x1 < left:
+            pieces.append(FrameRect(self.x1, top, left - 1, bottom))
+        if right < self.x2:
+            pieces.append(FrameRect(right + 1, top, self.x2, bottom))
+        return tuple(pieces)
+
     def coordinates(self) -> Iterator[tuple[int, int]]:
         for y in range(self.y1, self.y2 + 1):
             for x in range(self.x1, self.x2 + 1):

@@ -36,9 +36,6 @@ class PaintTileCellsMixin:
         base_pen = QPen(QColor("#475569"), 1.0)
         base_pen.setCosmetic(True)
         cell_border_width = 3.0
-        selection_color = QColor(scene_color("selection"))
-        selection_fill = QColor(selection_color)
-        selection_fill.setAlphaF(0.2)
         plain = getattr(tile, "separate_grid", False)
         raster_pages = getattr(self, "_raster_pages", None)
         if raster_pages is not None and not (raster_pages.pages or raster_pages.window_cells):
@@ -89,7 +86,6 @@ class PaintTileCellsMixin:
                 end_column,
                 start_row,
                 end_row,
-                selection_fill,
                 label_color,
             )
             return
@@ -117,9 +113,6 @@ class PaintTileCellsMixin:
                     painter.drawPixmap(rect.toRect(), cell.thumbnail)
                     painter.restore()
 
-                selected = (x, y) in self._selected_coordinates
-                if selected:
-                    painter.fillRect(rect, selection_fill)
                 if self._border_mode != "none":
                     prepared = self._prepared_by_cell.get((x, y))
                     border_color = self._empty_border if prepared is None else prepared.border
@@ -162,7 +155,7 @@ class PaintTileCellsMixin:
                         "painter": painter,
                         "rect": rect,
                         "lod": lod.value,
-                        "selected": selected,
+                        "selected": self._selection.contains(x, y),
                         "semantic_lod": semantic,
                     }
                     for renderer in renderers:
@@ -230,7 +223,7 @@ class PaintTileCellsMixin:
             self._local_photo_tiles.move_to_end(key)
         return sheet
 
-    def _paint_plain_cells(self, painter, tile, lod, mosaic, rasters, left, right, top, bottom, selection, label_color):
+    def _paint_plain_cells(self, painter, tile, lod, mosaic, rasters, left, right, top, bottom, label_color):
         # This tile has a contiguous grid and no custom overlays. Only occupied
         # cells can supply local thumbnails; default labels need no cell model.
         if not mosaic and self._fill_mode == "thumbnail":
@@ -245,7 +238,7 @@ class PaintTileCellsMixin:
                         rect = self._cell_rect(cell.x - 1, self._row_for_y(cell.y))
                         painter.drawPixmap(rect.toRect(), cell.thumbnail)
             painter.restore()
-        if lod is not MatrixLod.DETAILS and not self._selected_coordinates:
+        if lod is not MatrixLod.DETAILS:
             return
         painter.setPen(label_color)
         align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
@@ -254,17 +247,14 @@ class PaintTileCellsMixin:
             for col in range(left, right):
                 rect = self._cell_rect(col, row)
                 point = col + 1, y
-                if point in self._selected_coordinates:
-                    painter.fillRect(rect, selection)
-                if lod is MatrixLod.DETAILS:
-                    cell = self._cells.get(point)
-                    label = cell.label if cell and cell.label else f"{(y - 1) * self.matrix_width + col + 1:04d}"
-                    box = rect.adjusted(4.0, 3.0, -4.0, -3.0)
-                    painter.drawText(box, align, label)
-                    if cell and cell.performer_initials:
-                        painter.drawText(
-                            box, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, cell.performer_initials
-                        )
+                cell = self._cells.get(point)
+                label = cell.label if cell and cell.label else f"{(y - 1) * self.matrix_width + col + 1:04d}"
+                box = rect.adjusted(4.0, 3.0, -4.0, -3.0)
+                painter.drawText(box, align, label)
+                if cell and cell.performer_initials:
+                    painter.drawText(
+                        box, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, cell.performer_initials
+                    )
 
     def _paint_loaded_mosaic(self, painter: QPainter, tile: _ViewportTileItem) -> bool:
         """Draw the exact tile, or the previous level until that tile arrives."""

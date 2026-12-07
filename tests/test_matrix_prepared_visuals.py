@@ -6,8 +6,12 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
+from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtGui import QColor
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
+from kraken_core.theme import scene_color
 from kraken_core.frame_matrix.qt import FrameMatrixView
 from kraken_core.frame_matrix.qt_parts.frame_rect import FrameRect
 from kraken_core.frame_matrix.qt_parts.viewport_tile_item import FrameCellData, FrameSelection
@@ -147,4 +151,52 @@ def test_selection_frame_and_fill_are_one_stored_array(qapp, monkeypatch):
     monkeypatch.setattr(FrameSelection, "contains", forbidden)
     view.viewport().update()
     qapp.processEvents()
+    view.close()
+
+
+@pytest.mark.parametrize("orientation", ["y_down", "y_up"])
+def test_drag_grid_and_overlapping_ctrl_selection(qapp, monkeypatch, orientation):
+    view = FrameMatrixView(12, 12, orientation)
+    view.resize(550, 550)
+    view.show()
+    view.zoom_to_fit()
+    qapp.processEvents()
+
+    def forbid_expansion(*args, **kwargs):
+        pytest.fail("dragging or painting expanded the selection into coordinates")
+
+    monkeypatch.setattr(FrameSelection, "coordinates", forbid_expansion)
+    monkeypatch.setattr(FrameRect, "coordinates", forbid_expansion)
+
+    def drag(start, end, modifier=Qt.KeyboardModifier.NoModifier):
+        viewport = view.viewport()
+        first = view.mapFromScene(view.scene_rect_for_frame(*start).center())
+        last = view.mapFromScene(view.scene_rect_for_frame(*end).center())
+        QTest.mousePress(viewport, Qt.MouseButton.LeftButton, modifier, first)
+        QTest.mouseMove(viewport, last)
+        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, modifier, last)
+        qapp.processEvents()
+
+    drag((2, 2), (6, 6))
+    drag((4, 4), (8, 8), Qt.KeyboardModifier.ControlModifier)
+    assert view.selection().rectangles == (FrameRect(2, 2, 6, 6), FrameRect(4, 4, 8, 8))
+    assert view.selected_frame_count() == 41
+    frame = view.viewport().grab().toImage()
+
+    def pixel(x, y, *, border=False):
+        rect = view.scene_rect_for_frame(x, y)
+        point = QPointF(rect.left(), rect.center().y()) if border else rect.center()
+        return frame.pixelColor(view.mapFromScene(point))
+
+    yellow = QColor(scene_color("selection"))
+    assert pixel(5, 5, border=True) == yellow
+    assert pixel(8, 8, border=True) == yellow
+    assert pixel(9, 9, border=True) != yellow
+    assert pixel(3, 3) == pixel(5, 5) != pixel(9, 9)
+
+    drag((7, 7), (2, 3), Qt.KeyboardModifier.ShiftModifier)
+    assert view.selection().rectangles == (FrameRect(4, 4, 2, 3),)
+    assert view.selected_frame_count() == 6
+    view.clear_selection()
+    assert view.selected_frame_count() == 0
     view.close()

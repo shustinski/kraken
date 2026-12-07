@@ -397,8 +397,8 @@ class ProjectWorkspacePage(_TitledPage):
         rows = self.matrix_view.legend_rows() if hasattr(self.matrix_view, "legend_rows") else ()
         self.matrix_legend.set_rows(rows)
 
-    def _show_selection_summary(self, selection) -> None:
-        self._selected_frame_count = sum(1 for _ in selection.coordinates())
+    def _show_selection_summary(self, _selection) -> None:
+        self._selected_frame_count = self.matrix_view.selected_frame_count()
         self.selectionCountChanged.emit(self._selected_frame_count)
 
     def _update_minimap_summary(self, _visible_rect) -> None:

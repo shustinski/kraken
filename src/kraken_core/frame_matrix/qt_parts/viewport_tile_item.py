@@ -30,6 +30,19 @@ class FrameSelection:
     def __post_init__(self) -> None:
         object.__setattr__(self, "rectangles", tuple(self.rectangles))
 
+    def disjoint_rectangles(self) -> tuple[FrameRect, ...]:
+        if len(self.rectangles) <= 1:
+            return self.rectangles
+        result: list[FrameRect] = []
+        for rect in self.rectangles:
+            pieces = (rect,)
+            for existing in result:
+                pieces = tuple(part for piece in pieces for part in piece.excluding(existing))
+                if not pieces:
+                    break
+            result.extend(pieces)
+        return tuple(result)
+
     @classmethod
     def single(cls, x: int, y: int) -> FrameSelection:
         return cls((FrameRect(x, y, x, y),))
@@ -282,7 +295,6 @@ class _ViewportTileItem(QGraphicsItem):
             lod is not MatrixLod.DETAILS
             and self._local_fill is not None
             and owner._fill_mode == "thumbnail"
-            and not owner._selected_coordinates
             and not getattr(owner, "_mosaic_images", None)
             and (lod is MatrixLod.OVERVIEW or self.separate_grid)
         ):
@@ -411,21 +423,45 @@ class _SelectionOverlayItem(QGraphicsItem):
         owner = self._owner()
         if owner is None or sip.isdeleted(owner):
             return
-        paints = owner._selection_paints
-        if not paints:
-            return
-        lod = owner.lod_level()
-        if lod is MatrixLod.OVERVIEW:
+        if not owner._selection_blocks or owner.lod_level() is MatrixLod.OVERVIEW:
             return
         from kraken_core.theme import scene_color
 
-        exposed = option.exposedRect
-        pen = QPen(QColor(scene_color("selection")), 3.0)
+        pitch_x, pitch_y = owner.cell_pitch()
+        width, height = owner.cell_size()
+        margin = 2 / owner.zoom_factor()
+        exposed = option.exposedRect.adjusted(-margin, -margin, margin, margin)
+        first_col = math.ceil((exposed.left() - width) / pitch_x)
+        last_col = math.floor(exposed.right() / pitch_x)
+        first_row = math.ceil((exposed.top() - height) / pitch_y)
+        last_row = math.floor(exposed.bottom() / pitch_y)
+        color = QColor(scene_color("selection"))
+        fill = QColor(color)
+        fill.setAlphaF(0.2)
+        pen = QPen(color, 3.0)
         pen.setCosmetic(True)
         painter.setPen(pen)
-        for item in paints:
-            if exposed.intersects(item.border):
-                painter.drawRect(item.border)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for block in owner._selection_blocks:
+            left, right = max(first_col, block.x1 - 1), min(last_col, block.x2 - 1)
+            top, bottom = sorted((owner._row_for_y(block.y1), owner._row_for_y(block.y2)))
+            top, bottom = max(first_row, top), min(last_row, bottom)
+            if left > right or top > bottom:
+                continue
+            if (pitch_x, pitch_y) == (width, height):
+                bounds = owner._cell_rect(left, top).united(owner._cell_rect(right, bottom))
+                painter.fillRect(bounds, fill)
+                lines = [QLineF(x * width, bounds.top(), x * width, bounds.bottom()) for x in range(left, right + 2)]
+                lines.extend(
+                    QLineF(bounds.left(), y * height, bounds.right(), y * height) for y in range(top, bottom + 2)
+                )
+                painter.drawLines(lines)
+            else:
+                # Overlapping cells have distinct edges inside neighbouring cells.
+                rects = [owner._cell_rect(x, y) for y in range(top, bottom + 1) for x in range(left, right + 1)]
+                for rect in rects:
+                    painter.fillRect(rect, fill)
+                painter.drawRects(rects)
 
 
 if TYPE_CHECKING:

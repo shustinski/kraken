@@ -24,6 +24,12 @@ def on_start_requested(presenter) -> None:
         presenter.main_window_state,
         presenter.settings_state,
     )
+    configuration_errors = getattr(getattr(presenter, 'settings_panel', None), '_configuration_errors', ())
+    if configuration_errors:
+        validation_error = '\n'.join(filter(None, (
+            validation_error,
+            *(message for _key, message in configuration_errors),
+        )))
     if validation_error:
         presenter.view.show_warning.emit(validation_error)
         presenter.message_bus.publish('logging', validation_error.replace('\n', ' | '))

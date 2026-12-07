@@ -3,14 +3,20 @@ from __future__ import annotations
 import numpy as np
 import torch
 from neuralimage.targets.dataset_hooks import (
-    maybe_build_supervision_target,
+    build_frame_supervision_target,
 )
 
 from neuralimage.model.NeuralNetwork.dataset_parts.extract_binary_single_channel import PatchSampleRequest
 
 
 class Getitem2Mixin:
-    def __getitem__(self, idx: int):
+    def raw_mask(self, idx):
+        return self._read_patch(idx, mask_only=True)
+
+    def __getitem__(self, idx):
+        return self._read_patch(idx, mask_only=False)
+
+    def _read_patch(self, idx, *, mask_only: bool):
         requested_size: tuple[int, int] | None = None
         if isinstance(idx, PatchSampleRequest):
             requested_size = tuple(int(value) for value in idx.size_xy)
@@ -36,7 +42,13 @@ class Getitem2Mixin:
             )
         image_tensor = torch.from_numpy(np.ascontiguousarray(image)).float()
         base_label_tensor = torch.from_numpy(np.ascontiguousarray(label)).float()
-        label_tensor = maybe_build_supervision_target(base_label_tensor, self._supervision_targets)
+        if mask_only:
+            return base_label_tensor
+        label_tensor = build_frame_supervision_target(
+            base_label_tensor, self._supervision_targets, self._current_frame_cutter, part,
+            frame_key=self._supervision_frame_key(frame),
+            prepared=getattr(self, '_prepared_targets', None), size_xy=requested_size,
+        )
 
         if not self._use_context_branch:
             return image_tensor, label_tensor

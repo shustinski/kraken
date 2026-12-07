@@ -64,6 +64,7 @@ def run_single_thread_recognition(
     reporter = ProgressReporter(publish=publish, total_frames=len(source_files))
     reporter.publish_started()
     _publish_memory_metrics(publish=publish, collect_memory_metrics=collect_memory_metrics)
+    next_memory_sample = perf_counter() + 1.0
     compile_fallback_checked = False
 
     shape = (colors, part_size[0], part_size[1])
@@ -201,7 +202,9 @@ def run_single_thread_recognition(
                     'save': (saved_at - predicted_at) * 1000.0,
                 },
             })
-            _publish_memory_metrics(publish=publish, collect_memory_metrics=collect_memory_metrics)
+            if perf_counter() >= next_memory_sample:
+                _publish_memory_metrics(publish=publish, collect_memory_metrics=collect_memory_metrics)
+                next_memory_sample = perf_counter() + 1.0
 
 if TYPE_CHECKING:
     from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.module_state import MemoryMetricsCollector, Publisher

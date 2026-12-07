@@ -201,12 +201,20 @@ def test_settings_panel_uses_axis_widget_and_preserves_control_aliases(qapp):
 
 def test_recognition_tab_patch_size_copy_stays_synchronized(qapp):
     panel = SettingsPanel()
+    panel.connect_internal_signals()
 
-    panel.recognition_tab_patch_size_widget.set_target_size(384, 192)
+    panel.train_patch_size_widget.set_target_size(384, 192)
+    assert not panel.recognition_tab_patch_size_widget.isEnabled()
+    assert panel.recognition_tab_patch_size_widget.target_size() == QSize(384, 192)
+    # Even a programmatic edit to the read-only copy must not change its source.
+    panel.recognition_tab_patch_size_widget.set_target_size(640, 320)
+    assert panel.recognition_tab_patch_size_widget.target_size() == QSize(384, 192)
     assert panel.recognition_patch_size_widget.target_size() == QSize(384, 192)
     assert panel.train_patch_size_widget.target_size() == QSize(384, 192)
 
-    panel.sync_patch_sizes_check_box.setChecked(False)
+    panel.recognition_custom_size_radio.click()
+    assert not panel.sync_patch_sizes_check_box.isChecked()
+    assert panel.recognition_tab_patch_size_widget.isEnabled()
     panel.recognition_tab_patch_size_widget.set_target_size(640, 320)
     assert panel.recognition_patch_size_widget.target_size() == QSize(640, 320)
     assert panel.train_patch_size_widget.target_size() == QSize(384, 192)
@@ -228,26 +236,26 @@ def test_patch_group_layout_follows_sync_and_random_modes(qapp):
     train_position = panel.patch_size_groups_layout.getItemPosition(
         panel.patch_size_groups_layout.indexOf(panel.train_patch_size_groupbox)
     )
-    recognition_position = panel.patch_size_groups_layout.getItemPosition(
-        panel.patch_size_groups_layout.indexOf(panel.recognition_patch_size_groupbox)
-    )
     assert train_position[:2] == (0, 0)
-    assert recognition_position[:2] == (0, 1)
-    assert panel.recognition_patch_size_groupbox.isHidden() is False
+    assert panel.patch_size_groups_layout.indexOf(panel.recognition_patch_size_groupbox) == -1
+    assert panel.recognition_patch_size_groupbox.isHidden()
+    assert panel.recognition_page.isAncestorOf(panel.recognition_tab_patch_size_groupbox)
+    assert panel.recognition_tab_patch_size_widget.isEnabled()
+    assert panel.recognition_custom_size_radio.isChecked()
 
     panel.random_patch_size_check_box.setChecked(True)
     train_position = panel.patch_size_groups_layout.getItemPosition(
         panel.patch_size_groups_layout.indexOf(panel.train_patch_size_groupbox)
     )
-    recognition_position = panel.patch_size_groups_layout.getItemPosition(
-        panel.patch_size_groups_layout.indexOf(panel.recognition_patch_size_groupbox)
-    )
     assert not panel.sync_patch_sizes_check_box.isChecked()
     assert not panel.sync_patch_sizes_check_box.isEnabled()
     assert panel.train_patch_size_widget.isHidden()
     assert panel.random_patch_widgets_container.isHidden() is False
-    assert train_position == (0, 0, 1, 2)
-    assert recognition_position == (1, 0, 1, 2)
+    assert train_position == (0, 0, 1, 1)
+    assert panel.patch_size_groups_layout.indexOf(panel.recognition_patch_size_groupbox) == -1
+    assert panel.recognition_patch_size_groupbox.isHidden()
+    assert not panel.recognition_linked_size_radio.isEnabled()
+    assert panel.recognition_tab_patch_size_widget.isEnabled()
 
 
 def test_settings_panel_loads_non_square_size_as_independent_dimensions(qapp):

@@ -186,14 +186,12 @@ class StepEpochSchedulerMixin:
     @staticmethod
     def _is_finite_tensor(value: Any) -> bool:
         """Return whether every tensor contained in *value* is finite."""
-        from neuralimage.model.NeuralNetwork.model_train_and_recognition import ModelTrainer
-
         if torch.is_tensor(value):
             return bool(torch.isfinite(value).all())
         if isinstance(value, Mapping):
-            return all(ModelTrainer._is_finite_tensor(item) for item in value.values())
+            return all(StepEpochSchedulerMixin._is_finite_tensor(item) for item in value.values())
         if isinstance(value, (list, tuple)):
-            return all(ModelTrainer._is_finite_tensor(item) for item in value)
+            return all(StepEpochSchedulerMixin._is_finite_tensor(item) for item in value)
         return True
 
     @staticmethod

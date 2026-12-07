@@ -14,6 +14,7 @@ from neuralimage.view.settings_panel_widgets import (
 from neuralimage.configuration import (
     SemUiField,
 )
+from neuralimage.lib.ui_texts import get_ui_language
 
 from neuralimage.view.settings_panel_parts.module_state import (
     LOSS_PRESET_FLOAT_TOLERANCE,
@@ -25,19 +26,25 @@ from neuralimage.view.settings_panel_parts.module_state import (
 
 class SyncSchedulerControlsMixin:
     def _update_card_summaries(self) -> None:
-        pre_mode = self.sem_segmentation_controls['pre_mode'].currentData() or 'none'
-        hard_mode = self.sem_segmentation_controls['hard_mode'].currentData() or 'off'
-        uncertainty_method = self.sem_segmentation_controls['uncertainty_method'].currentData() or 'off'
+        russian = get_ui_language() == 'ru'
+        controls = self.sem_segmentation_controls
         uncertainty_enabled = self.sem_segmentation_controls['uncertainty_enabled'].isChecked()
+        loss_terms = [f'{weight:g} {name}' for name, weight in self.get_loss_term_weights().items() if weight]
+        if self.topograph_enabled_check_box.isChecked() and self.topograph_loss_weight_spinbox.value() > 0:
+            loss_terms.append(f'{self.topograph_loss_weight_spinbox.value():g} Topograph')
         summaries = {
-            'preprocessing': str(pre_mode).replace('_', ' '),
-            'sampling': str(hard_mode).replace('_', ' '),
-            'architecture': self.nn_model_type.currentText(),
-            'training': f'{self.epochs_spinbox.value()} epochs',
-            'losses': self.optimizer_type.currentText(),
-            'recognition': f'batch {self.recognition_batch_spinbox.value()}',
+            'preprocessing': controls['pre_mode'].currentText(),
+            'sampling': controls['hard_mode'].currentText(),
+            'architecture': self.get_selected_model() if self._model_selector_applicable else
+                            ('Из файла модели' if russian else 'From model file'),
+            'training': ('Автоостановка' if russian else 'Early stopping') if self.early_stopping_check_box.isChecked()
+                        else ('Эпохи' if russian else 'Epochs') + f' · {self.epochs_spinbox.value()}',
+            'losses': ' + '.join(loss_terms),
+            'recognition': ('Фрагментов за проход' if russian else 'Patches per batch')
+                           + f' · {self.recognition_batch_spinbox.value()}',
             'inference_uncertainty': (
-                str(uncertainty_method).replace('_', ' ') if uncertainty_enabled else 'off'
+                controls['uncertainty_method'].currentText() if uncertainty_enabled else
+                ('Выключено' if russian else 'Off')
             ),
         }
         for key, summary in summaries.items():

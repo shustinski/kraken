@@ -97,14 +97,15 @@ SEM_UI_COMPACT_LAYOUTS: dict[str, CompactSectionLayout] = {
             _field_row('target_sdf_clip', 'target_distance_clip'),
             _field_row('target_thickness_max', 'target_border_ignore'),
             _field_row('target_cldice_iterations', 'target_distance_boundary_weight'),
-            _field_row('target_cache', 'target_cache_size'),
         )
     ),
     'geometry_targets': CompactSectionLayout(
         rows=_target_rows(GEOMETRY_TARGET_NAMES)
         + (
             _field_row('geometry_corner_sigma', 'geometry_junction_degree'),
-            _field_row('geometry_orientation_bins', 'geometry_orientation_radius'),
+            # orientation_bins remains a hidden compatibility field: targets
+            # always use two-channel axial vectors, independent of old bins.
+            _field_row('geometry_orientation_radius',),
             _field_row('geometry_border_ignore',),
         )
     ),

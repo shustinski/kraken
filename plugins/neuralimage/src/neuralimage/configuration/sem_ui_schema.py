@@ -111,11 +111,13 @@ SEM_UI_FIELDS: tuple[SemUiField, ...] = (
     _field('target_sdf_clip', ('targets', 'basic', 'sdf_clip'), 'basic_targets', 'float', 'SDF clipping distance', 32.0, 0.01, 10000.0, 1.0, 2),
     _field('target_distance_clip', ('targets', 'basic', 'distance_clip'), 'basic_targets', 'float', 'Distance clipping distance', 32.0, 0.01, 10000.0, 1.0, 2),
     _field('target_thickness_max', ('targets', 'basic', 'thickness_max'), 'basic_targets', 'float', 'Maximum local thickness', 64.0, 0.01, 10000.0, 1.0, 2),
-    _field('target_border_ignore', ('targets', 'basic', 'border_ignore'), 'basic_targets', 'int', 'Ignored crop border', 2, 0, 1024, 1),
+    _field('target_border_ignore', ('targets', 'basic', 'border_ignore'), 'basic_targets', 'int', 'Ignored frame border', 2, 0, 1024, 1),
     _field('target_cldice_iterations', ('targets', 'basic', 'cldice_iterations'), 'basic_targets', 'int', 'clDice thinning iterations', 10, 1, 1000, 1),
     _field('target_distance_boundary_weight', ('targets', 'distance_boundary_weight'), 'basic_targets', 'float', 'SDF boundary-loss weight', 0.0, 0.0, 100.0, 0.05, 3),
-    _field('target_cache', ('targets', 'cache_enabled'), 'basic_targets', 'bool', 'Cache deterministic targets', False),
-    _field('target_cache_size', ('targets', 'cache_size'), 'basic_targets', 'int', 'Target cache entries', 256, 1, 1000000, 1),
+    # Round-trip existing settings. Full-frame training manages its own storage.
+    _field('target_precompute', ('targets', 'precompute_to_disk'), 'basic_targets', 'bool', 'Legacy patch preparation', False),
+    _field('target_cache', ('targets', 'cache_enabled'), 'basic_targets', 'bool', 'Legacy patch cache', False),
+    _field('target_cache_size', ('targets', 'cache_size'), 'basic_targets', 'int', 'Legacy patch cache size', 256, 1, 1000000, 1),
     *tuple(_field(f'target_{name}', ('targets', 'geometry', name), 'geometry_targets', 'bool', name.replace('_', ' ').title(), False) for name in GEOMETRY_TARGET_NAMES),
     _field('geometry_corner_sigma', ('targets', 'geometry', 'corner_sigma'), 'geometry_targets', 'float', 'Corner heatmap sigma', 1.5, 0.01, 100.0, 0.1, 2),
     _field('geometry_junction_degree', ('targets', 'geometry', 'junction_min_degree'), 'geometry_targets', 'int', 'Minimum junction degree', 3, 3, 8, 1),
@@ -248,27 +250,25 @@ SEM_UI_LABELS_RU = {
     'aug_gain_strength': 'Сила поля усиления',
     'target_boundary': 'Граница',
     'target_skeleton': 'Скелет',
-    'target_sdf': 'Знаковое поле расстояний (SDF)',
-    'target_distance_transform': 'Преобразование расстояний',
-    'target_thickness': 'Локальная толщина',
-    'target_vertex': 'Вершины полигонов',
-    'target_corner': 'Тепловая карта углов',
-    'target_endpoint': 'Концевые точки',
-    'target_junction': 'T/X/Y-пересечения',
-    'target_orientation': 'Поле ориентации',
-    'target_tangent': 'Касательная центральной линии',
+    'target_sdf': 'Поле расстояний',
+    'target_distance_transform': 'Расстояние до фона',
+    'target_thickness': 'Толщина',
+    'target_vertex': 'Вершины',
+    'target_corner': 'Углы',
+    'target_endpoint': 'Концы',
+    'target_junction': 'Развилки',
+    'target_orientation': 'Ориентация',
+    'target_tangent': 'Касательная',
     'target_curvature': 'Кривизна',
-    'target_topology': 'Топологические критические линии',
+    'target_topology': 'Связность',
     'target_boundary_kernel': 'Ядро карты границ',
     'target_skeleton_iterations': 'Итерации thinning (0 = до сходимости)',
     'target_sdf_clip': 'Ограничение расстояния SDF',
     'target_distance_clip': 'Ограничение distance transform',
     'target_thickness_max': 'Максимальная локальная толщина',
-    'target_border_ignore': 'Игнорируемая граница кропа',
+    'target_border_ignore': 'Игнорируемая граница кадра',
     'target_cldice_iterations': 'Итерации thinning для clDice',
     'target_distance_boundary_weight': 'Вес SDF boundary loss',
-    'target_cache': 'Кэшировать детерминированные цели',
-    'target_cache_size': 'Размер кэша целей',
     'geometry_corner_sigma': 'Сигма тепловой карты углов',
     'geometry_junction_degree': 'Минимальная степень пересечения',
     'geometry_orientation_bins': 'Бины ориентации (0 = вектор)',
@@ -363,7 +363,26 @@ def sem_ui_section_help(section: str, language: str) -> str:
     return descriptions.get(section, '')
 
 
+_PREDICTION_HELP_RU = {
+    'target_boundary': 'Выделяет полосу вдоль контура объекта, где маска граничит с фоном.',
+    'target_skeleton': 'Показывает центральные линии объекта после утончения маски.',
+    'target_sdf': 'Знаковое поле расстояний (SDF). Величина показывает расстояние до границы; знак положительный внутри объекта и отрицательный снаружи.',
+    'target_distance_transform': 'Для каждой точки внутри объекта показывает расстояние до ближайшего пикселя фона. На фоне значение равно нулю.',
+    'target_thickness': 'Оценивает местную ширину объекта по диаметру вписанной окружности на его центральной линии.',
+    'target_vertex': 'Отмечает вершины многоугольника, которым аппроксимирован контур объекта.',
+    'target_corner': 'Выделяет окрестности углов контура на тепловой карте.',
+    'target_endpoint': 'Отмечает точки, в которых заканчивается ветвь скелета объекта.',
+    'target_junction': 'Отмечает узлы скелета, в которых сходятся несколько ветвей, включая T-, Y- и X-образные соединения.',
+    'target_orientation': 'Показывает местное направление объекта по ближайшей центральной линии.',
+    'target_tangent': 'Показывает направление вдоль самой центральной линии в каждой её точке.',
+    'target_curvature': 'Показывает, насколько резко изгибается центральная линия.',
+    'target_topology': 'Предсказывает две карты: скелет объекта и скелет фона. Вместе они описывают соединения и промежутки между объектами.',
+}
+
+
 def sem_ui_field_help(field: SemUiField, language: str) -> str:
+    if str(language).startswith('ru') and field.key in _PREDICTION_HELP_RU:
+        return _PREDICTION_HELP_RU[field.key]
     if field.key == 'pre_mode':
         if str(language).startswith('ru'):
             return (
@@ -433,6 +452,15 @@ def sem_config_to_form_values(payload: Mapping[str, Any] | None) -> dict[str, An
 
 
 def sem_config_from_form_values(values: Mapping[str, Any], *, preset: str | None = None) -> dict[str, Any]:
+    raw = sem_config_snapshot_from_form_values(values, preset=preset)
+    config = build_sem_segmentation_config(raw)
+    if config.to_dict() == SemSegmentationConfig().to_dict():
+        return {}
+    return config.to_dict()
+
+
+def sem_config_snapshot_from_form_values(values: Mapping[str, Any], *, preset: str | None = None) -> dict[str, Any]:
+    """Preserve editable values without validating inactive sections."""
     raw = SemSegmentationConfig().to_dict()
     resolved_preset = str(preset or values.get('sem_preset') or 'custom').strip() or 'custom'
     raw['preset'] = resolved_preset
@@ -457,12 +485,16 @@ def sem_config_from_form_values(values: Mapping[str, Any], *, preset: str | None
     raw['targets']['auxiliary_head_weights'] = {
         name: weight
         for name, weight in resolved_weights.items()
-        if weight > 0.0
+        if weight >= 0.0
     }
-    config = build_sem_segmentation_config(raw)
-    if config.to_dict() == SemSegmentationConfig().to_dict():
-        return {}
-    return config.to_dict()
+    return raw
+
+
+def sem_form_values_from_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Restore a version 2 editor snapshot, including temporarily invalid values."""
+    if payload.get('version', 1) != 2:
+        return sem_config_to_form_values(payload)
+    return {field.form_name: _read_path(payload, field.path, field.default) for field in SEM_UI_FIELDS}
 
 
 def fields_for_section(section: str) -> tuple[SemUiField, ...]:

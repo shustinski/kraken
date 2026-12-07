@@ -7,6 +7,13 @@ from neuralimage.lib.images_parts.build_enabled_transform_variants import _apply
 
 
 class SizedItemMixin:
+    def _slice_patch(self, matrix: np.ndarray, location: int, *, scale_variant: int = 0) -> np.ndarray:
+        """Return the label/image crop as a view, including edge anchoring."""
+        left, top, right, bottom = self._resolve_crop_coordinates(location, scale_variant=scale_variant)
+        rows = slice(top, bottom) if bottom <= self._base_h else slice(-self._sample_y, None)
+        columns = slice(left, right) if right <= self._base_w else slice(-self._sample_x, None)
+        return matrix[:, rows, columns]
+
     def _extract_patch(
         self,
         matrix: np.ndarray,
@@ -15,16 +22,7 @@ class SizedItemMixin:
         is_label: bool = False,
         scale_variant: int = 0,
     ) -> np.ndarray:
-        left, top, right, bottom = self._resolve_crop_coordinates(location, scale_variant=scale_variant)
-
-        if right <= self._base_w and bottom <= self._base_h:
-            patch = matrix[:, top:bottom, left:right].copy()
-        elif right > self._base_w and bottom > self._base_h:
-            patch = matrix[:, -self._sample_y:, -self._sample_x:].copy()
-        elif right > self._base_w:
-            patch = matrix[:, top:bottom, -self._sample_x:].copy()
-        else:
-            patch = matrix[:, -self._sample_y:, left:right].copy()
+        patch = self._slice_patch(matrix, location, scale_variant=scale_variant).copy()
 
         if patch.shape[1] != self._sample_y or patch.shape[2] != self._sample_x:
             resample = Image.Resampling.NEAREST if is_label else Image.Resampling.BILINEAR
@@ -145,10 +143,6 @@ class SizedItemMixin:
         if width <= 0 or height <= 0:
             raise ValueError('requested patch size must be positive')
         _location, transform_variant, _scale_variant, augmentation_variant = self._decode_part_index(item)
-        geometry = self.resolve_part_geometry(item)
-        base_left, base_top, base_right, base_bottom = (
-            int(value) for value in geometry['coords_px']
-        )
         image_source = self.resolve_transformed_image_matrix(item)
         label_source = (
             self.label_matrix
@@ -156,14 +150,7 @@ class SizedItemMixin:
             else _apply_transform_variant(self.label_matrix, transform_variant)
         )
         source_height, source_width = int(image_source.shape[-2]), int(image_source.shape[-1])
-        bounds = self._centered_bounds(
-            center_x=(base_left + base_right) / 2.0,
-            center_y=(base_top + base_bottom) / 2.0,
-            width=width,
-            height=height,
-            source_width=source_width,
-            source_height=source_height,
-        )
+        bounds = self._sized_item_bounds(item, size_xy=(width, height))
         left, top, right, bottom = bounds
         clipped_right = min(source_width, right)
         clipped_bottom = min(source_height, bottom)
@@ -183,3 +170,100 @@ class SizedItemMixin:
         if self._augmentation_variant_count > 0 and augmentation_variant > 0:
             image = self._apply_additional_augmentation(image)
         return image, label, bounds
+
+    def _sized_item_bounds(self, item: int, *, size_xy: tuple[int, int]) -> tuple[int, int, int, int]:
+        geometry = self.resolve_part_geometry(item)
+        left, top, right, bottom = (int(value) for value in geometry["coords_px"])
+        source_height, source_width = (int(value) for value in geometry["source_size_hw"])
+        return self._centered_bounds(
+            center_x=(left + right) / 2.0,
+            center_y=(top + bottom) / 2.0,
+            width=size_xy[0],
+            height=size_xy[1],
+            source_width=source_width,
+            source_height=source_height,
+        )
+
+    def crop_target_map(
+        self,
+        name: str,
+        array: np.ndarray,
+        item: int,
+        *,
+        size_xy: tuple[int, int] | None = None,
+    ) -> np.ndarray:
+        """Crop a full-frame HW/HWC supervision map with the label geometry.
+
+        Frame views (including mmap-backed rotated views) are sliced before any
+        allocation. Floating-point maps never pass through the image uint8
+        conversion, which would clip signed fields and quantize scalar targets.
+        """
+        source = np.asarray(array)
+        if (
+            source.ndim not in (2, 3)
+            or source.shape[:2] != (self._base_h, self._base_w)
+            or (source.ndim == 3 and source.shape[2] == 0)
+        ):
+            raise ValueError("target map must be HW or HWC in the original cutter frame")
+        axial = name in {"orientation", "tangent"}
+        if axial and (source.ndim != 3 or source.shape[2] != 2):
+            raise ValueError("axial target map must have two channels")
+        matrix = source[None] if source.ndim == 2 else np.moveaxis(source, -1, 0)
+        location, variant, scale_variant, _augmentation_variant = self._decode_part_index(item)
+        if size_xy is None:
+            patch = self._slice_patch(matrix, location, scale_variant=scale_variant)
+            output_size = (self._sample_x, self._sample_y)
+        else:
+            output_size = tuple(int(value) for value in size_xy)
+            if min(output_size) <= 0:
+                raise ValueError("requested patch size must be positive")
+            # Unlike _apply_transform_variant these operations retain mmap views.
+            if variant == "rotate_180":
+                matrix = matrix[:, ::-1, ::-1]
+            elif variant in {"rotate_90", "rotate_270"}:
+                matrix = np.rot90(matrix, k=1 if variant == "rotate_90" else -1, axes=(1, 2))
+            elif variant == "flip_x":
+                matrix = matrix[:, ::-1, :]
+            elif variant == "flip_y":
+                matrix = matrix[:, :, ::-1]
+            left, top, right, bottom = self._sized_item_bounds(item, size_xy=output_size)
+            patch = matrix[:, top:bottom, left:right]
+        source_h, source_w = patch.shape[-2:]
+        patch = patch.astype(np.float32, copy=True)
+        if axial and size_xy is not None:
+            self._transform_axial_components(patch, variant)
+        if (source_w, source_h) != output_size:
+            binary = name.endswith("__valid") or name in {
+                "boundary",
+                "skeleton",
+                "vertex",
+                "endpoint",
+                "junction",
+                "topology",
+            }
+            resample = Image.Resampling.NEAREST if binary else Image.Resampling.BILINEAR
+            patch = np.stack(
+                [np.asarray(Image.fromarray(plane).resize(output_size, resample=resample)) for plane in patch]
+            )
+            if axial:
+                scale_x, scale_y = output_size[0] / source_w, output_size[1] / source_h
+                if scale_x != scale_y:
+                    magnitude = np.hypot(patch[0], patch[1])
+                    angle = 0.5 * np.arctan2(patch[1], patch[0])
+                    angle = np.arctan2(scale_y * np.sin(angle), scale_x * np.cos(angle))
+                    patch[0] = magnitude * np.cos(2.0 * angle)
+                    patch[1] = magnitude * np.sin(2.0 * angle)
+        if size_xy is None:
+            patch = _apply_transform_variant(patch, variant)
+            if axial:
+                self._transform_axial_components(patch, variant)
+        result = patch[0] if source.ndim == 2 else np.moveaxis(patch, 0, -1)
+        return np.ascontiguousarray(result)
+
+    @staticmethod
+    def _transform_axial_components(patch: np.ndarray, variant: str) -> None:
+        """Transform (cos(2 theta), sin(2 theta)), not ordinary vector channels."""
+        if variant in {"rotate_90", "rotate_270"}:
+            patch *= -1.0
+        elif variant in {"flip_x", "flip_y"}:
+            patch[1] *= -1.0

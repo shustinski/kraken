@@ -7,6 +7,7 @@ from neuralimage.view.settings_panel_widgets import (
 
 class SyncPatchSizeLayoutMixin:
     def _sync_patch_size_layout(self, *, random_enabled: bool, patch_sync: bool) -> None:
+        del patch_sync  # The source choice is displayed only on Recognition.
         self.patch_size_groups_layout.removeWidget(self.train_patch_size_groupbox)
         self.patch_size_groups_layout.removeWidget(self.recognition_patch_size_groupbox)
 
@@ -14,19 +15,11 @@ class SyncPatchSizeLayoutMixin:
         self.random_patch_widgets_container.setVisible(random_enabled)
         self.train_patch_size_groupbox.setVisible(self._training_controls_applicable)
 
-        show_recognition = self._recognition_controls_applicable and (random_enabled or not patch_sync)
-        self.recognition_patch_size_groupbox.setVisible(show_recognition)
-
-        if random_enabled:
-            self.patch_size_groups_layout.addWidget(self.train_patch_size_groupbox, 0, 0, 1, 2)
-            if show_recognition:
-                self.patch_size_groups_layout.addWidget(self.recognition_patch_size_groupbox, 1, 0, 1, 2)
-        else:
-            self.patch_size_groups_layout.addWidget(self.train_patch_size_groupbox, 0, 0)
-            if show_recognition:
-                self.patch_size_groups_layout.addWidget(self.recognition_patch_size_groupbox, 0, 1)
+        # The primary control remains a configuration adapter. Recognition owns
+        # the only visible editor, including independent-size configurations.
+        self.recognition_patch_size_groupbox.hide()
+        self.patch_size_groups_layout.addWidget(self.train_patch_size_groupbox, 0, 0)
         self.patch_size_groups_layout.setColumnStretch(0, 1)
-        self.patch_size_groups_layout.setColumnStretch(1, 1)
 
     def _sync_rare_patch_oversampling_controls(self, _enabled: bool | None = None) -> None:
         online_mode_enabled = self._training_controls_applicable

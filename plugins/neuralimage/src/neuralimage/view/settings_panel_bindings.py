@@ -110,6 +110,7 @@ def connect_settings_panel_signals(panel: Any) -> None:
             panel.recognition_postprocess_kernel_size_spinbox.valueChanged,
             panel.multi_gpu_mode_combo.currentIndexChanged,
             panel.sync_patch_sizes_check_box.toggled,
+            panel.overlap_spinbox.valueChanged,
             panel.torch_compile_check_box.toggled,
             panel.warmup_check_box.toggled,
             panel.warmup_epochs_spinbox.valueChanged,

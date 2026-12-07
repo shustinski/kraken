@@ -7,6 +7,17 @@ from neuralimage.augmentations import (
 
 class RefreshPreviewMixin:
     def _refresh_preview(self) -> None:
+        try:
+            self._refresh_preview_content()
+        except (ValueError, OSError) as error:
+            self.image_preview.clear()
+            self.label_preview.clear()
+            self.status_label.setText(str(error))
+            self.prev_button.setEnabled(False)
+            self.next_button.setEnabled(False)
+            self.resample_button.setEnabled(False)
+
+    def _refresh_preview_content(self) -> None:
         synthetic_enabled = self._panel.synthetic_defect_generator_check_box.isChecked()
         if not synthetic_enabled:
             self._rebuild_frame_plan()

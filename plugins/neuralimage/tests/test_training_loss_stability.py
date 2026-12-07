@@ -752,3 +752,15 @@ def test_update_loss_aware_sampling_distributes_mixup_loss_to_both_sources():
     assert bool(torch.allclose(sampler.calls[0][1], torch.tensor([1.5, 1.0], dtype=torch.float32)))
     assert bool(torch.equal(sampler.calls[1][0], torch.tensor([3, 4], dtype=torch.long)))
     assert bool(torch.allclose(sampler.calls[1][1], torch.tensor([0.5, 3.0], dtype=torch.float32)))
+
+@pytest.mark.parametrize(('epochs', 'mode', 'expected'), [(3, 'auto', False), (4, 'auto', True), (1, '1', True), (20, '0', False)])
+def test_cudnn_benchmark_for_fixed_batches(monkeypatch, epochs, mode, expected):
+    trainer = TrainerProcess.__new__(TrainerProcess)
+    trainer._epochs = epochs
+    trainer._train_dataloader = list(range(18))
+    trainer._bus = _StubBus()
+    trainer._try_compile_model = lambda **kwargs: None
+    monkeypatch.setenv('NEURALIMAGE_CUDNN_BENCHMARK', mode)
+    monkeypatch.setattr(torch.backends.cudnn, 'benchmark', False)
+    trainer._prepare_training_device(torch.device('cuda'), is_main_process=True, distributed=False)
+    assert torch.backends.cudnn.benchmark is expected

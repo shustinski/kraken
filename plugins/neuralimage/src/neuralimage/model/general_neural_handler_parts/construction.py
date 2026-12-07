@@ -76,7 +76,16 @@ class ConstructionMixin:
         model, model_save_path = self._resolve_training_model()
         if self._need_stop:
             return
-        self._start_training(model, model_save_path)
+        from neuralimage.targets.prepared_maps import prepared_training_targets
+
+        with prepared_training_targets(
+            self.train_loader, self.val_loader, self.control_loader,
+            lambda message: self.message_bus.publish('logging', message),
+            lambda: self._need_stop,
+        ):
+            if self._need_stop:
+                return
+            self._start_training(model, model_save_path)
 
         if self._need_stop or self._training_failed or self.work_mode in (WorkMode.train_only, WorkMode.continue_training):
             return

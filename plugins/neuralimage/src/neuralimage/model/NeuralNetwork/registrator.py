@@ -63,6 +63,11 @@ _MODEL_CATALOG: Dict[str, tuple[str, ModelType]] = {
     'Mask2Former Swin L': ('transformer_segmentation', ModelType.experimental),
 }
 
+# UI capability checks must remain importable without Torch. Constructor
+# compatibility is tested against this catalog and checked again at model creation.
+CONTEXT_MODEL_NAMES = frozenset({'FrameUnet', 'quasi_dual_scale_unet', 'UNetWithContextBranch'})
+AUXILIARY_PREDICTION_MODEL_NAMES = CONTEXT_MODEL_NAMES
+
 
 def _normalize_model_type(value: ModelType | str | None) -> ModelType:
     if isinstance(value, ModelType):

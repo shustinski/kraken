@@ -18,6 +18,7 @@ from neuralimage.view.settings_panel_i18n_parts.apply_description_tooltips impor
 )
 
 def _apply_settings_panel_texts_section_5(panel, descriptions, labels_map, t):
+    panel._apply_data_recognition_texts()
     panel.recognition_tta_check_box.setToolTip(
         str(
             t.get(
@@ -196,5 +197,7 @@ def _apply_settings_panel_texts_section_5(panel, descriptions, labels_map, t):
         panel.set_color_mode_items([(str(v), str(v)) for v in color_modes])
     apply_description_tooltips(panel, descriptions, labels_map)
     panel._sync_validation_path_labels()
+    panel._sync_model_editor()
+    panel._sync_early_stopping_controls(panel.early_stopping_check_box.isChecked())
     if hasattr(panel, '_rebuild_settings_registry') and hasattr(panel, 'settings_search_model'):
         panel._rebuild_settings_registry()

@@ -56,7 +56,13 @@ class ShutdownMixin:
     def _on_stop_requested(self):
         task_flow.on_stop_requested(self)
 
+    def _release_local_preview(self) -> None:
+        session = getattr(self, "_local_preview_session", None)
+        if session is not None:
+            session.close()
+
     def _on_release_memory_requested(self):
+        self._release_local_preview()
         gc.collect()
         self.message_bus.publish('logging', 'Выполнена очистка памяти Python.')
 
@@ -186,6 +192,7 @@ class ShutdownMixin:
         task_flow.start_next_task_if_possible(self)
 
     def _start_task(self, task: QueuedTask):
+        self._release_local_preview()
         task_flow.start_task(
             self,
             task,
@@ -214,6 +221,7 @@ class ShutdownMixin:
     def shutdown(self, *, wait_ms: int = 15000) -> None:
         if self._shutdown_complete:
             return
+        self._release_local_preview()
         self._shutdown_requested = True
         self._shutdown_complete = True
 

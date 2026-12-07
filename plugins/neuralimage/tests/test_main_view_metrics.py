@@ -1,12 +1,11 @@
 import pytest
-from pathlib import Path
 import numpy as np
 
 pytest.importorskip('PyQt6')
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFontMetrics
-from PyQt6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QScrollArea, QWidget
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QWidget
 
 from neuralimage.UI.clickable_label import ClickableLabel
 from neuralimage.lib.logging_policy import MAX_LOG_MESSAGES
@@ -136,13 +135,13 @@ def test_main_view_keeps_sample_count_label_hidden(qapp):
     assert "42" in view.sample_count_top_label.text()
 
 
-def test_main_view_wraps_central_content_in_scroll_area(qapp):
+def test_main_view_keeps_navigation_fixed_and_scrolls_settings_pages(qapp):
     view = MainView(QWidget())
 
     central_widget = view.centralWidget()
 
-    assert isinstance(central_widget, QScrollArea)
-    assert central_widget.widget() is view._central_content
+    assert central_widget is view._central_content
+    assert central_widget.isAncestorOf(view.workflow_steps)
 
 
 def test_clickable_label_does_not_force_window_width(qapp):
@@ -221,7 +220,7 @@ def test_main_view_recognition_speed_label_updates_and_resets(qapp, monkeypatch)
     view._switch_start_stop(True)
     assert "—" in view.recognition_speed_label.text()
 
-def test_main_view_progress_group_is_not_part_of_central_layout(qapp):
+def test_main_view_progress_group_is_part_of_run_stage(qapp):
     view = MainView(QWidget())
     view.connect_internal_signals()
 
@@ -229,7 +228,12 @@ def test_main_view_progress_group_is_not_part_of_central_layout(qapp):
     view.metrics_message.emit({'type': 'train_batch_progress', 'current': 2, 'total': 8})
 
     assert view.main_grid.indexOf(view.progress_group) == -1
-    assert view.progress_group.isHidden()
+    assert view._stage_layouts['run'].indexOf(view.progress_group) >= 0
+    view.show_workflow_stage('run')
+    view.show()
+    qapp.processEvents()
+    assert view.progress_group.isVisible()
+    view.hide()
 
 
 def test_runtime_metrics_live_in_bottom_status_row_instead_of_log_text(qapp):
@@ -351,6 +355,9 @@ def test_stopped_queue_task_buttons_are_retry_up_down_remove(qapp):
 
 def test_main_view_preview_columns_align_titles_and_pixmaps(qapp):
     view = MainView(QWidget())
+    view.show_workflow_stage('run')
+    view.show()
+    qapp.processEvents()
 
     for title, preview, column in (
         (view.preview_image_title_label, view.preview_image_label, view.preview_image_column_widget),
@@ -360,11 +367,13 @@ def test_main_view_preview_columns_align_titles_and_pixmaps(qapp):
         assert column.width() == preview.width()
         assert title.alignment() & Qt.AlignmentFlag.AlignHCenter
         assert preview.alignment() & Qt.AlignmentFlag.AlignCenter
+    view.hide()
 
 
 def test_main_view_preview_columns_share_free_space_and_rescale_pixmaps(qapp, monkeypatch, tmp_path):
     monkeypatch.setenv('NEURALIMAGE_SETTINGS_DIR', str(tmp_path))
     view = MainView(QWidget())
+    view.show_workflow_stage('run')
     view.metrics_panel.hide()
     view.log_dock.hide()
     view.resize(1200, 900)
@@ -389,7 +398,7 @@ def test_main_view_preview_columns_share_free_space_and_rescale_pixmaps(qapp, mo
         assert column.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Expanding
         assert preview.minimumWidth() == 220
         assert preview.minimumHeight() == 220
-        assert preview.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Expanding
+        assert preview.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
         assert preview.width() == column.width()
 
     view._set_preview_image(view.preview_image_label, np.full((80, 400), 128, dtype=np.uint8))
@@ -424,7 +433,9 @@ def test_metrics_panel_can_be_restored_from_view_menu(qapp):
 
     metrics_action.trigger()
     qapp.processEvents()
-    assert not view.metrics_panel.isHidden()
+    assert view._current_stage == 'run'
+    assert view.monitor_tabs.currentIndex() == 1
+    assert view.monitor_tabs.currentWidget().isVisible()
 
 
 def test_main_view_file_menu_exposes_open_action(qapp):
@@ -512,8 +523,9 @@ def test_main_view_simple_mode_hides_docks_and_shows_presets(qapp):
 
     assert view.current_ui_mode() == 'advanced'
     assert not view.simple_workflows_group.isVisible()
-    assert not view.metrics_panel.isHidden()
-    assert not view.log_dock.isHidden()
+    view.show_workflow_stage('run')
+    assert view.monitor_tabs.isVisible()
+    assert view.monitor_tabs.count() == 3
     assert not view.model_path.isHidden()
     assert view.le_epochs.isHidden()
 

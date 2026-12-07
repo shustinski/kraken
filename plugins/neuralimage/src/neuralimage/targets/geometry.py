@@ -147,8 +147,12 @@ def generate_orientation_field(mask: np.ndarray, *, bins: int = 0, radius: int =
     binary = _to_binary_mask(mask)
     skeleton = (generate_skeleton_map(binary) > 0.5).astype(np.uint8)
     tangent = _local_axial_tangent(skeleton, radius=radius)
+    return _propagate_orientation(binary, skeleton, tangent)
+
+
+def _propagate_orientation(binary: np.ndarray, skeleton: np.ndarray, tangent: np.ndarray) -> np.ndarray:
     if not bool(skeleton.any()):
-        return tangent
+        return tangent.copy()
     nearest_indices = distance_transform_edt(
         skeleton == 0,
         return_distances=False,

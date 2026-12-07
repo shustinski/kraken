@@ -31,3 +31,6 @@ def apply_settings_panel_texts(panel: Any) -> None:
     _apply_settings_panel_texts_section_3(panel, descriptions, labels_map, pcb_break_weight_key, pcb_defects_max_count_key, pcb_excess_copper_weight_key, pcb_misalignment_weight_key, pcb_missing_copper_weight_key, pcb_pinhole_weight_key, pcb_short_weight_key, pcb_spurious_copper_weight_key, pcb_via_weight_key, rare_patch_oversampling_factor_key, recognition_postprocess_kernel_size_key, recognition_threshold_key, t, validation_image_path_key, validation_label_path_key, validation_source_key)
     _apply_settings_panel_texts_section_4(panel, t)
     _apply_settings_panel_texts_section_5(panel, descriptions, labels_map, t)
+    from neuralimage.view.predictions_help import translate_predictions_help
+
+    translate_predictions_help(panel)

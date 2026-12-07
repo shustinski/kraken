@@ -118,33 +118,43 @@ class BuildFrameCutterMixin:
     def _frame_seed(self, frame_index: int) -> int:
         return hash((self._epoch_index, frame_index, len(self.samples))) & 0xFFFFFFFF
 
-    def _build_frame_cutter(self, frame_index: int, *, shuffle: bool) -> SampleFastCutter:
+    def _prepare_frame_matrices(self, frame_index: int):
         _image_path, prepared_image, prepared_label, prepared_rare_mask = self._prepare_frame_images(frame_index)
+        image_matrix = image_to_channel_first_float01(prepared_image, self.colors)
+        label_matrix = SampleFastCutter.get_matrix_from_image(prepared_label, 1)
+        image_matrix, label_matrix = _apply_binary_tech_augmentation_to_pair(
+            image_matrix,
+            label_matrix,
+            self._tech_augmentor,
+            binary_tolerance=self._tech_aug_binary_tolerance,
+        )
+        if self._apply_train_only_transforms:
+            image_matrix, label_matrix = apply_dataset_sem_augmentation(
+                image_matrix,
+                label_matrix,
+                self._sem_augmentation,
+            )
+        # Deterministic SEM preprocessing is frame-scoped so local patches
+        # and every context view are sampled from the identical signal.
+        image_matrix = apply_dataset_preprocessing(image_matrix, self._preprocessing)
+        if self._full_frame_pcb_supervision():
+            image_matrix, defect_mask, augmented_mask = self._defect_augmentor(
+                image_matrix, label_matrix, seed=self._sample_seed(frame_index, 0),
+                return_augmented_mask=True,
+            )
+            label_matrix = defect_mask if self._use_defect_mask_as_label else augmented_mask
+        rare_mask_matrix = None
+        if prepared_rare_mask is not None:
+            rare_mask_matrix = SampleFastCutter.get_matrix_from_image(prepared_rare_mask, 1)
+        return image_matrix, label_matrix, rare_mask_matrix
+
+    def _build_frame_cutter(self, frame_index: int, *, shuffle: bool) -> SampleFastCutter:
         random_state = random.getstate()
         np_random_state = np.random.get_state()
         random.seed(self._frame_seed(frame_index))
         try:
             np.random.seed(self._frame_seed(frame_index))
-            image_matrix = image_to_channel_first_float01(prepared_image, self.colors)
-            label_matrix = SampleFastCutter.get_matrix_from_image(prepared_label, 1)
-            image_matrix, label_matrix = _apply_binary_tech_augmentation_to_pair(
-                image_matrix,
-                label_matrix,
-                self._tech_augmentor,
-                binary_tolerance=self._tech_aug_binary_tolerance,
-            )
-            if self._apply_train_only_transforms:
-                image_matrix, label_matrix = apply_dataset_sem_augmentation(
-                    image_matrix,
-                    label_matrix,
-                    self._sem_augmentation,
-                )
-            # Deterministic SEM preprocessing is frame-scoped so local patches
-            # and every context view are sampled from the identical signal.
-            image_matrix = apply_dataset_preprocessing(image_matrix, self._preprocessing)
-            rare_mask_matrix = None
-            if prepared_rare_mask is not None:
-                rare_mask_matrix = SampleFastCutter.get_matrix_from_image(prepared_rare_mask, 1)
+            image_matrix, label_matrix, rare_mask_matrix = self._prepare_frame_matrices(frame_index)
             return SampleFastCutter(
                 (image_matrix, label_matrix),
                 self._cut_settings,
@@ -156,6 +166,28 @@ class BuildFrameCutterMixin:
         finally:
             random.setstate(random_state)
             np.random.set_state(np_random_state)
+
+    def _full_frame_pcb_supervision(self) -> bool:
+        return bool(self._defect_augmentor is not None and self._supervision_targets
+                    and self._supervision_targets.any_enabled())
+
+    def _supervision_epoch_dependent(self) -> bool:
+        return self._tech_augmentor is not None or self._full_frame_pcb_supervision()
+
+    def _supervision_frame_key(self, frame_index: int) -> str:
+        image_path, label_path = self.samples[frame_index]
+        key = f'{image_path}::{label_path}'
+        if self._supervision_epoch_dependent():
+            key += f'::epoch={self._epoch_index}::frame={frame_index}'
+        return key
+
+    def _supervision_frame_sources(self):
+        from neuralimage.model.NeuralNetwork.dataset_parts.getitem import _seeded_patch
+
+        for frame_index in range(len(self.samples)):
+            with _seeded_patch(self._frame_seed(frame_index)):
+                _image, label, _rare = self._prepare_frame_matrices(frame_index)
+            yield self._supervision_frame_key(frame_index), label[0]
 
     def _calculate_frame_len(self, frame_index: int) -> int:
         if self._skip_uniform_labels or self._rare_patch_oversampling_enabled:

@@ -1,7 +1,11 @@
 """dataset: getitem."""
 from __future__ import annotations
+from contextlib import contextmanager
+import random
+
+import numpy as np
 from neuralimage.targets.dataset_hooks import (
-    maybe_build_supervision_target,
+    build_frame_supervision_target,
 )
 
 from neuralimage.model.NeuralNetwork.dataset_parts.extract_binary_single_channel import PatchSampleRequest
@@ -9,8 +13,26 @@ from neuralimage.model.NeuralNetwork.dataset_parts.extract_binary_single_channel
 from neuralimage.model.NeuralNetwork.dataset_parts.index_in_list import index_in_list
 
 
+@contextmanager
+def _seeded_patch(seed: int):
+    python_state, numpy_state = random.getstate(), np.random.get_state()
+    random.seed(seed)
+    np.random.seed(seed)
+    try:
+        yield
+    finally:
+        random.setstate(python_state)
+        np.random.set_state(numpy_state)
+
+
 class GetitemMixin:
+    def raw_mask(self, index):
+        return self._read_patch(index, mask_only=True)
+
     def __getitem__(self, index):
+        return self._read_patch(index, mask_only=False)
+
+    def _read_patch(self, index, *, mask_only: bool):
         requested_size: tuple[int, int] | None = None
         if isinstance(index, PatchSampleRequest):
             requested_size = tuple(int(value) for value in index.size_xy)
@@ -32,13 +54,18 @@ class GetitemMixin:
                 part,
                 size_xy=requested_size,
             )
-        image, label, augmented_local_image = self._apply_pcb_defects(
-            image,
-            label,
-            frame=frame,
-            part=part,
+        augmented_local_image = None
+        if not self._full_frame_pcb_supervision():
+            image, label, augmented_local_image = self._apply_pcb_defects(
+                image, label, frame=frame, part=part,
+            )
+        if mask_only:
+            return label
+        label = build_frame_supervision_target(
+            label, self._supervision_targets, self._current_image_cutter, part,
+            frame_key=self._supervision_frame_key(frame),
+            prepared=getattr(self, '_prepared_targets', None), size_xy=requested_size,
         )
-        label = maybe_build_supervision_target(label, self._supervision_targets)
         if not self._use_context_branch:
             return image, label
         patch_metadata = self._build_patch_metadata(

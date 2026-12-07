@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 from collections.abc import Callable
 from contextlib import nullcontext
 from typing import Any, ContextManager
+import os
 import torch
 from neuralimage.lib.data_interfaces import (
     MixedPrecisionMode,
@@ -48,7 +49,17 @@ class LogLossConfigurationMixin:
     def _prepare_training_device(self, device: torch.device, *, is_main_process: bool, distributed: bool) -> None:
         if device.type == 'cuda':
             variable_patch_sizes = self._uses_variable_patch_sizes()
-            torch.backends.cudnn.benchmark = not variable_patch_sizes
+            benchmark = False
+            if not variable_patch_sizes:
+                mode = os.environ.get('NEURALIMAGE_CUDNN_BENCHMARK', 'auto').strip().lower()
+                if mode not in {'0', '1', 'auto'}:
+                    raise ValueError('NEURALIMAGE_CUDNN_BENCHMARK must be 0, 1, or auto.')
+                # The measured 54-batch run finished sooner without algorithm search.
+                batches = self._safe_loader_len(self._train_dataloader) * self._epochs
+                benchmark = mode == '1' or (mode == 'auto' and (batches <= 0 or batches > 54))
+                if not benchmark and is_main_process:
+                    self._bus.put(['logging', f'cuDNN benchmark disabled ({mode}, {batches} planned batches).'])
+            torch.backends.cudnn.benchmark = benchmark
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
             if variable_patch_sizes and is_main_process:

@@ -187,8 +187,13 @@ class BuildDistributedLoaderMixin:
             self._configure_ddp_dataloaders(rank=rank, world_size=world_size)
 
             self._model.to(device)
+            # A resumed model can contain more heads than the new task uses.
+            weights = self._resolved_auxiliary_head_weights()
+            unused_heads = not self._confidence_training_enabled() or any(
+                weights.get(name, 0.0) == 0.0 for name in getattr(self._model, 'supervision_heads', ())
+            )
             self._try_compile_model(is_main_process=(rank == 0), device=device)
-            self._model = DDP(self._model, device_ids=[rank], output_device=rank)
+            self._model = DDP(self._model, device_ids=[rank], output_device=rank, find_unused_parameters=unused_heads)
             self._run_impl(device=device, rank=rank, world_size=world_size, distributed=True)
         finally:
             dist.destroy_process_group()

@@ -8,6 +8,7 @@ from neuralimage.view.settings_panel_widgets import (
 class SyncSemSegmentationControlsMixin:
     def _sync_sem_segmentation_controls(self) -> None:
         controls = self.sem_segmentation_controls
+        static_weights = controls['loss_strategy'].currentData() == 'static'
 
         def _set_sem_visible(key: str, visible: bool) -> None:
             control = controls.get(key)
@@ -26,7 +27,7 @@ class SyncSemSegmentationControlsMixin:
             enabled_control = controls.get(f'target_{target_name}')
             weight_control = controls.get(f'weight_{target_name}')
             if enabled_control is not None and weight_control is not None:
-                weight_control.setEnabled(bool(enabled_control.isChecked()))
+                weight_control.setEnabled(static_weights and enabled_control.isChecked())
 
         sdf_control = controls.get('target_sdf')
         distance_boundary_weight = controls.get('target_distance_boundary_weight')
@@ -69,7 +70,7 @@ class SyncSemSegmentationControlsMixin:
                 _set_sem_visible(child_key, enabled)
 
         confidence_enabled = bool(controls['confidence_training_enabled'].isChecked())
-        controls['confidence_training_loss_weight'].setEnabled(confidence_enabled)
+        controls['confidence_training_loss_weight'].setEnabled(static_weights and confidence_enabled)
         _set_sem_visible('confidence_training_loss_weight', confidence_enabled)
 
         uncertainty_enabled = bool(controls['uncertainty_enabled'].isChecked())
@@ -94,3 +95,4 @@ class SyncSemSegmentationControlsMixin:
                     control.setEnabled(enabled)
                     _set_sem_visible(key, enabled)
         self._sync_legacy_uncertainty_adapters_from_sem()
+        self._sync_model_editor()

@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -175,7 +176,7 @@ class SemConfigSectionEditor(QWidget):
     @staticmethod
     def control_value(field: SemUiField, control: QWidget) -> Any:
         del field
-        if isinstance(control, QCheckBox):
+        if isinstance(control, (QCheckBox, QGroupBox)):
             return bool(control.isChecked())
         if isinstance(control, (QSpinBox, QDoubleSpinBox)):
             return control.value()
@@ -187,7 +188,7 @@ class SemConfigSectionEditor(QWidget):
 
     @staticmethod
     def set_control_value(field: SemUiField, control: QWidget, value: Any) -> None:
-        if isinstance(control, QCheckBox):
+        if isinstance(control, (QCheckBox, QGroupBox)):
             control.setChecked(bool(value))
         elif isinstance(control, (QSpinBox, QDoubleSpinBox)):
             if field.kind == 'int':

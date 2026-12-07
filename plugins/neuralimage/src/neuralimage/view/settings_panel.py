@@ -295,6 +295,7 @@ class SettingsPanel(
     ui_language_changed: pyqtSignal = pyqtSignal(str)
     rare_patch_editor_requested: pyqtSignal = pyqtSignal()
     configuration_validity_changed: pyqtSignal = pyqtSignal(bool, object)
+    settings_page_requested: pyqtSignal = pyqtSignal(str)
 
 if __name__ == '__main__':
     import sys

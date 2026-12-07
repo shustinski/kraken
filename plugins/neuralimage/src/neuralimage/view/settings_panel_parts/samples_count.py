@@ -41,13 +41,15 @@ class SamplesCountMixin:
         if index is None:
             return
         self.settings_tabs.setCurrentIndex(index)
+        self.settings_page_requested.emit(normalized_key)
 
     def _set_settings_page_visible(self, page_key: str, visible: bool) -> None:
         index = self._page_indexes.get(page_key)
         if index is None:
             return
-        if hasattr(self.settings_tabs, 'setTabVisible'):
+        if self.settings_tabs.isTabVisible(index) != visible:
             self.settings_tabs.setTabVisible(index, visible)
+            self._refresh_search_choices()
 
     def _ensure_visible_settings_page_selected(self) -> None:
         current_index = self.settings_tabs.currentIndex()
@@ -72,7 +74,7 @@ class SamplesCountMixin:
     def _card_page(self, card_key: str) -> str:
         if card_key in {'data_source', 'preprocessing', 'augmentation', 'sampling', 'validation_data'}:
             return 'data'
-        if card_key in {'recognition', 'inference_uncertainty', 'active_learning'}:
+        if card_key in {'recognition', 'recognition_mask', 'recognition_output', 'inference_uncertainty', 'active_learning'}:
             return 'recognition'
         return 'training'
 

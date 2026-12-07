@@ -2,6 +2,7 @@
 from __future__ import annotations
 from typing import Any
 from PyQt6.QtWidgets import (
+    QGroupBox,
     QWidget,
 )
 from neuralimage.view.settings_panel_widgets import (
@@ -34,12 +35,14 @@ class RebuildSettingsRegistryMixin:
             label_widget = self._desc_labels.get(key)
             _register(key, label_widget.text() if label_widget is not None else key, widget)
         for field in SEM_UI_FIELDS:
+            if field.key in {'geometry_orientation_bins', 'target_precompute', 'target_cache', 'target_cache_size'}:
+                continue  # Persisted compatibility value, no runtime effect.
             widget = self.sem_segmentation_controls.get(field.key)
             label = self.sem_segmentation_field_labels.get(field.key)
             if widget is not None:
                 _register(
                     f'sem:{field.key}',
-                    label.text() if label is not None else field.label_en,
+                    widget.title() if isinstance(widget, QGroupBox) else label.text() if label is not None else field.label_en,
                     widget,
                     aliases=f'{field.label_en} {sem_ui_field_label(field, "ru")}',
                 )
@@ -51,7 +54,7 @@ class RebuildSettingsRegistryMixin:
             'validation_data': 'валидационная выборка validation data',
             'architecture': 'архитектура модель context architecture model',
             'training': 'обучение эпохи оптимизатор training epochs optimizer',
-            'supervision': 'цели геометрия топология supervision targets geometry topology',
+            'supervision': 'предсказания цели геометрия топология predictions supervision targets geometry topology',
             'losses': 'функции потерь losses',
             'schedule': 'расписание warmup scheduler',
             'confidence_training': 'обучение уверенности confidence head training',
@@ -73,4 +76,13 @@ class RebuildSettingsRegistryMixin:
             f"{item['label']} — {self._settings_cards[item['card']].title()}": key
             for key, item in registry.items()
         }
-        self.settings_search_model.setStringList(sorted(self._search_display_to_key))
+        self._refresh_search_choices()
+
+    def _refresh_search_choices(self) -> None:
+        if not hasattr(self, '_search_display_to_key'):
+            return
+        choices = (
+            display for display, key in self._search_display_to_key.items()
+            if self._search_page_available(self._settings_registry[key])
+        )
+        self.settings_search_model.setStringList(sorted(choices))

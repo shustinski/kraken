@@ -102,8 +102,8 @@ def test_settings_panel_uses_photometric_and_spatial_labels_and_shared_sampling_
     assert panel.spatial_groupbox.title() == 'Пространственные аугментации'
     assert panel.flip_x.text()
     assert panel.flip_y.text()
-    assert panel._settings_cards['sampling'].isAncestorOf(panel.shift_spinbox)
-    assert panel._settings_cards['sampling'].isAncestorOf(panel.crops_per_image_spinbox)
+    assert panel._settings_cards['data_source'].isAncestorOf(panel.shift_spinbox)
+    assert panel._settings_cards['data_source'].isAncestorOf(panel.crops_per_image_spinbox)
 
 def test_settings_panel_places_mixed_precision_in_runtime_and_rare_patch_on_training_tab(qapp):
     panel = SettingsPanel()
@@ -123,7 +123,8 @@ def test_settings_panel_places_mixed_precision_in_runtime_and_rare_patch_on_trai
     assert panel.expert_mode_check_box.isChecked() is False
     assert panel.model_variants_groupbox.isHidden() is True
     panel.expert_groupbox.setChecked(True)
-    assert panel.model_variants_groupbox.isHidden() is False
+    assert panel.model_variants_groupbox.isHidden() is True
+    assert panel.architecture_selector.isHidden() is False
     assert panel.shuffle_groupbox.isAncestorOf(panel.shuffle_frames_check_box) is True
     assert panel.shuffle_groupbox.isAncestorOf(panel.shuffle_patches_in_frame_check_box) is True
     assert panel.model_variants_groupbox.isAncestorOf(panel.deprecated_model_type) is True

@@ -57,7 +57,7 @@ class BuildFrameCutter2Mixin:
             raise IndexError('synthetic frame index out of range')
         return int(self._frame_order[frame_index])
 
-    def _build_frame_cutter(self, frame_index: int, *, shuffle: bool) -> SampleFastCutter:
+    def _prepare_frame_matrices(self, frame_index: int) -> tuple[np.ndarray, np.ndarray]:
         resolved_frame = self._resolve_frame_id(int(frame_index))
         topology_generator = SyntheticTopologyGenerator(self._sample_topology_parameters(resolved_frame))
         base_image, base_label = topology_generator.generate(
@@ -77,6 +77,28 @@ class BuildFrameCutter2Mixin:
                 self._sem_augmentation,
             )
         augmented_image = apply_dataset_preprocessing(augmented_image, self._preprocessing)
+        return np.asarray(augmented_image, dtype=np.float32), np.asarray(augmented_label, dtype=np.float32)
+
+    def _supervision_epoch_dependent(self) -> bool:
+        return True
+
+    def _supervision_frame_key(self, frame_index: int) -> str:
+        return f'synthetic::{self._resolve_frame_id(frame_index)}::epoch={self._epoch_index}'
+
+    def _supervision_frame_sources(self):
+        from neuralimage.model.NeuralNetwork.dataset_parts.getitem import _seeded_patch
+
+        for frame_index in range(self._frame_count):
+            with _seeded_patch(self._sample_seed(self._resolve_frame_id(frame_index), salt=2)):
+                _image, label = self._prepare_frame_matrices(frame_index)
+            yield self._supervision_frame_key(frame_index), label[0]
+
+    def _build_frame_cutter(self, frame_index: int, *, shuffle: bool) -> SampleFastCutter:
+        from neuralimage.model.NeuralNetwork.dataset_parts.getitem import _seeded_patch
+
+        resolved_frame = self._resolve_frame_id(int(frame_index))
+        with _seeded_patch(self._sample_seed(resolved_frame, salt=2)):
+            augmented_image, augmented_label = self._prepare_frame_matrices(frame_index)
         random_state = random.getstate()
         np_random_state = np.random.get_state()
         frame_seed = self._sample_seed(resolved_frame, salt=2)

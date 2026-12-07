@@ -39,6 +39,7 @@ class RunTrainStepMixin:
         backward_denominator = float(max(1, int(batch.image.size(0))))
         with run_context.autocast_ctx():
             outputs = self._forward_model(batch.inputs)
+            self._validate_training_predictions(outputs, batch.label)
             per_sample_loss = self._compute_per_sample_loss(
                 outputs,
                 batch.label,

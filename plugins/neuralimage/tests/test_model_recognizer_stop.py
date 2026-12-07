@@ -1,3 +1,5 @@
+import multiprocessing as mp
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,36 +35,18 @@ def test_model_recognizer_stop_kills_child_process(monkeypatch):
     import neuralimage.model.NeuralNetwork.model_train_and_recognition as target
     events = {"killed": 0}
 
-    class _FakeQueue:
-        def __init__(self):
-            self._items: list[object] = []
-
-        def put(self, item):
-            self._items.append(item)
-
-        def get(self):
-            return self._items.pop(0)
-
-        def empty(self):
-            return len(self._items) == 0
-
-        def close(self):
-            return
-
-    class _FakeEvent:
-        def __init__(self):
-            self._set = False
-
-        def set(self):
-            self._set = True
-
-        def wait(self, timeout=None):
-            return self._set
+    during_wait = threading.Event()
+    exit_receiver, exit_sender = mp.Pipe(duplex=False)
 
     class _FakeRecognizerProcess:
         def __init__(self, recognition_parameters, message_bus, stop_event, multithreading=False):
             self.exitcode = None
             self._alive = False
+
+        @property
+        def sentinel(self):
+            during_wait.set()
+            return exit_receiver
 
         def start(self):
             self._alive = True
@@ -78,20 +62,56 @@ def test_model_recognizer_stop_kills_child_process(monkeypatch):
             self._alive = False
             self.exitcode = -9
 
-    monkeypatch.setattr(target.mp, "Queue", lambda: _FakeQueue())
-    monkeypatch.setattr(target.mp, "Event", lambda: _FakeEvent())
     monkeypatch.setattr(target, "RecognizerProcess", _FakeRecognizerProcess)
-    monkeypatch.setattr(target.time, "sleep", lambda *_: None)
 
     base_dir = make_test_dir("model_recognizer_stop")
     recognizer = ModelRecognizer(_build_params(base_dir), _StubBus())
-    recognizer.start()
-    recognizer.stop()
-    recognizer.join(timeout=2)
+    try:
+        recognizer.start()
+        assert during_wait.wait(timeout=2)
+    finally:
+        recognizer.stop()
+        recognizer.join(timeout=2)
+        exit_sender.close()
+        exit_receiver.close()
 
     assert recognizer.is_alive() is False
     assert events["killed"] == 1
     assert recognizer.succeeded is False
+
+
+def _send_messages_until_acknowledged(queue, acknowledged):
+    for frame in range(3):
+        queue.put(['metrics', frame])
+        if not acknowledged.wait(timeout=0.8):
+            raise RuntimeError('Parent did not publish the message promptly.')
+        acknowledged.clear()
+    queue.put(['error', 'child error'])
+    raise SystemExit(13)
+
+
+def test_recognizer_streams_events_and_delivers_child_error_before_return(monkeypatch, tmp_path):
+    import neuralimage.model.NeuralNetwork.model_train_and_recognition as target
+
+    acknowledged = mp.Event()
+
+    class AcknowledgingBus(_StubBus):
+        def publish(self, topic, payload):
+            super().publish(topic, payload)
+            if topic == 'metrics':
+                acknowledged.set()
+
+    def create_process(parameters, queue, stop_event, *, multithreading):
+        return mp.Process(target=_send_messages_until_acknowledged, args=(queue, acknowledged))
+
+    monkeypatch.setattr(target, 'RecognizerProcess', create_process)
+    bus = AcknowledgingBus()
+    recognizer = ModelRecognizer(_build_params(tmp_path), bus)
+    recognizer.run()
+
+    assert bus.messages == [('metrics', 0), ('metrics', 1), ('metrics', 2), ('error', 'child error')]
+    assert recognizer.error_message == 'child error'
+    assert not recognizer.succeeded
 
 
 def test_recognition_manifest_skips_completed_files_on_resume(tmp_path):

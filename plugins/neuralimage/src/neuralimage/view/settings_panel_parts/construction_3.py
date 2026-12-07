@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QCompleter,
     QToolButton,
     QRadioButton,
+    QLabel,
 )
 from neuralimage.lib.data_interfaces import (
     RANDOM_ARTIFACT_TYPES,
@@ -25,6 +26,7 @@ from neuralimage.view.settings_panel_widgets import (
     SlidingPanel,  # noqa: F401 - compatibility re-export from neuralimage.view
     )
 from neuralimage.view.compact_settings_row import add_compact_row
+from neuralimage.view.architecture_selector import ArchitectureSelector, ContextPreview
 from neuralimage.view.training_transform_editors import (
     AugmentationBlock,
     AugmentationRow,
@@ -43,6 +45,52 @@ from neuralimage.view.settings_panel_parts.settings_panel_qsettings import _sett
 
 
 class Construction3Mixin:
+    def _apply_data_recognition_texts(self) -> None:
+        from neuralimage.lib.ui_texts import get_ui_language
+
+        russian = get_ui_language() == 'ru'
+        for key, ru_title, en_title in (
+            ('data_source', 'Данные и нарезка фрагментов', 'Data and fragment generation'),
+            ('sampling', 'Порядок и отбор фрагментов', 'Fragment ordering and selection'),
+            ('recognition', 'Фрагменты и сборка', 'Fragments and assembly'),
+            ('recognition_mask', 'Маска и порог', 'Mask and threshold'),
+            ('recognition_output', 'Сохранение результата', 'Saving results'),
+        ):
+            card = self._settings_cards[key]
+            card.set_title(ru_title if russian else en_title)
+            card.reset_button.setText('Сбросить' if russian else 'Reset')
+        for widget, ru_text, en_text in (
+            (self.data_images_button, 'Изображения…', 'Images…'),
+            (self.data_labels_button, 'Разметка…', 'Labels…'),
+            (self.augmentation_preview_button, 'Проверить фрагменты и аугментации…', 'Preview fragments and augmentations…'),
+            (self.grid_sampling_radio, 'По сетке — шаг, пикс.', 'Grid — step, px'),
+            (self.random_sampling_radio, 'Случайно — фрагментов на кадр', 'Random — fragments per frame'),
+            (self.recognition_linked_size_radio, 'Как при обучении', 'Same as training'),
+            (self.recognition_custom_size_radio, 'Свой размер', 'Custom size'),
+            (self.recognition_size_source_button, 'Перейти к размеру обучения', 'Go to training size'),
+            (self.recognition_manual_threshold_radio, 'Задать вручную', 'Manual threshold'),
+            (self.recognition_auto_threshold_radio, 'Из модели', 'From model'),
+            (self.recognition_preview_button, 'Проверить на кадре…', 'Preview on a frame…'),
+            (self.training_sample_preview_button, 'Обновить пример из текущих данных', 'Refresh sample from current data'),
+            (self.training_sample_preview_hint, 'Пример из выбранных изображений и разметки. После изменения данных или настроек обновите пример.', 'Sample from the selected images and labels. Refresh after changing data or settings.'),
+            (
+                self.recognition_threshold_help,
+                'Порог превращает вероятность в маску. В режиме «Из модели» используется сохранённый порог; если его нет — ручное значение.',
+                'The threshold converts probabilities to a mask. From model uses the saved threshold; when unavailable, the manual value is used.',
+            ),
+        ):
+            widget.setText(ru_text if russian else en_text)
+        self.patch_sampling_mode_groupbox.setTitle('Способ нарезки' if russian else 'Sampling method')
+        self.grid_sampling_radio.setToolTip('Регулярная сетка с указанным шагом.' if russian else 'Regular grid with the specified step.')
+        self.random_sampling_radio.setToolTip('Случайные позиции для каждого кадра.' if russian else 'Random positions for each frame.')
+        self.shift_spinbox.setToolTip('Шаг сетки, пикс.' if russian else 'Grid step, px.')
+        self.crops_per_image_spinbox.setToolTip('Число фрагментов из каждого кадра.' if russian else 'Number of fragments from each frame.')
+        for index, (ru_title, en_title) in enumerate((
+            ('Нарезка', 'Sampling'), ('Предобработка', 'Preprocessing'),
+            ('Аугментации', 'Augmentations'), ('Валидация', 'Validation'),
+        )):
+            self.data_settings_tabs.setTabText(index, ru_title if russian else en_title)
+
     def _init_layout(self) -> None:
         # Backward-compatible alias (legacy code expects training patch widget).
         self.sample_size_widget = self.train_patch_size_widget
@@ -122,7 +170,10 @@ class Construction3Mixin:
         patch_options_layout.addStretch(1)
         self.sync_patch_sizes_check_box = QCheckBox('')
         self.sync_patch_sizes_check_box.setChecked(True)
-        patch_options_layout.addWidget(self.sync_patch_sizes_check_box)
+        # Retained as the persisted state adapter; the explicit source choice is
+        # displayed on the Recognition page.
+        self.sync_patch_sizes_check_box.setParent(self)
+        self.sync_patch_sizes_check_box.hide()
         patch_size_section_layout.addLayout(patch_options_layout)
         self.patch_size_groups_layout = QGridLayout()
         self.patch_size_groups_layout.setContentsMargins(0, 0, 0, 0)
@@ -518,24 +569,32 @@ class Construction3Mixin:
 
         # Data owns image representation, patch generation, augmentation and sampling.
         self.data_page, self.data_page_layout = _page()
+        self.data_images_button = QPushButton('')
+        self.data_labels_button = QPushButton('')
+        self.data_sources_widget = QWidget()
+        data_sources_layout = QHBoxLayout(self.data_sources_widget)
+        data_sources_layout.setContentsMargins(0, 0, 0, 0)
+        data_sources_layout.addWidget(self.data_images_button)
+        data_sources_layout.addWidget(self.data_labels_button)
         self.data_page_layout.addWidget(
             _card(
                 'data_source',
                 'Dataset and patches',
                 self.samples_number,
+                self.data_sources_widget,
                 self._field_rows[self.color_type],
                 self.patch_size_section_widget,
-                self.prepare_samples_groupbox,
+                self.patch_sampling_mode_groupbox,
+                self.augmentation_preview_button,
                 self.synthetic_defect_generator_groupbox,
             )
         )
-        self.data_page_layout.addWidget(_card('preprocessing', 'SEM normalization', self.sem_normalization_editor))
+        self.data_page_layout.addWidget(_card('preprocessing', 'SEM normalization', self.prepare_samples_groupbox, self.sem_normalization_editor))
         self.data_page_layout.addWidget(
             _card(
                 'augmentation',
                 'Training augmentation',
                 self.training_augmentation_editor,
-                self.augmentation_preview_button,
                 expanded=False,
             )
         )
@@ -543,7 +602,6 @@ class Construction3Mixin:
             _card(
                 'sampling',
                 'Patch sampling',
-                self.patch_sampling_mode_groupbox,
                 self.shuffle_groupbox,
                 self.rare_patch_groupbox,
                 self.hard_mining_groupbox,
@@ -554,18 +612,77 @@ class Construction3Mixin:
             _card('validation_data', 'Validation data', self.validation_check_box, self.validation_groupbox)
         )
         self.data_page_layout.addStretch(1)
+        # Keep the real sample visible while switching data preparation stages.
+        self.data_settings_tabs = QTabWidget()
+        self.data_settings_tabs.setDocumentMode(True)
+        for card_keys in (
+            ('data_source', 'sampling'), ('preprocessing',),
+            ('augmentation',), ('validation_data',),
+        ):
+            tab, tab_layout = _page()
+            for key in card_keys:
+                card = self._settings_cards[key]
+                self.data_page_layout.removeWidget(card)
+                tab_layout.addWidget(card)
+                if key != 'sampling':
+                    card.set_expanded(True)
+            tab_layout.addStretch(1)
+            self.data_settings_tabs.addTab(tab, '')
+        self.training_sample_preview_hint = QLabel('')
+        self.training_sample_preview_hint.setWordWrap(True)
+        self.training_sample_preview_button = QPushButton('')
+        self.training_sample_preview_container = QWidget()
+        self.training_sample_preview_layout = QVBoxLayout(self.training_sample_preview_container)
+        self.training_sample_preview_layout.setContentsMargins(0, 0, 0, 0)
+        self.data_preview_panel = _container(
+            self.training_sample_preview_hint,
+            self.training_sample_preview_button,
+            self.training_sample_preview_container,
+        )
+        self.data_preview_panel.layout().addStretch(1)
+        self.data_stage_widget = QWidget()
+        data_stage_layout = QHBoxLayout(self.data_stage_widget)
+        data_stage_layout.setContentsMargins(0, 0, 0, 0)
+        data_stage_layout.addWidget(self.data_settings_tabs, 1)
+        data_stage_layout.addWidget(self.data_preview_panel, 1)
+        self.data_page_layout.insertWidget(0, self.data_stage_widget)
 
         # Model/training owns architecture, supervision, optimization and metrics.
         self.training_page, self.training_page_layout = _page()
-        self.training_page_layout.addWidget(
+        self.training_sections = QTabWidget()
+        self.training_sections.setDocumentMode(True)
+        self.training_page_layout.addWidget(self.training_sections)
+        architecture_page, architecture_layout = _page()
+        predictions_page, predictions_layout = _page()
+        optimization_page, optimization_layout = _page()
+        for page, title in ((architecture_page, 'Architecture'), (predictions_page, 'Predictions'),
+                            (optimization_page, 'Training')):
+            self.training_sections.addTab(page, title)
+        self.architecture_selector = ArchitectureSelector()
+        self.architecture_selector.model_selected.connect(self.set_model)
+        self.architecture_provenance_label = QLabel()
+        self.architecture_provenance_label.setWordWrap(True)
+        self.context_size_summary = QLabel()
+        self.context_size_summary.setWordWrap(True)
+        self.context_preview = ContextPreview()
+        self.predictions_summary = QLabel()
+        self.predictions_summary.setWordWrap(True)
+        # Preserve the old combo API for restored settings and integrations.
+        # The catalog editor is the only visible owner of model selection.
+        self._field_rows[self.nn_model_type].hide()
+        self.model_variants_groupbox.hide()
+        architecture_layout.addWidget(
             _card(
                 'architecture',
                 'Architecture',
-                self._field_rows[self.nn_model_type],
-                self.model_variants_groupbox,
+                self.architecture_selector,
+                self.architecture_provenance_label,
+                self.context_size_summary,
+                self.context_preview,
+                self.sem_segmentation_section_groupboxes['context'],
             )
         )
-        self.training_page_layout.addWidget(
+        optimization_layout.addWidget(
             _card(
                 'training',
                 'Training process',
@@ -575,18 +692,29 @@ class Construction3Mixin:
                 self.optimizer_groupbox,
             )
         )
-        self.training_page_layout.addWidget(
+        from neuralimage.view.predictions_help import show_predictions_help, translate_predictions_help
+
+        predictions_header = QHBoxLayout()
+        predictions_header.addWidget(self.predictions_summary, 1)
+        self.predictions_help_button = QToolButton()
+        self.predictions_help_button.setObjectName('predictionsHelpButton')
+        self.predictions_help_button.setText('?')
+        self.predictions_help_button.setMinimumSize(32, 32)
+        self.predictions_help_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.predictions_help_button.clicked.connect(lambda: show_predictions_help(self))
+        translate_predictions_help(self)
+        predictions_header.addWidget(self.predictions_help_button, 0, Qt.AlignmentFlag.AlignTop)
+        predictions_layout.addLayout(predictions_header)
+        predictions_layout.addWidget(
             _card(
                 'supervision',
                 'Topology supervision',
                 self.sem_segmentation_section_groupboxes['basic_targets'],
                 self.sem_segmentation_section_groupboxes['geometry_targets'],
-                expanded=False,
-                expert_only=True,
             )
         )
-        self.training_page_layout.addWidget(_card('losses', 'Loss functions', self.precision_loss_groupbox))
-        self.training_page_layout.addWidget(
+        optimization_layout.addWidget(_card('losses', 'Loss functions', self.precision_loss_groupbox))
+        optimization_layout.addWidget(
             _card(
                 'schedule',
                 'Learning-rate schedule',
@@ -596,7 +724,7 @@ class Construction3Mixin:
                 expert_only=True,
             )
         )
-        self.training_page_layout.addWidget(
+        predictions_layout.addWidget(
             _card(
                 'confidence_training',
                 'Confidence-head training',
@@ -605,7 +733,7 @@ class Construction3Mixin:
                 expert_only=True,
             )
         )
-        self.training_page_layout.addWidget(
+        optimization_layout.addWidget(
             _card(
                 'validation_metrics',
                 'Validation metrics and experiment',
@@ -615,21 +743,80 @@ class Construction3Mixin:
                 expert_only=True,
             )
         )
-        self.training_page_layout.addWidget(
+        optimization_layout.addWidget(
             _card('runtime', 'Runtime and GPU', self.runtime_groupbox, expanded=False, expert_only=True)
         )
-        self.training_page_layout.addStretch(1)
+        for layout in (architecture_layout, predictions_layout, optimization_layout):
+            layout.addStretch(1)
+        self.train_patch_size_widget.sizeChanged.connect(lambda *_args: self._sync_model_editor())
+        self.validation_spinbox.valueChanged.connect(
+            lambda *_args: self._sync_early_stopping_controls(self.early_stopping_check_box.isChecked())
+        )
 
         # Recognition owns prediction, uncertainty and annotation export only.
         self.recognition_page, self.recognition_page_layout = _page()
+        self.recognition_size_source_widget = QWidget()
+        recognition_source_layout = QHBoxLayout(self.recognition_size_source_widget)
+        recognition_source_layout.setContentsMargins(0, 0, 0, 0)
+        self.recognition_linked_size_radio = QRadioButton('')
+        self.recognition_custom_size_radio = QRadioButton('')
+        self.recognition_size_source_buttons = QButtonGroup(self)
+        self.recognition_size_source_buttons.addButton(self.recognition_linked_size_radio)
+        self.recognition_size_source_buttons.addButton(self.recognition_custom_size_radio)
+        self.recognition_size_source_button = QPushButton('')
+        recognition_source_layout.addWidget(self.recognition_linked_size_radio)
+        recognition_source_layout.addWidget(self.recognition_custom_size_radio)
+        recognition_source_layout.addWidget(self.recognition_size_source_button)
+        self.recognition_linked_size_radio.toggled.connect(self._on_recognition_size_source_changed)
+        self.train_patch_size_widget.sizeChanged.connect(lambda *_args: self._sync_patch_size_controls())
+        self.sync_patch_sizes_check_box.toggled.connect(self._sync_patch_size_controls)
+        self.recognition_size_source_button.clicked.connect(self._show_training_patch_source)
+        self.recognition_threshold_mode_widget = QWidget()
+        threshold_mode_layout = QHBoxLayout(self.recognition_threshold_mode_widget)
+        threshold_mode_layout.setContentsMargins(0, 0, 0, 0)
+        self.recognition_manual_threshold_radio = QRadioButton('')
+        self.recognition_auto_threshold_radio = QRadioButton('')
+        self.recognition_threshold_mode_buttons = QButtonGroup(self)
+        self.recognition_threshold_mode_buttons.addButton(self.recognition_manual_threshold_radio)
+        self.recognition_threshold_mode_buttons.addButton(self.recognition_auto_threshold_radio)
+        threshold_mode_layout.addWidget(self.recognition_manual_threshold_radio)
+        threshold_mode_layout.addWidget(self.recognition_auto_threshold_radio)
+        self.recognition_auto_threshold_radio.toggled.connect(self.recognition_use_auto_threshold_check_box.setChecked)
+        self.recognition_use_auto_threshold_check_box.setParent(self)
+        self.recognition_use_auto_threshold_check_box.hide()
+        self.recognition_preview_button = QPushButton('')
+        self.recognition_threshold_help = QLabel('')
+        self.recognition_threshold_help.setWordWrap(True)
         self.recognition_page_layout.addWidget(
             _card(
                 'recognition',
-                'Mask prediction',
+                'Fragments and assembly',
+                self.recognition_size_source_widget,
                 self.recognition_tab_patch_size_groupbox,
-                self.recognition_groupbox,
+                self._field_rows[self.overlap_spinbox],
+                self._field_rows[self.recognition_batch_spinbox],
+                self.recognition_multiprocessing_check_box,
+                self.recognition_tta_check_box,
             )
         )
+        self.recognition_page_layout.addWidget(
+            _card(
+                'recognition_mask',
+                'Mask and threshold',
+                self.recognition_binarize_output_check_box,
+                self.recognition_threshold_mode_widget,
+                self._field_rows[self.recognition_threshold_spinbox],
+                self.recognition_threshold_help,
+                self.recognition_postprocess_check_box,
+                self._field_rows[self.recognition_postprocess_kernel_size_spinbox],
+                self.recognition_preview_button,
+            )
+        )
+        self.recognition_page_layout.addWidget(
+            _card('recognition_output', 'Saving results', self._field_rows[self.recognition_jpeg_quality_spinbox])
+        )
+        self.recognition_groupbox.hide()
+        self._sync_recognition_output_controls()
         self.recognition_page_layout.addWidget(
             _card(
                 'inference_uncertainty',
@@ -657,11 +844,16 @@ class Construction3Mixin:
                 self.random_artifacts_groupbox,
                 self.synthetic_defect_generator_groupbox,
                 self.mixup_groupbox,
-                self.model_variants_groupbox,
                 self.optimizer_advanced_groupbox,
                 self.loss_advanced_groupbox,
                 self.hard_mining_groupbox,
             )
+        )
+        self._expert_widgets.extend(
+            control.parentWidget()
+            for key, control in self.sem_segmentation_controls.items()
+            if key.startswith('target_') and not isinstance(control, (QCheckBox, QGroupBox))
+            and control.parentWidget() is not None
         )
         for widget in self._expert_widgets:
             widget.setProperty('expertOnly', True)
@@ -732,7 +924,8 @@ class Construction3Mixin:
         self.nn_model_type.currentIndexChanged.connect(self._update_card_summaries)
         self.optimizer_type.currentIndexChanged.connect(self._update_card_summaries)
         self.recognition_batch_spinbox.valueChanged.connect(self._update_card_summaries)
-        self._search_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
+        self.settings_tabs.currentChanged.connect(self._clear_search_reveal)
+        self._search_shortcut = QShortcut(QKeySequence.StandardKey.Find, self.settings_search)
         self._search_shortcut.activated.connect(self.settings_search.setFocus)
         self.random_patch_size_check_box.toggled.connect(self._sync_random_patch_size_controls)
         self._sync_expert_mode(self.expert_mode_check_box.isChecked())

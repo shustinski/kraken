@@ -18,6 +18,7 @@ class ModelMixin:
                 self._clear_model_combos(keep=self.nn_model_type)
             finally:
                 self._model_combo_guard = False
+            self._sync_model_editor()
             return
         if model in self.deprecated_models:
             self._model_combo_guard = True
@@ -26,6 +27,7 @@ class ModelMixin:
                 self._clear_model_combos(keep=self.deprecated_model_type)
             finally:
                 self._model_combo_guard = False
+            self._sync_model_editor()
             return
         if model in self.experimental_models:
             self._model_combo_guard = True
@@ -34,6 +36,7 @@ class ModelMixin:
                 self._clear_model_combos(keep=self.experimental_model_type)
             finally:
                 self._model_combo_guard = False
+            self._sync_model_editor()
             return
         if model and model not in self.models:
             self.models.append(model)
@@ -44,6 +47,7 @@ class ModelMixin:
             self._clear_model_combos(keep=self.nn_model_type)
         finally:
             self._model_combo_guard = False
+        self._sync_model_editor()
 
     def restore_cut_mode(self, mode: Any) -> None:
         """Compatibility hook: persisted disk mode is migrated to online generation."""

@@ -159,6 +159,10 @@ def restore_work_mode_ui(presenter) -> None:
 def apply_settings_to_panel(presenter) -> None:
     panel = presenter.settings_panel
     state = presenter.settings_state
+    panel._model_context_sizes = {
+        name: getattr(state, name, None)
+        for name in ('local_crop_size', 'context_crop_size', 'context_input_size')
+    }
 
     panel.horizontal_rotation.setChecked(state.horizontal_rotation)
     panel.vertical_rotation.setChecked(state.vertical_rotation)
@@ -379,9 +383,13 @@ def apply_settings_to_panel(presenter) -> None:
         panel._sync_recognition_output_controls()
     if hasattr(panel, 'sync_business_logic_controls'):
         main_state = presenter.__dict__.get('main_window_state')
-        work_mode = getattr(main_state, 'work_mode', '')
+        work_mode = normalize_work_mode(getattr(main_state, 'work_mode', ''))
         panel.sync_business_logic_controls(work_mode)
-    if not panel.sync_patch_sizes_check_box.isChecked():
+    if (
+        not panel.sync_patch_sizes_check_box.isChecked()
+        or normalize_work_mode(getattr(presenter.__dict__.get('main_window_state'), 'work_mode', ''))
+        == WorkMode.recognition_only.value
+    ):
         panel.recognition_patch_size_widget.set_target_size(
             int(recognition_patch_size[0]),
             int(recognition_patch_size[1]),
@@ -477,7 +485,11 @@ def update_settings_window_state(presenter) -> None:
     dataloader_num_workers = panel.dataloader_num_workers_spinbox.value()
     recognition_batch_size = panel.recognition_batch_spinbox.value()
     sync_patch_sizes = panel.sync_patch_sizes_check_box.isChecked()
-    if sync_patch_sizes:
+    if (
+        sync_patch_sizes
+        and normalize_work_mode(getattr(presenter.__dict__.get('main_window_state'), 'work_mode', ''))
+        != WorkMode.recognition_only.value
+    ):
         recognition_patch_size = train_patch_size
     overlap = panel.overlap_spinbox.value()
     recognition_jpeg_quality = panel.recognition_jpeg_quality_spinbox.value()

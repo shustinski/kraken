@@ -321,3 +321,4 @@ class SetupUi2Mixin:
             dock.dockLocationChanged.connect(self._schedule_window_layout_save)
             dock.topLevelChanged.connect(self._schedule_window_layout_save)
             dock.visibilityChanged.connect(self._schedule_window_layout_save)
+        self._setup_workflow_navigation()

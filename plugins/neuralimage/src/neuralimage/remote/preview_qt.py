@@ -25,6 +25,7 @@ def snapshot(dialog):
         value = getattr(dialog._panel, name)
         options[name] = value() if name.startswith("get_") else scalar(value)
     options["full_image"] = dialog.full_image_check_box.isChecked()
+    options['get_sem_segmentation_config'] = dialog._current_sem_config().to_dict()
     index = dialog._current_sample_index
     indices = {index} if dialog._sample_pairs else set()
     if len(dialog._sample_pairs) > 1 and dialog._panel.mixup_check_box.isChecked():

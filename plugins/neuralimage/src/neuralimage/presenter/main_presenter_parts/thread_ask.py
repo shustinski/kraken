@@ -4,13 +4,10 @@ import threading
 from pathlib import Path
 from PyQt6.QtWidgets import QMessageBox
 from PyQt6 import QtCore
-from neuralimage.application.services import (
-    can_start_processing,
-)
+from neuralimage.application.services.validation import get_processing_start_issues
 from neuralimage.lib.data_interfaces import (
     CutSettings,
 )
-from neuralimage.lib.images import SampleWorker
 from neuralimage.lib.update_checker import (
     UpdateInfo,
     collect_release_history,
@@ -176,8 +173,11 @@ class ThreadAskMixin:
         """Проверяем, что все обязательные поля заполнены."""
         self._update_main_window_state()
         self._update_settings_window_state()
-        valid_state = can_start_processing(self.main_window_state, self.settings_state)
-        self.view.enable_start.emit(valid_state and getattr(self, '_settings_configuration_valid', True))
+        issues = get_processing_start_issues(self.main_window_state, self.settings_state)
+        configuration_errors = list(getattr(self.settings_panel, '_configuration_errors', ()))
+        if hasattr(self.view, 'set_start_issues'):
+            self.view.set_start_issues(issues, configuration_errors)
+        self.view.enable_start.emit(not issues and not configuration_errors and getattr(self, '_settings_configuration_valid', True))
 
     # ------------------------------------------------------------------ #
     #   Управление началом потоков

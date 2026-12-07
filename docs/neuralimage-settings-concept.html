@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NeuralImage · Концепт настроек</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf1f4;color:#192f3b;font:16px/1.5 "Segoe UI",sans-serif}main{max-width:700px;margin:4vh auto;background:white;border:1px solid #c9d2d8;border-radius:12px;overflow:hidden}header,section,footer{padding:18px 26px}header{background:#193844;color:white}h1{font-size:23px;margin:0}small{color:#cae1e4}nav{display:flex;flex-wrap:wrap;gap:6px;padding:14px 26px;background:#f5f7f8}button,select,input{font:inherit}button,select,input[type=number]{border:1px solid #acbbc3;border-radius:5px;padding:5px 10px;background:white;color:inherit}button{cursor:pointer}button[aria-pressed=true]{background:#11685c;color:white}h2{font-size:19px;margin:0 0 12px}label,.line{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0}input[type=number]{width:92px}details{border-top:1px solid #d3dce0;padding:12px 0}summary{cursor:pointer;font-weight:600}.hint{color:#51636d;font-size:14px}footer{border-top:1px solid #c9d2d8;background:#f4f8f7}p{margin:6px 0}output{display:block;color:#96471a}input[type=checkbox]{width:18px;height:18px}
+</style>
+<main>
+<header><small>NeuralImage · Интерактивный концепт</small><h1>Настройки обработки</h1></header>
+<nav aria-label="Пример режима работы"><button aria-pressed="true" data-page="train">Обучение</button><button aria-pressed="false" data-page="recognize">Распознавание</button></nav>
+<section id="train"><h2>Обучение модели</h2>
+<label>Число эпох <input id="epochs" type="number" min="1" value="50"></label>
+<label>Оптимизатор <select id="opt"><option>AdamW</option><option>Adam</option></select></label>
+<details><summary>Подготовка изображений · <span id="preState">выключена</span></summary>
+<label>Включить нормализацию <input type="checkbox" id="pre"></label>
+<label>Способ <select id="method" disabled><option>По процентилям изображения</option></select></label></details>
+<details><summary>Функции потерь · Dice + BCE</summary><p class="hint">Перекрытие масок и ошибка классификации пикселей.</p></details>
+<details><summary>Архитектура модели</summary>
+<label>Размерность внимания <input id="dim" type="number" value="128" min="1"></label>
+<label>Число голов внимания <input id="heads" type="number" value="4" min="1"></label><output id="err"></output></details>
+</section>
+<section id="recognize" hidden><h2>Распознавание</h2>
+<label>Фрагментов за один проход <input id="batch" type="number" min="1" value="4"></label>
+<label>Сохранять карту неопределённости <input type="checkbox" id="map"></label>
+<p class="hint" id="result"></p></section>
+<footer aria-live="polite"><strong id="status"></strong><p id="recap"></p></footer>
+</main>
+<script>
+const el = id => document.getElementById(id)
+function refresh(){
+  const training = !el('train').hidden
+  const invalid = id => !el(id).value || !el(id).validity.valid
+  const badAttention = invalid('dim') || invalid('heads') || el('dim').valueAsNumber % el('heads').valueAsNumber !== 0
+  el('err').textContent = badAttention ? 'Размерность должна делиться на число голов без остатка. Например, для 128 подходят 4 или 8.' : ''
+  el('method').disabled = !el('pre').checked
+  el('preState').textContent = el('pre').checked ? 'по процентилям' : 'выключена'
+  el('result').textContent = el('map').checked ? 'Результат — маска и карта неопределённости.' : 'Результат — маска.'
+  const error = training ? invalid('epochs') ? 'Проверьте число эпох' : badAttention ? 'Проверьте архитектуру модели' : '' : invalid('batch') ? 'Проверьте число фрагментов' : ''
+  el('status').textContent = error || 'Показанные параметры согласованы'
+  el('recap').textContent = training ? 'Эпохи · '+el('epochs').value+'　 Оптимизатор · '+el('opt').value : el('result').textContent
+}
+document.querySelectorAll('[data-page]').forEach(button => button.onclick = () => {
+  document.querySelectorAll('[data-page]').forEach(b => {
+    const active = b === button
+    el(b.dataset.page).hidden = !active
+    b.setAttribute('aria-pressed', String(active))
+  })
+  refresh()
+})
+document.addEventListener('input',refresh)
+refresh()
+</script>
+</html>

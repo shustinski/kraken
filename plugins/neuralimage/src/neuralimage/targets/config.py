@@ -92,6 +92,8 @@ class SupervisionTargetsParameters:
     distance_boundary_weight: float = 0.0
     cache_enabled: bool = False
     cache_size: int = 256
+    # Legacy settings files contain this field. Training always prepares full-frame maps.
+    precompute_to_disk: bool = False
 
     def enabled_targets(self) -> tuple[str, ...]:
         return self.basic.enabled_basic_targets() + self.geometry.enabled_geometry_targets()
@@ -150,13 +152,14 @@ def build_supervision_targets_parameters(raw: Mapping[str, Any] | None) -> Super
                 weight = float(value)
             except (TypeError, ValueError):
                 continue
-            if weight > 0.0:
+            if weight >= 0.0:
                 auxiliary_head_weights[str(key)] = weight
     return SupervisionTargetsParameters(
         basic=basic,
         geometry=geometry,
         auxiliary_head_weights=auxiliary_head_weights,
         distance_boundary_weight=max(0.0, float(raw.get('distance_boundary_weight', 0.0))),
+        precompute_to_disk=bool(raw.get('precompute_to_disk', False)),
         cache_enabled=bool(raw.get('cache_enabled', False)),
         cache_size=max(1, int(raw.get('cache_size', 256))),
     )

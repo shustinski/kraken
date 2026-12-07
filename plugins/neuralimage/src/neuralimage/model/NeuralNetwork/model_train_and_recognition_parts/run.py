@@ -7,6 +7,7 @@ from neuralimage.model.NeuralNetwork.model_train_and_recognition_parts.combined_
     MuonOptimizerUnavailableError,
     TrainingInstabilityError,
     _join_process_with_escalation,
+    _wait_for_process_message,
 )
 
 from neuralimage.model.NeuralNetwork.model_train_and_recognition_parts.recognizer_process import _is_debugger_attached
@@ -61,11 +62,11 @@ class RunMixin:
                 if self._stop_event.is_set():
                     _join_process_with_escalation(training_process)
                     break
-                self._drain_training_queue(
-                    append_elapsed_suffix=True,
-                    started_at=started_at,
-                )
-                time.sleep(1)
+                if _wait_for_process_message(self.message_queue, training_process):
+                    self._drain_training_queue(
+                        append_elapsed_suffix=True,
+                        started_at=started_at,
+                    )
 
             _join_process_with_escalation(training_process)
             self._drain_training_queue(append_elapsed_suffix=False, started_at=started_at)

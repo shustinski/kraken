@@ -193,7 +193,10 @@ class UpdateMemoryRuntimeLabelMixin:
 
     def _set_start_enabled(self, ok: bool):
         self.btn_start.setEnabled(True)
-        self.btn_start.setToolTip('' if ok else 'Нажмите кнопку, чтобы увидеть причину невозможности запуска.')
+        self.btn_start.setToolTip('' if ok else (
+            'Review the linked reasons above before starting.' if self._ui_language == 'en'
+            else 'Перед запуском устраните причины по ссылкам выше.'
+        ))
         self.btn_start.setStyleSheet(
             """background-color: #4CAF50; color: white; padding: 8px 20px;
                border: none; border-radius: 5px;"""

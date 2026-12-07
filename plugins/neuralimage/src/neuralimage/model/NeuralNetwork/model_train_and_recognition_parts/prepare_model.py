@@ -37,8 +37,6 @@ class PrepareModelMixin:
             loaded_model = load_model_artifact(loaded_model, map_location='cpu')
         if not isinstance(loaded_model, nn.Module):
             raise TypeError('Recognition model must be a torch.nn.Module or a model path.')
-        self._apply_artifact_preprocessing(loaded_model)
-        self._resolve_output_threshold(loaded_model)
         if not bool(getattr(sys, 'frozen', False)):
             compile_enabled = str(os.getenv('NEURALIMAGE_TORCH_COMPILE', '0')).strip().lower() in {'1', 'true', 'yes', 'on'}
             compile_fn = getattr(torch, 'compile', None)
@@ -77,6 +75,11 @@ class PrepareModelMixin:
                     'logging',
                     f'Распознавание: torch.compile отключен, {compile_unavailable_reason}',
                 )
+        self.use_prepared_model(loaded_model)
+
+    def use_prepared_model(self, loaded_model: nn.Module) -> None:
+        self._apply_artifact_preprocessing(loaded_model)
+        self._resolve_output_threshold(loaded_model)
         self.model = loaded_model
         self.colors = get_input_channels(loaded_model)
         self._resolve_context_branch_settings(loaded_model)
@@ -197,6 +200,9 @@ class PrepareModelMixin:
         )
 
     def _build_active_learning_metadata(self) -> dict[str, object]:
+        active_learning = getattr(self._parameters, "active_learning", None)
+        if active_learning is None or not active_learning.enabled:
+            return {}
         metadata: dict[str, object] = {}
         model_source = getattr(self._parameters, 'model', None)
         if isinstance(model_source, (str, Path)) and Path(model_source).is_file():

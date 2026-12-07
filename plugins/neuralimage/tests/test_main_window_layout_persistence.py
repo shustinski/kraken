@@ -26,17 +26,13 @@ def test_main_window_and_dock_layout_roundtrip(qapp, monkeypatch, tmp_path):
 
     assert {dock.objectName() for dock in first._managed_docks()} == {
         "taskQueueDock",
-        "trainingMetricsDock",
-        "logDock",
-        "settingsDock",
     }
 
-    first.log_dock.setFloating(True)
-    first.log_dock.setGeometry(140, 150, 330, 260)
-    first.queue_dock.hide()
+    first.queue_dock.setFloating(True)
+    first.queue_dock.setGeometry(140, 150, 560, 260)
     qapp.processEvents()
     saved_window_size = first.size()
-    saved_log_size = first.log_dock.size()
+    saved_queue_size = first.queue_dock.size()
     first._save_window_layout()
     first.hide()
 
@@ -45,11 +41,11 @@ def test_main_window_and_dock_layout_roundtrip(qapp, monkeypatch, tmp_path):
     qapp.processEvents()
 
     assert restored.size() == saved_window_size
-    assert restored.log_dock.isFloating()
-    assert abs(restored.log_dock.width() - saved_log_size.width()) <= 2
-    assert abs(restored.log_dock.height() - saved_log_size.height()) <= 2
-    assert restored.queue_dock.isHidden()
-    assert restored.dockWidgetArea(restored.settings_dock) == Qt.DockWidgetArea.RightDockWidgetArea
+    assert restored.queue_dock.isFloating()
+    assert abs(restored.queue_dock.width() - saved_queue_size.width()) <= 2
+    assert abs(restored.queue_dock.height() - saved_queue_size.height()) <= 2
+    assert restored.settings_dock.isHidden()
+    assert restored.dockWidgetArea(restored.settings_dock) == Qt.DockWidgetArea.NoDockWidgetArea
 
     restored.hide()
 

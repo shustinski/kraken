@@ -136,3 +136,4 @@ class ApplyUiLanguageMixin:
         else:
             self.performance_label.setText(t["performance_label_default"])
         self._sync_language_menu_checks()
+        self._translate_workflow_navigation()

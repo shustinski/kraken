@@ -204,7 +204,7 @@ class AdminWindow:
         self.maintainers.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.maintainers.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.maintainers.horizontalHeader().setStretchLastSection(True)
-        self.projects.currentRowChanged.connect(lambda _row: self._fill_maintainers())
+        self.projects.currentRowChanged.connect(self._project_selection_changed)
         side = QWidget()
         side_layout = QVBoxLayout(side)
         side_layout.setContentsMargins(0, 0, 0, 0)
@@ -278,26 +278,32 @@ class AdminWindow:
             self._filling = False
 
     def _fill_projects(self) -> None:
-        from PyQt6.QtCore import Qt
+        from PyQt6.QtCore import QSignalBlocker, Qt
         from PyQt6.QtWidgets import QListWidgetItem
 
         current = self._selected_project_id()
-        self.projects.clear()
-        if self._services is None:
-            self._fill_maintainers()
-            return
-        for project in project_rows(self._services):
-            label = project["name"]
-            if project["state"] and project["state"] != "active":
-                label = f"{label} ({project['state']})"
-            item = QListWidgetItem(str(label))
-            item.setData(Qt.ItemDataRole.UserRole, project["project_id"])
-            self.projects.addItem(item)
-            if project["project_id"] == current:
-                self.projects.setCurrentItem(item)
-        if self.projects.currentRow() < 0 and self.projects.count():
-            self.projects.setCurrentRow(0)
+        with QSignalBlocker(self.projects):
+            self.projects.clear()
+            self.maintainers.setRowCount(0)
+            for project in project_rows(self._services) if self._services is not None else ():
+                label = project["name"]
+                if project["state"] and project["state"] != "active":
+                    label = f"{label} ({project['state']})"
+                item = QListWidgetItem(str(label))
+                item.setData(Qt.ItemDataRole.UserRole, project["project_id"])
+                self.projects.addItem(item)
+                if project["project_id"] == current:
+                    self.projects.setCurrentItem(item)
+            if self.projects.currentRow() < 0 and self.projects.count():
+                self.projects.setCurrentRow(0)
         self._fill_maintainers()
+
+    def _project_selection_changed(self, _row: int) -> None:
+        try:
+            self._fill_maintainers()
+        except Exception as exc:  # Qt slot boundary: report failure for the newly selected project.
+            self.maintainers.setRowCount(0)
+            self._report("Не удалось загрузить сопровождающих проекта", exc)
 
     def _fill_maintainers(self) -> None:
         from PyQt6.QtCore import Qt

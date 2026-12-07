@@ -68,6 +68,35 @@ class _Services:
         return [{"project_id": PROJECT_ID, "name": "Demo", "state": "active"}]
 
 
+def test_refresh_reads_maintainers_once_and_selection_error_clears_previous_rows(qapp, monkeypatch):
+    from kraken_admin.presentation.qt import window as gui
+
+    admin = AdminWindow()
+    admin._services = _Services()
+    reads = []
+    reports = []
+    original = gui.maintainer_rows
+
+    def load(services, project_id):
+        reads.append(project_id)
+        return original(services, project_id)
+
+    monkeypatch.setattr(gui, "maintainer_rows", load)
+    admin._fill_projects()
+    assert reads == [PROJECT_ID]
+    assert admin.maintainers.rowCount() == 1
+
+    def unavailable(*_):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(gui, "maintainer_rows", unavailable)
+    monkeypatch.setattr(admin, "_report", lambda title, exc: reports.append((title, str(exc))))
+    admin.projects.setCurrentRow(-1)
+    admin.projects.setCurrentRow(0)
+    assert admin.maintainers.rowCount() == 0
+    assert reports == [("Не удалось загрузить сопровождающих проекта", "database unavailable")]
+
+
 def test_local_account_roles_batch_preserves_disabled_accounts(tmp_path, monkeypatch):
     from contextlib import contextmanager
 

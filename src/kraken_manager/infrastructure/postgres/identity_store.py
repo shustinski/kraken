@@ -104,11 +104,17 @@ class PostgresIdentityAclStore:
             status_text=row.get("status_text"),
         )
 
-    def get(self, principal_id: PrincipalId) -> Principal | None:
+    def _select_principals(self):
+        """Read only the Principal fields. Directory memberships have their own self-only query."""
         sa, _ = _sqlalchemy()
+        p = self.principals.c
+        return sa.select(p.principal_id, p.provider, p.subject, p.issuer, p.display_name,
+                         p.email, p.enabled, p.system_roles, p.login, p.avatar_url, p.avatar_source, p.status_text)
+
+    def get(self, principal_id: PrincipalId) -> Principal | None:
         with self._scope() as connection:
             row = connection.execute(
-                sa.select(self.principals).where(self.principals.c.principal_id == str(principal_id))
+                self._select_principals().where(self.principals.c.principal_id == str(principal_id))
             ).mappings().first()
         return None if row is None else self._principal(row)
 
@@ -122,24 +128,21 @@ class PostgresIdentityAclStore:
             return {str(identifier): name for identifier, name in rows}
 
     def get_by_external_key(self, external_key: str) -> Principal | None:
-        sa, _ = _sqlalchemy()
         with self._scope() as connection:
             row = connection.execute(
-                sa.select(self.principals).where(self.principals.c.external_key == external_key)
+                self._select_principals().where(self.principals.c.external_key == external_key)
             ).mappings().first()
         return None if row is None else self._principal(row)
 
     def find_by_login(self, login_key: str) -> Principal | None:
-        sa, _ = _sqlalchemy()
         with self._scope() as connection:
             row = connection.execute(
-                sa.select(self.principals).where(self.principals.c.login_key == login_key)
+                self._select_principals().where(self.principals.c.login_key == login_key)
             ).mappings().first()
         return None if row is None else self._principal(row)
 
     def list(self, *, include_inactive: bool = False) -> tuple[Principal, ...]:
-        sa, _ = _sqlalchemy()
-        statement = sa.select(self.principals)
+        statement = self._select_principals()
         if not include_inactive:
             statement = statement.where(self.principals.c.enabled.is_(True))
         statement = statement.order_by(
@@ -154,7 +157,7 @@ class PostgresIdentityAclStore:
         self, project_id: ProjectId, *, include_inactive: bool = False
     ) -> tuple[Principal, ...]:
         sa, _ = _sqlalchemy()
-        statement = sa.select(self.principals).where(
+        statement = self._select_principals().where(
             self.principals.c.principal_id.in_(
                 sa.select(self.acl.c.principal_id).where(
                     self.acl.c.project_id == str(project_id),

@@ -171,10 +171,12 @@ def select_platform_release(update_info: UpdateInfo, platform: str | None = None
     return candidates[0]
 
 
-def download_update_installer(release: ReleaseInfo, *, app_id: str, manifest_url: str = "") -> Path:
+def download_update_installer(
+    release: ReleaseInfo, *, app_id: str, manifest_url: str = "", target_dir: Path | None = None,
+) -> Path:
     if not release.download_url:
         raise ValueError("Update release does not contain download_url.")
-    target_dir = Path(tempfile.gettempdir()) / "KrakenUpdater" / sanitize_filename(app_id)
+    target_dir = target_dir or Path(tempfile.gettempdir()) / "KrakenUpdater" / sanitize_filename(app_id)
     target_dir.mkdir(parents=True, exist_ok=True)
     source = resolve_source_reference(release.download_url, manifest_url)
     target_path = target_dir / resolve_installer_name(release, source)

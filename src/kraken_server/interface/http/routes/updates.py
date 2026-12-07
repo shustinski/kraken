@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 
 from kraken_server.interface.http.prefix import API_PREFIX
 
-_PRODUCTS = frozenset({"kraken-hub", "contour", "neuralimage"})
+_PRODUCTS = frozenset({"kraken-hub", "contour", "neuralimage", "karakal", "krona", "csliser", "kategb"})
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}\Z")
 

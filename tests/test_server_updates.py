@@ -113,3 +113,18 @@ def test_malformed_plugin_catalog_is_not_published(tmp_path, monkeypatch):
         for payload in ("{not json", json.dumps({"plugins": "neuralimage"}), json.dumps({"plugins": [{"version": "1"}]})):
             catalog_path.write_text(payload, encoding="utf-8")
             assert client.get("/api/v1/updates/neuralimage/stable/plugins.json").status_code == 404
+
+def test_publishes_all_bundled_plugin_ids(tmp_path, monkeypatch):
+    from kraken_hub.composition.app import bundled_catalog_path
+    from kraken_core.plugins import load_plugin_catalog
+
+    monkeypatch.setenv("KRAKEN_UPDATES_ROOT", str(tmp_path))
+    with TestClient(create_app(development=True)) as client:
+        for plugin in load_plugin_catalog(bundled_catalog_path()):
+            channel = tmp_path / plugin.id / "stable"
+            channel.mkdir(parents=True)
+            (channel / "setup.exe").write_bytes(b"installer")
+            (channel / "version.json").write_text(json.dumps({
+                "version": "1", "download_url": "setup.exe", "sha256": hashlib.sha256(b"installer").hexdigest(),
+            }))
+            assert client.get(f"/api/v1/updates/{plugin.id}/stable/version.json").status_code == 200

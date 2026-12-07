@@ -117,9 +117,6 @@ def run_manager_gui(
         )
         controller = shell._desktop_controller
         controller._live_control_host = live_host
-        plugins_page = shell.page("plugins")
-        if plugins_page is not None:
-            plugins_page.set_content(_plugin_panel(items, launch_plugin=plugin_launcher))
         performers_page = shell.page("performers")
         if performers_page is not None:
             performers_page.set_content(_performer_panel(service))
@@ -148,9 +145,24 @@ def run_manager_gui(
         settings = QSettings("Kraken", "KrakenHub")
         from kraken_hub.presentation.qt.preferences_dialog import program_server_url
 
-        server_url = os.getenv("KRAKEN_SERVER_URL", "") or program_server_url(settings)
-        if service.server_connection is not None:
-            server_url = service.server_connection.base_url
+        def plugin_server_url() -> str:
+            if service.server_connection is not None:
+                return service.server_connection.base_url
+            return os.getenv("KRAKEN_SERVER_URL", "") or program_server_url(settings)
+
+        def inventory_changed(item: PluginInventoryItem) -> None:
+            controller.plugin_items[item.metadata.id] = item
+            controller.agent_runtime.plugins = tuple(controller.plugin_items.values())
+
+        plugins_page = shell.page("plugins")
+        if plugins_page is not None:
+            plugins_page.set_content(
+                _plugin_panel(
+                    items, launch_plugin=plugin_launcher, server_url=plugin_server_url,
+                    inventory_changed=inventory_changed,
+                )
+            )
+        server_url = plugin_server_url()
         configured_update_url = (
             update_url
             or os.getenv("KRAKEN_UPDATE_URL", "")

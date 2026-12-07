@@ -8,6 +8,7 @@ from kraken_core.theme import apply_app_theme, normalize_theme
 from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QActionGroup, QCloseEvent, QDragEnterEvent, QDropEvent, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
+    QComboBox,
     QDockWidget,
     QLabel,
     QMainWindow,
@@ -274,7 +275,38 @@ class ContourMainView(QMainWindow):
         tools_widget.setMinimumWidth(0)
         tools_widget.setMaximumWidth(16_777_215)
         tools_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        toolbar.addWidget(tools_widget)
+        self.inspection_tools = QComboBox()
+        self.inspection_tools.setAccessibleName("Рабочая панель")
+        self.inspection_tools.addItems(["Contour", "Аномалии топологии", "Локальная цепь", "Элементы"])
+        toolbar.addWidget(self.inspection_tools)
+        editor_action = toolbar.addWidget(tools_widget)
+
+        def switch(label):
+            widget = self._widget
+            panel = widget.topology_panel
+            editor_action.setVisible(label == "Contour")
+            review = label in ("Аномалии топологии", "Локальная цепь")
+            if review:
+                panel.trace_mode.setChecked(label == "Локальная цепь")
+            else:
+                panel.deactivate()
+            for name, enabled in (("topology_panel", review), ("elements_panel", label == "Элементы")):
+                page = getattr(widget, name, None)
+                if page is not None:
+                    widget.right_tabs.setTabVisible(widget.right_tabs.indexOf(page), enabled)
+            if label != "Contour":
+                target = panel if review else widget.elements_panel
+                widget.right_tabs.show()
+                widget.right_tabs.setCurrentWidget(target)
+            else:
+                widget.right_tabs.setVisible(any(widget.right_tabs.isTabVisible(i)
+                                                 for i in range(widget.right_tabs.count())))
+        self.inspection_tools.currentTextChanged.connect(switch)
+        def trace_toggled(enabled):
+            if self.inspection_tools.currentText() in ("Аномалии топологии", "Локальная цепь"):
+                self.inspection_tools.setCurrentText("Локальная цепь" if enabled else "Аномалии топологии")
+        self._widget.topology_panel.trace_mode.toggled.connect(trace_toggled)
+        switch("Contour")
         return toolbar
 
     @staticmethod

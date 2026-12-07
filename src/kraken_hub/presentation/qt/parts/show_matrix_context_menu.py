@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 from tempfile import mkdtemp
-from threading import Thread
+from threading import Event, Thread
 
 from kraken_manager.domain.identity import Permission
 
@@ -34,6 +34,10 @@ class ShowMatrixContextMenuMixin:
             self._export_selected_frame_files(context)
         elif action_id == "open_in_contour":
             self._open_selected_frames_in_contour(context)
+        elif action_id == "topology":
+            self._open_topology(context)
+        elif action_id == "compare_cif":
+            self._open_topology(context, compare_versions=True)
         elif action_id == "assign_work":
             self.send_selection_for_review()
         elif action_id == "create_planned_work":
@@ -64,6 +68,76 @@ class ShowMatrixContextMenuMixin:
             return
         if selection:
             self.open_work_planning(matrix_scope=(str(layer_id), selection))
+
+    def _open_topology(self, context, *, compare_versions=False) -> None:
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QApplication
+
+        from .stage_topology import stage_topology
+        from .layer_create_thread import _BackgroundCallThread
+
+        workspace = self._workspace
+        if workspace is None or not self.can_open_in_contour():
+            return
+        image_id = str(workspace.image_representation_combo.currentData() or "")
+        vector_id = str(workspace.vector_representation_combo.currentData() or "")
+        if not image_id or not vector_id:
+            self._error("Выберите представления изображений и CIF")
+            return
+        project_id, layer_id = str(self._project_id), str(workspace._selected_layer_id)
+        selection = context.selection
+        cancelled = Event()
+        service = self.service
+        worker = _BackgroundCallThread(
+            lambda: stage_topology(service, project_id, layer_id, image_id, vector_id, tuple(selection.coordinates(maximum=10_000)),
+                                   cancelled=cancelled.is_set, compare_versions=compare_versions),
+        )
+        app = QApplication.instance()
+        def finish_before_exit():
+            cancelled.set()
+            worker.wait()
+        app.aboutToQuit.connect(finish_before_exit)
+        self.shell.destroyed.connect(cancelled.set)
+        self._background_workers.add(worker)
+        layout_args = tuple(self._frames_per_row_arguments())
+        def launch(stage):
+            root = Path(stage.name)
+            if (cancelled.is_set() or sip.isdeleted(self.shell) or self._project_id != project_id or self._workspace is not workspace
+                    or str(workspace._selected_layer_id) != layer_id
+                    or str(workspace.image_representation_combo.currentData()) != image_id
+                    or str(workspace.vector_representation_combo.currentData()) != vector_id):
+                stage.cleanup()
+                return
+            try:
+                process = self._launch_managed_plugin("contour", arguments=(
+                    "--input-dir", str(root / "images"), "--cif-dir", str(root / "vectors"), "--topology", *layout_args))
+            except (OSError, RuntimeError, ValueError) as exc:
+                stage.cleanup()
+                self._error(str(exc))
+                return
+            if process is None:
+                stage.cleanup()
+                return
+            def cleanup():
+                try:
+                    process.wait()
+                finally:
+                    stage.cleanup()
+            Thread(target=cleanup, name="contour-geometry-cleanup", daemon=True).start()
+        worker.succeeded.connect(launch)
+        def failed(message):
+            if not cancelled.is_set() and not sip.isdeleted(self.shell):
+                self._error(message)
+        def finished():
+            self._background_workers.discard(worker)
+            app.aboutToQuit.disconnect(finish_before_exit)
+            if not sip.isdeleted(self.shell):
+                self.shell.destroyed.disconnect(cancelled.set)
+        worker.failed.connect(failed)
+        worker.finished.connect(finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+        self.shell.statusBar().showMessage("Подготовка кадров и версий CIF…", 5000)
 
     def _open_selected_frames_in_contour(self, context) -> None:
         workspace = self._workspace

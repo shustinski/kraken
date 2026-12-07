@@ -4,8 +4,8 @@ from threading import Event
 from uuid import uuid4
 
 from PyQt6 import sip
-from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtGui import QPixmap
+from PyQt6.QtCore import QPointF, QTimer, Qt
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout,
     QLabel, QPushButton, QSpinBox, QVBoxLayout)
 
@@ -76,11 +76,16 @@ class _AsyncDialog(QDialog):
 
 
 class MosaicBlockDialog(_AsyncDialog):
-    def __init__(self, path, parent=None, *, background_workers=None, block_loader=None, vector_exporter=None):
+    def __init__(self, path, parent=None, *, background_workers=None, block_loader=None, vector_exporter=None,
+                 stitch_plan=None, source_exporter=None, vector_reader=None):
         super().__init__(parent)
         self._path, self._worker, self._background, self._metadata = path, None, background_workers, None
         self._block_loader = block_loader
         self._vector_exporter, self._export_cancel = vector_exporter, None
+        self._block_image = None
+        self._site = None
+        self._outlines = ()
+        self._refresh_requested = False
         self.setWindowTitle("Мозаика · просмотр блоков")
         self.resize(800, 720)
         layout = QVBoxLayout(self)
@@ -106,6 +111,10 @@ class MosaicBlockDialog(_AsyncDialog):
         self.image = QLabel()
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.image, 1)
+        from .mosaic_topology_panel import MosaicTopologyPanel
+        self.topology = MosaicTopologyPanel(self, vector_exporter, stitch_plan, source_exporter, vector_reader)
+        self.topology.hide()
+        layout.addWidget(self.topology)
         self.refresh()
 
     def refresh(self):
@@ -117,7 +126,13 @@ class MosaicBlockDialog(_AsyncDialog):
                 return loader(column, row, coverage)
             with MosaicReader(path) as reader:
                 return block_preview(reader, column, row, coverage=coverage)
-        self._call(read)
+        if not self._call(read):
+            self._refresh_requested = True
+
+    def _after_call(self):
+        if self._refresh_requested and self.isVisible():
+            self._refresh_requested = False
+            self.refresh()
 
     def _loaded(self, value):
         if isinstance(value, dict) and value.get("kind") == "vector_export_failed":
@@ -136,8 +151,8 @@ class MosaicBlockDialog(_AsyncDialog):
         self.row.setMaximum(rows-1)
         pixmap = QPixmap()
         pixmap.loadFromData(data, "PNG")
-        self.image.setPixmap(pixmap.scaled(740, 560, Qt.AspectRatioMode.KeepAspectRatio,
-                                         Qt.TransformationMode.FastTransformation))
+        self._block_image = (pixmap, x, y)
+        self._draw_block()
         render = self._metadata["render"]
         self.status.setText(f"{render['width']} × {render['height']} px · блок ({x}, {y}) · "
                            f"{self._metadata['sampling']} / {self._metadata['overlap']}\n"
@@ -147,6 +162,56 @@ class MosaicBlockDialog(_AsyncDialog):
             self.status.setText(self.status.text() + "\nКонтуры — зелёные; расхождения кадров — красные. "
                 f"Блоков с расхождениями: {vectors['conflict_blocks']}. Электрическая связность не подтверждена.")
         self.export_button.setEnabled(self._vector_exporter is not None and "vector_stitch" in self._metadata)
+        self.topology.setVisible("vector_stitch" in self._metadata)
+
+    def mark_site(self, xy, outlines=()):
+        self._site, self._outlines = xy, outlines
+        self._draw_block()
+
+    def _draw_block(self):
+        if self._block_image is None:
+            return
+        base, x, y = self._block_image
+        if base.isNull():
+            return
+        pixmap = base.copy()
+        painter = QPainter(pixmap)
+        painter.translate(-x, -y)
+        painter.setPen(QPen(QColor("#00c7ff"), 1))
+        for polygon in self._outlines:
+            left, top, right, bottom = polygon.bounds
+            if right < x-.5 or bottom < y-.5 or left > x+pixmap.width()-.5 or top > y+pixmap.height()-.5:
+                continue
+            path = QPainterPath()
+            for ring in (polygon.exterior, *polygon.interiors):
+                points = iter(ring.coords)
+                path.moveTo(*next(points))
+                for px, py in points:
+                    path.lineTo(px, py)
+            painter.drawPath(path)
+        if self._site is not None:
+            painter.setPen(QPen(QColor("#ffb000"), 1))
+            painter.drawEllipse(QPointF(*self._site), 3, 3)
+        painter.end()
+        self.image.setPixmap(pixmap.scaled(740, 560, Qt.AspectRatioMode.KeepAspectRatio,
+                                          Qt.TransformationMode.FastTransformation))
+
+    def image_coordinate(self, position):
+        if not self._block_image:
+            return None
+        base, x, y = self._block_image
+        pixmap = self.image.pixmap()
+        if not pixmap or pixmap.isNull():
+            return None
+        px = position.x() - (self.image.width()-pixmap.width())/2
+        py = position.y() - (self.image.height()-pixmap.height())/2
+        if not (0 <= px < pixmap.width() and 0 <= py < pixmap.height()):
+            return None
+        render = self._metadata["render"]
+        left, top, *_ = render["bounds"]
+        step = render["block_size"]
+        return ((x-.5 + px*base.width()/pixmap.width(), y-.5 + py*base.height()/pixmap.height()),
+                (x-left)//step, (y-top)//step)
 
     def export_vectors(self):
         if self._export_cancel is not None and self._worker is not None:
@@ -170,11 +235,13 @@ class MosaicBlockDialog(_AsyncDialog):
         self._call(export)
 
     def closeEvent(self, event):
+        self.topology.shutdown()
         if self._export_cancel is not None:
             self._export_cancel.set()
         super().closeEvent(event)
 
     def reject(self):
+        self.topology.shutdown()
         if self._export_cancel is not None:
             self._export_cancel.set()
         super().reject()
@@ -331,7 +398,8 @@ class ComputedStitchDialog(_AsyncDialog):
             options = extra if isinstance(extra, dict) else {"loader": extra}
             dialog = MosaicBlockDialog(payload if kind == "view" else None, self,
                 background_workers=self._background, block_loader=options.get("loader") if kind == "remote_view" else None,
-                vector_exporter=options.get("exporter"))
+                vector_exporter=options.get("exporter"), stitch_plan=options.get("plan"),
+                source_exporter=options.get("source_exporter"), vector_reader=options.get("vector_reader"))
             self._viewer = dialog
             dialog.show()
             return
@@ -434,7 +502,18 @@ class ComputedStitchDialog(_AsyncDialog):
                 return service.export_stitch_vectors(project_id=project_id, job_id=job_id, destination=destination, cancelled=cancelled)
             def loader(column, row, coverage):
                 return service.stitch_block(project_id, job_id, column, row, coverage=coverage)
-            self._loaded(("remote_view", None, {"loader": loader, "exporter": exporter}))
+            def vector_header():
+                return service.stitch_vector_header(project_id, job_id)
+            def vector_block(column, row):
+                return service.stitch_vector_block(project_id, job_id, column, row)
+            def export_source(version_id, path):
+                version = service.artifact_version(project_id, version_id)
+                if version is None:
+                    raise ValueError(f"Исходная версия CIF недоступна: {version_id}")
+                service.export_artifact_version(project_id, version, path)
+            plan = next(p for p in self.snapshot["model"]["stitches"] if (p["id"], p["revision"]) == key)
+            self._loaded(("remote_view", None, {"loader": loader, "exporter": exporter,
+                "plan": plan, "source_exporter": export_source, "vector_reader": (vector_header, vector_block)}))
 
     def reject(self):
         self._disconnect_change_bus()

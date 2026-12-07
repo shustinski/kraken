@@ -44,6 +44,20 @@ def build_ui(self) -> None:
     self.right_tabs.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
     self.files_tab = self._build_files_tab()
     self.right_tabs.addTab(self.files_tab, "Files")
+    from contour.ui.stitched_sources import stitched_sources
+    from contour.ui.topology_elements import ElementsPanel
+    from contour.ui.topology_panel import TopologyPanel
+
+    def current_frame():
+        return self._workspace.current_image_path
+
+    self.elements_panel = ElementsPanel(self.polygon_editor, current_frame)
+    self.topology_panel = TopologyPanel(self.polygon_editor, current_frame,
+                                       stitched_workspace=lambda: stitched_sources(self))
+    self.topology_panel.element_context = lambda: (self.elements_panel.cells, self.elements_panel.pins)
+    self.elements_panel.changed.connect(self.topology_panel.invalidate)
+    self.right_tabs.addTab(self.topology_panel, "Аномалии топологии")
+    self.right_tabs.addTab(self.elements_panel, "Элементы")
     if hasattr(self, "_gamification_profile_service") and USE_GAMIFICATION:
         self.gamification_panel = GamificationPanel(self._gamification_profile_service, parent=self.right_tabs)
         self.gamification_panel.messageRequested.connect(self._append_log)

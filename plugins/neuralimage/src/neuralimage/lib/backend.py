@@ -2,6 +2,7 @@ import io
 import json
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Iterable, TextIO
 
 import numpy as np
@@ -64,6 +65,22 @@ def cif_to_jpg(cif_file: str | os.PathLike[str] | TextIO) -> Image.Image | tuple
             draw.ellipse(ellipse, outline=1, fill=1)
 
     return image
+
+
+def save_binary_cif_png(image: Image.Image, path: Path) -> None:
+    """Publish a lossless CIF mask before removing matching legacy cache files."""
+    temporary = NamedTemporaryFile(dir=path.parent, suffix='.tmp', delete=False)
+    temporary_path = Path(temporary.name)
+    try:
+        with temporary:
+            if image.mode != '1':
+                image = image.convert('L').point(lambda value: 255 if value else 0, mode='1')
+            image.save(temporary, format='PNG')
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+    for suffix in ('.jpg', '.jpeg'):
+        path.with_suffix(suffix).unlink(missing_ok=True)
 
 
 def check_and_get_size(cif_line: list[str]) -> tuple[bool, tuple[int, int] | list[int]]:

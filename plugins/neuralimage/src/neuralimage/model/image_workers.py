@@ -59,8 +59,7 @@ class ConvertCifThread(threading.Thread):
                     relative_parent = Path()
             output_dir = self.savepath / relative_parent
             output_dir.mkdir(parents=True, exist_ok=True)
-            save_path = output_dir / f'{file.stem}.jpg'
-            converted.save(save_path)
+            backend.save_binary_cif_png(converted, output_dir / f'{file.stem}.png')
 
         if self.callback is not None:
             self.callback()

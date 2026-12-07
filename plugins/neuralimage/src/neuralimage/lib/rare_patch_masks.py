@@ -39,11 +39,11 @@ def prepare_label_folder_for_rare_patch_editor(
     binary_label_root.mkdir(parents=True, exist_ok=True)
 
     if log_callback is not None:
-        log_callback('Обнаружены CIF-метки. Начинаю преобразование в JPG для редактора редких областей.')
+        log_callback('Обнаружены CIF-метки. Начинаю преобразование в однобитные PNG для редактора редких областей.')
 
     for cif_path in cif_files:
         if log_callback is not None:
-            log_callback(f'Преобразую в jpg файл {cif_path.stem}')
+            log_callback(f'Преобразую {cif_path.name} в PNG')
         _target_path, error_message = prepare_cif_label_raster(cif_path, binary_label_root)
         if error_message is not None:
             return binary_label_root, error_message
@@ -62,7 +62,7 @@ def prepare_cif_label_raster(
         else source_path.parent.parent / 'binary_cif'
     )
     target_root.mkdir(parents=True, exist_ok=True)
-    target_path = target_root / f'{source_path.stem}.jpg'
+    target_path = target_root / f'{source_path.stem}.png'
     try:
         if target_path.stat().st_mtime_ns >= source_path.stat().st_mtime_ns:
             return target_path, None
@@ -72,7 +72,7 @@ def prepare_cif_label_raster(
     converted = backend.cif_to_jpg(source_path)
     if isinstance(converted, tuple) and converted[0] == 0:
         return None, f'Ошибка в {source_path.name}: {converted[1]}'
-    converted.save(target_path)
+    backend.save_binary_cif_png(converted, target_path)
     return target_path, None
 
 

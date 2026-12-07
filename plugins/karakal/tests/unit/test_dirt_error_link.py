@@ -8,9 +8,12 @@ import cv2
 import numpy as np
 from PyQt6.QtCore import QSettings
 
+from karakal.core import dirt_error_link as dirt_error_link_mod
 from karakal.core.dirt_error_link import (
+    begin_cell_dirt_level_cache,
     cell_dirt_level,
     combine_dirt_regions,
+    end_cell_dirt_level_cache,
     filter_frame_result_by_dirt,
     frame_cell_dirt_levels,
 )
@@ -75,6 +78,36 @@ def _cell(
         outline=outline,
         feature_snapshot={"width_ratio": 1.0, "height_ratio": 1.0, "area_ratio": 1.0, "solidity": 0.9},
     )
+
+
+def test_cell_dirt_level_cache_rejects_stale_entry_with_recycled_regions_id() -> None:
+    """Cache must not return another regions tuple's level when only numeric ids collide.
+
+    Does not rely on the allocator reusing an address: plants a colliding key with a
+    different retained regions object, which is what a recycled id would look like.
+    """
+
+    cell = _cell((0, 0, 8, 8))
+    inside = _region(1, LEVEL_HEAVY, (0, 0, 8, 8))
+    outside = _region(2, LEVEL_HEAVY, (100, 100, 8, 8))
+    begin_cell_dirt_level_cache()
+    try:
+        regions_hit = (inside,)
+        assert cell_dirt_level(cell, regions_hit) == LEVEL_HEAVY
+        regions_miss = (outside,)
+        assert cell_dirt_level(cell, regions_miss) == ""
+        cache = dirt_error_link_mod._cell_dirt_level_cache
+        assert cache is not None
+        # Simulate a freed temporary tuple whose id was reused by regions_miss.
+        colliding_key = (id(cell), id(regions_miss))
+        cache[colliding_key] = (cell, regions_hit, LEVEL_HEAVY)
+        assert cell_dirt_level(cell, regions_miss) == ""
+        # Genuine same-object hits still reuse the stored level.
+        assert cell_dirt_level(cell, regions_hit) == LEVEL_HEAVY
+        assert cell_dirt_level(cell, regions_miss) == ""
+    finally:
+        end_cell_dirt_level_cache()
+        assert dirt_error_link_mod._cell_dirt_level_cache is None
 
 
 def test_cell_dirt_level_picks_strongest_and_respects_holes_and_outline() -> None:

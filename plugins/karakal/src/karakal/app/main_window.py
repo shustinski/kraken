@@ -1143,6 +1143,18 @@ class KarakalWidget(QWidget):
         matrix_layer_layout.addWidget(self.grid_matrix_layer_combo, stretch=1)
         header_layout.addWidget(self._grid_matrix_layer_row)
         self._grid_matrix_layer_row.setVisible(False)
+        self._grid_matrix_fill_row = QWidget(header)
+        fill_layout = QHBoxLayout(self._grid_matrix_fill_row)
+        fill_layout.setContentsMargins(0, 0, 0, 0)
+        fill_layout.setSpacing(6)
+        self.grid_matrix_fill_label = QLabel(self._t("grid_matrix_fill.label"), self._grid_matrix_fill_row)
+        fill_layout.addWidget(self.grid_matrix_fill_label)
+        self.grid_matrix_fill_combo = _NoWheelComboBox(self._grid_matrix_fill_row)
+        self.grid_matrix_fill_combo.addItem(self._t("grid_matrix_fill.errors"), "errors")
+        self.grid_matrix_fill_combo.addItem(self._t("grid_matrix_fill.dirt"), "dirt")
+        self.grid_matrix_fill_combo.setToolTip(self._t("grid_matrix_fill.hint"))
+        fill_layout.addWidget(self.grid_matrix_fill_combo, stretch=1)
+        header_layout.addWidget(self._grid_matrix_fill_row)
         self.grid_inspection_legend = MatrixLegendWidget(header)
         header_layout.addWidget(self.grid_inspection_legend)
         root_layout.addWidget(header)
@@ -1258,10 +1270,6 @@ class KarakalWidget(QWidget):
         )
         self.grid_inspection_content_tabs.addTab(grid_percentiles_page, self._t("tab.percentiles"))
         self.grid_percentiles_page = grid_percentiles_page
-        from ..ui.memory_map_panel import MemoryMapPanel
-
-        self.memory_map_panel = MemoryMapPanel(self._t, self.grid_inspection_content_tabs)
-        self.grid_inspection_content_tabs.addTab(self.memory_map_panel, self._t("tab.memory_map"))
         root_layout.addWidget(self.grid_inspection_content_tabs, stretch=1)
 
         for layer_view in self.grid_inspection_matrix_views.values():
@@ -1334,6 +1342,12 @@ class KarakalWidget(QWidget):
             action.triggered.connect(lambda _checked=False, slot=slot: slot())
             project_menu.addAction(action)
         view_menu = self._menu_bar.addMenu(self._t("menu.view"))
+        self._open_matrix_window_action = QAction(self._t("matrix_window.open"), view_menu)
+        self._open_matrix_window_action.triggered.connect(
+            lambda _checked=False: self._presenter._open_detached_matrix_window()
+        )
+        view_menu.addAction(self._open_matrix_window_action)
+        view_menu.addSeparator()
         attention_menu = view_menu.addMenu(self._t("menu.attention_compute"))
         self._attention_compute_action_group = QActionGroup(attention_menu)
         self._attention_compute_action_group.setExclusive(True)
@@ -2408,7 +2422,6 @@ class KarakalWidget(QWidget):
             tabs.setTabText(0, self._t("tab.matrix"))
             if hasattr(self, "grid_percentiles_page"):
                 tabs.setTabText(tabs.indexOf(self.grid_percentiles_page), self._t("tab.percentiles"))
-            tabs.setTabText(tabs.indexOf(self.memory_map_panel), self._t("tab.memory_map"))
             if hasattr(self, "dirt_controls"):
                 self.dirt_controls.retranslate(self._t)
         if hasattr(self, "grid_inspection_layer_tabs"):
@@ -2416,6 +2429,18 @@ class KarakalWidget(QWidget):
             self.grid_inspection_layer_tabs.setTabText(1, self._t("grid_layer.binary"))
         if hasattr(self, "grid_matrix_layer_label"):
             self.grid_matrix_layer_label.setText(self._t("grid_matrix_layer.label"))
+        if hasattr(self, "grid_matrix_fill_label"):
+            self.grid_matrix_fill_label.setText(self._t("grid_matrix_fill.label"))
+            combo = self.grid_matrix_fill_combo
+            current = str(combo.currentData() or "errors")
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem(self._t("grid_matrix_fill.errors"), "errors")
+            combo.addItem(self._t("grid_matrix_fill.dirt"), "dirt")
+            index = combo.findData(current)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+            combo.setToolTip(self._t("grid_matrix_fill.hint"))
+            combo.blockSignals(False)
         if hasattr(self, "grid_filter_settings_check"):
             self.grid_filter_settings_check.setText(self._t("grid_filter.settings_toggle"))
             self.grid_filter_settings_check.setToolTip(self._t("grid_filter.settings_toggle_hint"))
@@ -2716,6 +2741,10 @@ class KarakalWidget(QWidget):
         self.grid_matrix_layer_combo.currentIndexChanged.connect(
             self._presenter._on_grid_matrix_layer_selection_changed
         )
+        if hasattr(self, "grid_matrix_fill_combo"):
+            self.grid_matrix_fill_combo.currentIndexChanged.connect(
+                self._presenter._on_grid_matrix_fill_mode_changed
+            )
         self.grid_tuning_preset_combo.currentIndexChanged.connect(self._presenter._on_grid_tuning_preset_changed)
         self.grid_debris_min_area_control.valueChanged.connect(self._presenter._on_grid_debris_min_area_changed)
         self.grid_sparse_reach_auto_check.toggled.connect(self._presenter._on_grid_sparse_reach_changed)

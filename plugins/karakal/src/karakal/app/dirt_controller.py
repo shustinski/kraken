@@ -552,6 +552,34 @@ class DirtController(QObject):
             marks[key] = QColor(LEVEL_COLORS.get(worst.level, LEVEL_COLORS[LEVEL_LIGHT]))
         return marks
 
+    def frame_dirt_peaks(self, *, state=None, layers: tuple[str, ...] | None = None) -> dict[str, float]:
+        """Max zone ``peak`` per frame on the active dirt layers (same layers as the list/tree).
+
+        Only frames with a known dirt result are listed. A clean frame (no regions) gets peak 0;
+        frames that were never analysed for dirt are omitted (neutral / no-data on the matrix).
+        ``layers`` overrides the active-tab layer set (detached matrix windows pass their own).
+        """
+
+        peaks: dict[str, float] = {}
+        use_layers = tuple(str(layer) for layer in layers) if layers is not None else self.dirt_layers(state=state, pair_only=False)
+        if layers is None and not any(self.results_for(layer) for layer in use_layers):
+            # Active layers empty (no tab / no shown layer): fall back to every layer that has
+            # results so peaks stay available for the dirt fill mode and unit tests.
+            # Explicit ``layers=`` (detached windows) must not spill into other layers.
+            use_layers = tuple(self._results.keys())
+        keys: set[str] = set()
+        for layer in use_layers:
+            keys.update(self.results_for(layer))
+        for key in keys:
+            peak = 0.0
+            for layer in use_layers:
+                result = self.result_for(layer, key)
+                if result is None or not result.regions:
+                    continue
+                peak = max(peak, max(float(region.peak) for region in result.regions))
+            peaks[str(key)] = float(peak)
+        return peaks
+
     def _refresh_partial(self) -> None:
         """Views refreshed while the search runs. Each refresh lists every dirty frame found so far;
         the next one waits ten times as long as it took (a big run stays responsive, the end of the
@@ -560,12 +588,16 @@ class DirtController(QObject):
         from time import perf_counter
 
         started = perf_counter()
-        self.refresh_views()
+        self.refresh_views(partial=True)
         spent_ms = 1000.0 * (perf_counter() - started)
         self._partial_timer.setInterval(max(PARTIAL_REFRESH_MS, int(10.0 * spent_ms)))
 
-    def refresh_views(self) -> None:
-        """Matrix marks of the shown layer and the frame windows that are open."""
+    def refresh_views(self, *, partial: bool = False) -> None:
+        """Matrix marks of the shown layer and the frame windows that are open.
+
+        ``partial=True`` (while dirt search streams): dirt-fill views use soft peak updates
+        (full ``refresh_scene`` if the colour window shifts); error-fill views only get corner marks.
+        """
 
         if self._results:
             if self.is_outdated_version():
@@ -574,6 +606,7 @@ class DirtController(QObject):
                 self._show_summary()
         model_id = self.shown_model_id()
         marks = self.frame_marks(model_id)
+        peaks = self.frame_dirt_peaks()
         listed = self.listed_frames()
         self._controls.set_frames(
             [
@@ -583,19 +616,25 @@ class DirtController(QObject):
         )
         self._update_title()
         shown = {key for key, _result in listed} if self._controls.filter_on() and self._results else None
+        # Tab matrices keep the shown-layer dirt; detached windows use their own layer (presenter).
         for view in self._presenter._grid_inspection_views().values():
             setter = getattr(view, "set_dirt_marks", None)
             if callable(setter):
                 setter(marks)
+            peaks_setter = getattr(view, "set_dirt_peaks", None)
+            if callable(peaks_setter):
+                peaks_setter(peaks, soft=bool(partial))
             filter_setter = getattr(view, "set_dirt_filter_keys", None)
             if callable(filter_setter):
                 filter_setter(shown)
+        apply_detached = getattr(self._presenter, "_apply_dirt_to_detached_matrix_windows", None)
+        if callable(apply_detached):
+            apply_detached(partial=bool(partial), filter_on=bool(shown is not None))
         frame_sets = getattr(self._presenter, "_frame_sets_controller", None)
         if frame_sets is not None:
             frame_sets.schedule_refresh()
         for dialog in list(getattr(self._presenter, "_details_dialogs", ()) or ()):
             self.update_dialog(dialog)
-
     def update_dialog(self, dialog) -> None:
         setter = getattr(dialog, "set_dirt_result", None)
         record = getattr(dialog, "_record", None)

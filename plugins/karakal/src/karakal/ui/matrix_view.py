@@ -1618,7 +1618,11 @@ class MatrixLegendWidget(QFrame):
             if info.score_view_mode == "percentile"
             else "matrix.legend.within_run"
         )
-        self.title_label.setText(f"{self._i18n.tr(mode_key)} · {info.metric_key or 'score'}")
+        metric_key = str(info.metric_key or "score")
+        metric_title = self._i18n.tr(f"matrix.metric.{metric_key}")
+        if metric_title == f"matrix.metric.{metric_key}":
+            metric_title = metric_key
+        self.title_label.setText(f"{self._i18n.tr(mode_key)} · {metric_title}")
         self.range_label.setText(
             f"{self._format_value(info.low)}  ·  {self._i18n.tr('matrix.legend.direction')}  ·  {self._format_value(info.high)}"
         )
@@ -1709,6 +1713,7 @@ class MatrixListWidget(QGraphicsView):
         self._subpixel_comparison_mode = ComparisonMode.DISAGREEMENT
         self._subpixel_grid_cache: OrderedDict[tuple[object, ...], SubpixelGrid] = OrderedDict()
         self._subpixel_grid_cache_bytes = 0
+        self._tile_cache_budget_factor = 1.0
         self._item_by_key: dict[str, _MatrixCellItem] = {}
         # Visibility of the items under the overview layer as last applied: (overview on, overlay
         # keys), and the keys to apply again (new items, items set one by one since).
@@ -1730,6 +1735,10 @@ class MatrixListWidget(QGraphicsView):
         self._pending_pulse_timer.timeout.connect(self._toggle_pending_pulse)
         self._frozen_color_window: tuple[float, float] | None = None
         self._grid_inspection_visual_mode = False
+        # "errors" = cell-defect damage fill; "dirt" = dirt-peak fill (same gradient / auto window).
+        self._grid_matrix_fill_mode = "errors"
+        self._dirt_peak_by_key: dict[str, float] = {}
+        self._dirt_marks: dict[str, QColor] = {}
         self._grid_inspection_cache: OrderedDict[tuple[object, ...], tuple[QPixmap, GridCellAnomalyResult]] = (
             OrderedDict()
         )
@@ -1818,9 +1827,15 @@ class MatrixListWidget(QGraphicsView):
 
         self._profiler = profiler
 
+    def set_tile_cache_budget_factor(self, factor: float) -> None:
+        """Scale the in-memory tile cache (detached matrices use a smaller share)."""
+
+        self._tile_cache_budget_factor = max(0.05, min(1.0, float(factor)))
+
     def _tile_cache_limit_bytes(self) -> int:
         config = self._profiler.config if self._profiler is not None else load_performance_config()
-        return int(config.tile_cache_limit_mb) * 1024 * 1024
+        factor = float(getattr(self, "_tile_cache_budget_factor", 1.0) or 1.0)
+        return int(config.tile_cache_limit_mb * 1024 * 1024 * factor)
 
     def _record_ui_duration(
         self,
@@ -1986,7 +2001,17 @@ class MatrixListWidget(QGraphicsView):
         self.colorScaleChanged.emit(self.color_scale_info())
 
     def color_scale_info(self) -> MatrixColorScaleInfo:
-        if self._grid_inspection_visual_mode and self._grid_inspection_payload_by_key:
+        if self._grid_inspection_visual_mode and self._grid_matrix_fill_mode == "dirt":
+            peaks = [
+                max(0.0, min(1.0, float(peak)))
+                for peak in self._dirt_peak_by_key.values()
+                if math.isfinite(float(peak))
+            ]
+            scores = [1.0 - peak for peak in peaks]
+            raw_values = list(peaks)
+            metric_key = "grid_dirt_peak"
+            higher_is_better = True
+        elif self._grid_inspection_visual_mode and self._grid_inspection_payload_by_key:
             scores = [
                 1.0 - max(0.0, min(1.0, float(getattr(result, "score", 0.0) or 0.0)))
                 for _pixmap, result in self._grid_inspection_payload_by_key.values()
@@ -2142,6 +2167,60 @@ class MatrixListWidget(QGraphicsView):
                 self._apply_item_style(item, sync_tile_state=False)
         self.viewport().update()
 
+    def set_dirt_peaks(self, peaks: dict[str, float] | None, *, soft: bool = False) -> None:
+        """Per-frame dirt peak (0..1) for the dirt fill mode. Does not recompute analysis.
+
+        ``soft=True`` (partial dirt search): restyle only changed keys when the colour window
+        stays the same. If the auto window shifts, fall back to ``refresh_scene`` so already
+        painted tiles/overview stay aligned with the legend (partial peaks otherwise diverge).
+        """
+
+        normalized = {
+            str(key): max(0.0, min(1.0, float(value)))
+            for key, value in dict(peaks or {}).items()
+            if math.isfinite(float(value))
+        }
+        previous = self._dirt_peak_by_key
+        if normalized == previous:
+            return
+        changed = {key for key in set(previous) | set(normalized) if previous.get(key) != normalized.get(key)}
+        self._dirt_peak_by_key = normalized
+        if self._grid_matrix_fill_mode != "dirt":
+            return
+        window_before = self.color_window()
+        self._update_grid_inspection_score_window()
+        window_changed = self.color_window() != window_before
+        if soft and changed and not window_changed:
+            for key in changed:
+                item = self._item_by_key.get(key)
+                if item is not None:
+                    self._apply_item_style(item, sync_tile_state=False)
+            self._refresh_overview_pixels_for_keys(changed)
+            self.viewport().update()
+            self.colorScaleChanged.emit(self.color_scale_info())
+            return
+        # Full path: rebuild overview so low-zoom colour matches tiles (same as set_dirt_filter_keys).
+        self.refresh_scene()
+        self.colorScaleChanged.emit(self.color_scale_info())
+
+    def grid_matrix_fill_mode(self) -> str:
+        return str(self._grid_matrix_fill_mode or "errors")
+
+    def set_grid_matrix_fill_mode(self, mode: str, *, refresh: bool = True) -> None:
+        """Switch matrix fill between cell-defect damage and dirt peak (display only)."""
+
+        normalized = "dirt" if str(mode or "").strip().lower() == "dirt" else "errors"
+        if self._grid_matrix_fill_mode == normalized:
+            return
+        self._grid_matrix_fill_mode = normalized
+        # Drop a colour window frozen for the other metric (frame-set filters freeze it).
+        self._frozen_color_window = None
+        if not refresh:
+            return
+        self._update_grid_inspection_score_window()
+        self.refresh_scene()
+        self.colorScaleChanged.emit(self.color_scale_info())
+
     def set_processing_keys(self, processing_keys) -> None:
         previous = set(self._processing_keys)
         self._processing_keys = {str(key) for key in processing_keys}
@@ -2290,10 +2369,22 @@ class MatrixListWidget(QGraphicsView):
         self.refresh_scene()
         self.colorScaleChanged.emit(self.color_scale_info())
 
-    def update_grid_inspection_payloads(self, payload_by_key: dict[str, object] | None) -> None:
-        """Apply a completed result batch without rebuilding the matrix scene."""
+    def update_grid_inspection_payloads(
+        self, payload_by_key: dict[str, object] | None, *, replace: bool = False
+    ) -> None:
+        """Apply a completed result batch without rebuilding the matrix scene.
+
+        Streaming callers pass partial batches (default): keys are merged in.
+        Full projections (hide-in-dirt toggle) pass ``replace=True`` so vanished
+        keys are dropped and an empty map clears every stored result.
+        """
+
+        # Mode-on clears the payload map; enable first so the write below is not wiped.
+        if not self._grid_inspection_visual_mode:
+            self.set_grid_inspection_visual_mode(True, refresh=False)
 
         changed_keys: set[str] = set()
+        kept_keys: set[str] = set()
         for key, payload in (payload_by_key or {}).items():
             key_text = str(key)
             thumbnail = QPixmap()
@@ -2309,8 +2400,20 @@ class MatrixListWidget(QGraphicsView):
             self._grid_inspection_payload_by_key[key_text] = (thumbnail, result)
             self._touch_grid_targets()
             changed_keys.add(key_text)
+            kept_keys.add(key_text)
 
-        if not changed_keys:
+        if replace:
+            removed_keys = set(self._grid_inspection_payload_by_key) - kept_keys
+            for key in removed_keys:
+                self._grid_inspection_payload_by_key.pop(key, None)
+                item = self._item_by_key.get(key)
+                if item is not None:
+                    item.grid_thumbnail = None
+                    item.grid_result = None
+                changed_keys.add(key)
+            self._touch_grid_targets()
+
+        if not changed_keys and not (replace and not kept_keys):
             return
         self.set_grid_inspection_visual_mode(True)
         self._grid_overview_dirty = True
@@ -2318,8 +2421,9 @@ class MatrixListWidget(QGraphicsView):
             item = self._item_by_key.get(key)
             if item is not None:
                 self._apply_item_style(item, sync_tile_state=False)
-        self._refresh_overview_pixels_for_keys(changed_keys, throttle=True)
-        self._sync_low_zoom_visibility_for_keys(changed_keys)
+        if changed_keys:
+            self._refresh_overview_pixels_for_keys(changed_keys, throttle=True)
+            self._sync_low_zoom_visibility_for_keys(changed_keys)
 
     OVERVIEW_FLUSH_INTERVAL_MS = 120
 
@@ -2380,10 +2484,17 @@ class MatrixListWidget(QGraphicsView):
         if self._frozen_color_window is not None:
             self._auto_color_window_low, self._auto_color_window_high = self._frozen_color_window
             return
-        scores = [
-            1.0 - max(0.0, min(1.0, float(getattr(result, "score", 0.0) or 0.0)))
-            for _pixmap, result in self._grid_inspection_payload_by_key.values()
-        ]
+        if self._grid_matrix_fill_mode == "dirt":
+            scores = [
+                1.0 - max(0.0, min(1.0, float(peak)))
+                for peak in self._dirt_peak_by_key.values()
+                if math.isfinite(float(peak))
+            ]
+        else:
+            scores = [
+                1.0 - max(0.0, min(1.0, float(getattr(result, "score", 0.0) or 0.0)))
+                for _pixmap, result in self._grid_inspection_payload_by_key.values()
+            ]
         scores = [max(0.0, min(1.0, score)) for score in scores if math.isfinite(float(score))]
         if not scores:
             self._grid_inspection_score_low = 0.0
@@ -4332,10 +4443,12 @@ class MatrixListWidget(QGraphicsView):
             pen = QPen(DEFAULT_BORDER, MATRIX_DEFAULT_PEN_WIDTH)
         brush_color = self._background_color_for_record(item.record)
         item.set_excluded(excluded)
-        dirt_color = (getattr(self, "_dirt_marks", None) or {}).get(str(item.record.key))
-        if dirt_color is not None:
-            marker_kind = "dirt"
-            marker_color = dirt_color
+        # In dirt-fill mode the fill already shows dirt level — do not duplicate corner marks.
+        if self._grid_matrix_fill_mode != "dirt":
+            dirt_color = (getattr(self, "_dirt_marks", None) or {}).get(str(item.record.key))
+            if dirt_color is not None:
+                marker_kind = "dirt"
+                marker_color = dirt_color
         if excluded:
             marker_kind = None
             marker_color = None
@@ -4554,6 +4667,13 @@ class MatrixListWidget(QGraphicsView):
         if self._grid_inspection_visual_mode:
             if not self._is_grid_inspection_target_record(record):
                 return QColor(64, 68, 74)
+            if self._grid_matrix_fill_mode == "dirt":
+                peak = self._dirt_peak_by_key.get(str(record.key))
+                if peak is None:
+                    # Dirt unknown for this frame — same neutral as a missing cell-defect result.
+                    return self._faded_color(self._background_color_for_grid_result(None), record)
+                quality = 1.0 - max(0.0, min(1.0, float(peak)))
+                return self._faded_color(self._background_color(quality), record)
             payload = self._cached_grid_inspection_payload_for_record(record)
             if payload is None:
                 return self._faded_color(self._background_color_for_grid_result(None), record)

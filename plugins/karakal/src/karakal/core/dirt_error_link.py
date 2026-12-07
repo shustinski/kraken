@@ -24,6 +24,25 @@ from .grid_narrowing import _cell_like, with_cells
 _LEVEL_RANK = {level: idx for idx, level in enumerate(LEVELS)}
 _PAIR_ONLY_REASONS = frozenset({"class_conflict", "network_only"})
 
+# One-refresh cache shared by filter_frame_result_by_dirt and the error list.
+# Keyed by (id(cell), id(regions)); values keep strong refs so freed tuples cannot reuse an id
+# and a colliding key is rejected by ``is`` checks before the cached level is returned.
+_cell_dirt_level_cache: dict[tuple[int, int], tuple[object, object, str]] | None = None
+
+
+def begin_cell_dirt_level_cache() -> None:
+    """Start a short-lived cache for one UI refresh (hide-in-dirt toggle)."""
+
+    global _cell_dirt_level_cache
+    _cell_dirt_level_cache = {}
+
+
+def end_cell_dirt_level_cache() -> None:
+    """Drop the one-refresh cache (releases retained cell/regions refs)."""
+
+    global _cell_dirt_level_cache
+    _cell_dirt_level_cache = None
+
 
 def combine_dirt_regions(*results: FrameDirtResult | None) -> tuple[DirtRegion, ...]:
     """Union of dirty regions from one layer (single-layer view) or two layers (pair view)."""
@@ -104,8 +123,20 @@ def cell_dirt_level(cell, regions: Sequence[DirtRegion]) -> str:
 
     if not regions:
         return ""
+    cache = _cell_dirt_level_cache
+    cache_key: tuple[int, int] | None = None
+    if cache is not None:
+        # Fast path: numeric ids; confirm identity so a recycled id cannot return a stale level.
+        cache_key = (id(cell), id(regions))
+        cached = cache.get(cache_key)
+        if cached is not None:
+            cached_cell, cached_regions, cached_level = cached
+            if cached_cell is cell and cached_regions is regions:
+                return cached_level
     bbox = _cell_bbox(cell)
     if bbox is None:
+        if cache is not None and cache_key is not None:
+            cache[cache_key] = (cell, regions, "")
         return ""
     bx, by, bw, bh = bbox
     outline_pts: np.ndarray | None = None
@@ -128,6 +159,8 @@ def cell_dirt_level(cell, regions: Sequence[DirtRegion]) -> str:
             best_rank = rank
             if best_rank == len(LEVELS) - 1:
                 break
+    if cache is not None and cache_key is not None:
+        cache[cache_key] = (cell, regions, best_level)
     return best_level
 
 

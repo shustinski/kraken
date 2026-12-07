@@ -9,7 +9,7 @@ import re
 import shutil
 import threading
 from bisect import bisect_right
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import datetime
 from heapq import heappush, heapreplace
@@ -324,6 +324,20 @@ class GridLayerPair:
         return bool(self.same_class)
 
 
+@dataclass
+class _DirtFilterRefreshContext:
+    """One-toggle snapshot: settings shared by matrix merge, detached windows and the error list."""
+
+    narrowing: object | None
+    hide_in_dirt: bool
+    selected_error_types: tuple[str, ...]
+    conflict_pairs: tuple[GridLayerPair, ...]
+    # Reused region tuples so cell_dirt_level cache keys stay stable within the refresh.
+    regions_cache: dict[tuple, tuple] = field(default_factory=dict)
+    # Unified payloads per matrix selection (shared by windows on the same layer).
+    payloads_by_selection: dict[str, dict[str, object]] = field(default_factory=dict)
+
+
 def _example_pairs(value: object) -> tuple[tuple[str, tuple[tuple[str, float], ...]], ...]:
     if not isinstance(value, list):
         return ()
@@ -382,6 +396,8 @@ class KarakalPresenter(QObject):
         self._tab_states: dict[object, ExtendMatrixTabState] = {}
         self._pending_build_snapshot: dict[str, object] | None = None
         self._details_dialogs: list[ExtendFrameDetailsDialog] = []
+        # Extra matrix windows of the current run (not saved in the project).
+        self._detached_matrix_windows: list = []
         self._grid_tuning_preset = "balanced"
         try:
             stored = GridCalibration.from_payload(self._settings_service.load_grid_calibration_payload())
@@ -450,12 +466,6 @@ class KarakalPresenter(QObject):
             from .frame_sets_controller import FrameSetsController
 
             self._frame_sets_controller = FrameSetsController(self)
-        self._memory_map_controller = None
-        if getattr(view, "memory_map_panel", None) is not None:
-            from .memory_map_controller import MemoryMapController
-
-            self._memory_map_controller = MemoryMapController(self, view.memory_map_panel)
-            view.grid_inspection_content_tabs.currentChanged.connect(self._on_grid_content_tab_changed)
         from .bank_controller import BankController
 
         # Edits of the layers' banks of normal cells: not an error, taking examples out, bank files, undo.
@@ -512,14 +522,6 @@ class KarakalPresenter(QObject):
         timer.timeout.connect(timer.deleteLater)
         timer.start(max(0, int(msec)))
 
-    def _on_grid_content_tab_changed(self, _index: int) -> None:
-        """The memory map tab shows what the map of the shown layer is (or would be) made of."""
-
-        controller = getattr(self, "_memory_map_controller", None)
-        tabs = getattr(self._view, "grid_inspection_content_tabs", None)
-        if controller is not None and tabs is not None and tabs.currentWidget() is self._view.memory_map_panel:
-            controller.refresh()
-
     def _current_tab_state(self) -> ExtendMatrixTabState | None:
         widget = self.matrix_tabs.currentWidget()
         if widget is None:
@@ -546,6 +548,9 @@ class KarakalPresenter(QObject):
         return str(self.analysis_mode_combo.currentData() or INTER_MODEL_ANALYSIS_MODE)
 
     def _selected_grid_error_types(self) -> tuple[str, ...]:
+        ctx = getattr(self, "_dirt_filter_refresh_context", None)
+        if isinstance(ctx, _DirtFilterRefreshContext):
+            return ctx.selected_error_types
         checks = getattr(self, "grid_error_type_checks", {}) or {}
         selected: list[str] = []
         for _label_key, error_type in GRID_INSPECTION_ERROR_TYPE_OPTIONS:
@@ -881,11 +886,27 @@ class KarakalPresenter(QObject):
         return ("confidence", "binary")
 
     def _grid_inspection_views(self) -> dict[str, object]:
+        """Matrix widgets of the main grid-inspection tab (active layer projection target)."""
+
         views = getattr(self, "grid_inspection_matrix_views", None)
         if isinstance(views, dict) and views:
             return {str(key): value for key, value in views.items()}
         view = getattr(self, "grid_inspection_matrix_view", None)
         return {"confidence": view} if view is not None else {}
+
+    def _detached_matrix_views(self) -> list:
+        return [
+            window.matrix_view
+            for window in list(getattr(self, "_detached_matrix_windows", ()) or ())
+            if getattr(window, "matrix_view", None) is not None
+        ]
+
+    def _all_grid_matrix_views(self) -> list:
+        """Tab matrices plus detached windows (dirt marks / peaks / shared chrome)."""
+
+        views = list(self._grid_inspection_views().values())
+        views.extend(self._detached_matrix_views())
+        return views
 
     def _grid_inspection_model_id_for_state(self, state: ExtendMatrixTabState) -> str | None:
         current = str(getattr(state, "grid_inspection_model_id", "") or "")
@@ -990,6 +1011,326 @@ class KarakalPresenter(QObject):
             state.grid_inspection_matrix_selection = target_selection
         self._sync_grid_pair_table_selection()
 
+    def _on_grid_matrix_fill_mode_changed(self, *_args) -> None:
+        """Switch matrix fill between cell defects and dirt peak (display only, no re-run)."""
+
+        combo = getattr(self._view, "grid_matrix_fill_combo", None)
+        if combo is None:
+            return
+        mode = str(combo.currentData() or "errors")
+        state = self._current_tab_state()
+        if state is not None:
+            state.grid_matrix_fill_mode = mode
+        self._apply_grid_matrix_fill_mode(mode)
+
+    def _apply_grid_matrix_fill_mode(self, mode: str | None = None) -> None:
+        state = self._current_tab_state()
+        fill = str(
+            mode
+            or (getattr(state, "grid_matrix_fill_mode", None) if state is not None else None)
+            or "errors"
+        )
+        if fill not in {"errors", "dirt"}:
+            fill = "errors"
+        combo = getattr(self._view, "grid_matrix_fill_combo", None)
+        if combo is not None:
+            index = combo.findData(fill)
+            if index >= 0 and combo.currentIndex() != index:
+                blocker = QSignalBlocker(combo)
+                combo.setCurrentIndex(index)
+                del blocker
+        dirt = getattr(self, "_dirt_controller", None)
+        peaks = dirt.frame_dirt_peaks() if dirt is not None else {}
+        views = list(self._grid_inspection_views().values())
+        mode_changed = any(view.grid_matrix_fill_mode() != fill for view in views)
+        # Colour window frozen for the other metric must not paint the new one.
+        frame_sets = getattr(self, "_frame_sets_controller", None)
+        if mode_changed and frame_sets is not None and state is not None:
+            model = frame_sets._model(state)
+            model.frozen_window = None
+        for view in views:
+            peaks_setter = getattr(view, "set_dirt_peaks", None)
+            if callable(peaks_setter):
+                peaks_setter(peaks)
+            view.set_grid_matrix_fill_mode(fill)
+        if mode_changed and frame_sets is not None:
+            frame_sets.refresh()
+
+    def _matrix_layer_combo_items(self, state: ExtendMatrixTabState | None) -> list[tuple[str, str]]:
+        """Labels and data for a matrix layer/pair combo (main tab or detached window)."""
+
+        items: list[tuple[str, str]] = []
+        specs = tuple(self._checked_model_specs())
+        if not specs and state is not None:
+            specs = tuple(getattr(state.build_result, "model_specs", ()) or ())
+        for spec in specs:
+            display = str(getattr(spec, "display_name", "") or "")
+            model_id = str(getattr(spec, "model_id", "") or "")
+            if not model_id:
+                continue
+            folder_leaf = ""
+            try:
+                if getattr(spec, "mask_folder", None) is not None:
+                    folder_leaf = self._folder_layer_label(Path(spec.mask_folder), with_parent=True)
+            except Exception:
+                folder_leaf = ""
+            same_display = sum(
+                1
+                for other in specs
+                if str(getattr(other, "display_name", "") or "") == display
+            )
+            label = display or model_id
+            if folder_leaf and same_display >= 2:
+                label = f"{label} ({folder_leaf})"
+            items.append((label, model_id))
+        pairs = tuple(
+            pair
+            for pair in self._grid_layer_pairs()
+            if any(data == pair.first_id for _label, data in items)
+            and any(data == pair.second_id for _label, data in items)
+        )
+        for pair in pairs:
+            items.append((self._grid_pair_label(pair), pair.key))
+        return items
+
+    def _unified_payloads_for_matrix_selection(self, state: ExtendMatrixTabState, selection: str) -> dict[str, object]:
+        """Project stored analysis onto one layer/pair without changing tab state."""
+
+        selection = str(selection or "")
+        if not selection:
+            return {}
+        if self._grid_pair(selection) is not None:
+            return dict(self._shown_pair_findings(state, selection))
+        by_model = getattr(state, "grid_inspection_payloads_by_model", {}) or {}
+        stored = by_model.get(selection) or {}
+        layers: dict[str, dict[str, object]] = {key: {} for key in self._grid_inspection_layer_keys()}
+        for layer_key in self._grid_inspection_layer_keys():
+            payload = stored.get(layer_key)
+            if payload:
+                layers[layer_key] = dict(payload)
+        layers[PAIR_MARKS_LAYER] = self._layer_conflict_marks(state, selection)
+        ctx = getattr(self, "_dirt_filter_refresh_context", None)
+        if isinstance(ctx, _DirtFilterRefreshContext) and selection in ctx.payloads_by_selection:
+            return dict(ctx.payloads_by_selection[selection])
+        payloads = {
+            str(record_key): merged
+            for record_key in {key for layer in layers.values() for key in layer}
+            if (
+                merged := self._merge_grid_layer_results(
+                    {layer_key: layers[layer_key].get(record_key) for layer_key in layers},
+                    record_key=str(record_key),
+                    state=state,
+                    matrix_selection=selection,
+                )
+            )
+            is not None
+        }
+        if isinstance(ctx, _DirtFilterRefreshContext):
+            ctx.payloads_by_selection[selection] = dict(payloads)
+        return payloads
+
+    def _open_detached_matrix_window(self, *, selection: str | None = None) -> object | None:
+        """Open another matrix of the current run in its own window (session only)."""
+
+        state = self._current_tab_state()
+        if state is None or not getattr(state.build_result, "records", None):
+            return None
+        if self._current_app_mode() != "grid_inspection":
+            return None
+        from ..ui.matrix_detached_window import MatrixDetachedWindow
+
+        window = MatrixDetachedWindow(self._t, parent=self._view)
+        window.set_tab_widget(state.widget)
+        items = self._matrix_layer_combo_items(state)
+        initial = str(selection or self._grid_inspection_matrix_selection(state) or "")
+        if initial and not any(data == initial for _label, data in items) and items:
+            initial = items[0][1]
+        window.populate_layers(items, current=initial)
+        fill = str(getattr(state, "grid_matrix_fill_mode", None) or "errors")
+        window.set_fill_mode(fill)
+        window.selectionChanged.connect(self._on_detached_matrix_selection_changed)
+        window.recordActivated.connect(self._on_detached_matrix_record_activated)
+        window.matrix_view.contextMenuRequested.connect(self._on_grid_inspection_context_menu)
+        window.closed.connect(self._forget_detached_matrix_window)
+        self._detached_matrix_windows.append(window)
+        self._refresh_detached_matrix_window(window)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        return window
+
+    def _on_detached_matrix_selection_changed(self, window, _selection: str) -> None:
+        self._refresh_detached_matrix_window(window)
+
+    def _on_detached_matrix_record_activated(self, window, record) -> None:
+        if record is None:
+            return
+        state = self._state_for_detached_window(window)
+        if state is None:
+            return
+        self._open_record_details(record, state, matrix_selection=window.selection())
+
+    def _state_for_detached_window(self, window) -> ExtendMatrixTabState | None:
+        widget = window.tab_widget() if window is not None else None
+        if widget is not None:
+            state = self._tab_states.get(widget)
+            if state is not None:
+                return state
+        return self._current_tab_state()
+
+    def _forget_detached_matrix_window(self, window) -> None:
+        self._detached_matrix_windows = [
+            opened for opened in list(getattr(self, "_detached_matrix_windows", ()) or ()) if opened is not window
+        ]
+
+    def _close_detached_matrix_windows(self, *, tab_widget=None) -> None:
+        """Close floating matrices; optionally only those tied to one matrix tab."""
+
+        kept: list = []
+        closing: list = []
+        for window in list(getattr(self, "_detached_matrix_windows", ()) or ()):
+            if tab_widget is not None and window.tab_widget() is not tab_widget:
+                kept.append(window)
+            else:
+                closing.append(window)
+        self._detached_matrix_windows = kept
+        for window in closing:
+            try:
+                window.closed.disconnect(self._forget_detached_matrix_window)
+            except (TypeError, RuntimeError):
+                pass
+            try:
+                window.hide()
+                window.close()
+            except RuntimeError:
+                pass
+
+    def _refresh_detached_matrix_window(self, window) -> None:
+        state = self._state_for_detached_window(window)
+        view = getattr(window, "matrix_view", None)
+        if state is None or view is None:
+            return
+        items = self._matrix_layer_combo_items(state)
+        current = window.selection()
+        if not any(data == current for _label, data in items):
+            current = items[0][1] if items else ""
+            window.populate_layers(items, current=current)
+        else:
+            window.populate_layers(items, current=current)
+        records = list(self._display_records_for_state(state))
+        # Narrow to frames of this window's layer/pair when the run has several layers.
+        layer_keys = self._matrix_layer_record_keys_for_selection(state, window.selection())
+        if layer_keys is not None:
+            records = [record for record in records if str(record.key) in layer_keys]
+        view.set_layout_config(self._matrix_layout_config(state))
+        view.set_excluded_record_keys(set(state.excluded_record_keys))
+        view.set_grid_inspection_visual_mode(True)
+        view.set_gradient_preset(state.gradient_name or DEFAULT_GRADIENT_NAME)
+        view.set_score_view_mode(
+            str(state.matrix_score_view_mode or DEFAULT_MATRIX_SCORE_VIEW_MODE)
+        )
+        view.set_cell_size(int(getattr(state, "cell_size", DEFAULT_CELL_SIZE)))
+        payloads = self._unified_payloads_for_matrix_selection(state, window.selection())
+        view.set_grid_inspection_payloads(payloads, enabled=bool(payloads))
+        # Always set_records: same keys take the cheap _rebuild_scene_in_place path.
+        view.set_records(records, sort_mode="name", reset_view=False)
+        view.finalize_grid_inspection_payloads()
+        view.set_grid_matrix_fill_mode(window.fill_mode(), refresh=False)
+        self._apply_dirt_to_detached_matrix_window(window)
+        view.set_grid_matrix_fill_mode(window.fill_mode(), refresh=True)
+        title_bit = window.layer_combo.currentText() if window.layer_combo.count() else ""
+        window.setWindowTitle(
+            self._t("matrix_window.title_named", name=title_bit) if title_bit else self._t("matrix_window.title")
+        )
+
+    def _dirt_layers_for_matrix_selection(self, selection: str) -> tuple[str, ...]:
+        pair = self._grid_pair(selection)
+        if pair is not None:
+            return (str(pair.first_id), str(pair.second_id))
+        model_id = self._model_id_for_matrix_selection(selection)
+        return (model_id,) if model_id else ()
+
+    def _apply_dirt_to_detached_matrix_window(self, window, *, partial: bool = False, filter_on: bool | None = None) -> None:
+        """Marks / peaks / dirt filter for one floating matrix, by that window's layer."""
+
+        view = getattr(window, "matrix_view", None)
+        dirt = getattr(self, "_dirt_controller", None)
+        if view is None or dirt is None:
+            return
+        layers = self._dirt_layers_for_matrix_selection(window.selection())
+        marks: dict = {}
+        for mid in layers:
+            marks.update(dirt.frame_marks(mid))
+        peaks = dirt.frame_dirt_peaks(layers=layers) if layers else {}
+        view.set_dirt_marks(marks)
+        view.set_dirt_peaks(peaks, soft=bool(partial))
+        if filter_on is None:
+            controls = getattr(dirt, "_controls", None)
+            filter_on = bool(controls is not None and controls.filter_on() and dirt._results)
+        if filter_on and layers:
+            from ..core.dirt_regions import level_at_least, worst_level
+
+            minimum = dirt._controls.filter_level()
+            shown: set[str] = set()
+            for mid in layers:
+                for key, result in dirt.results_for(mid).items():
+                    if level_at_least(worst_level(result), minimum):
+                        shown.add(str(key))
+            view.set_dirt_filter_keys(shown)
+        else:
+            view.set_dirt_filter_keys(None)
+
+    def _apply_dirt_to_detached_matrix_windows(self, *, partial: bool = False, filter_on: bool = False) -> None:
+        for window in list(getattr(self, "_detached_matrix_windows", ()) or ()):
+            try:
+                self._apply_dirt_to_detached_matrix_window(window, partial=partial, filter_on=filter_on)
+            except RuntimeError:
+                self._forget_detached_matrix_window(window)
+
+    def _refresh_all_detached_matrix_windows(self) -> None:
+        for window in list(getattr(self, "_detached_matrix_windows", ()) or ()):
+            try:
+                self._refresh_detached_matrix_window(window)
+            except RuntimeError:
+                self._forget_detached_matrix_window(window)
+
+    def _refresh_detached_matrix_windows_for_dirt_filter(self) -> None:
+        """Hide-in-dirt toggle: reproject payloads only — keep records, scroll, zoom and fill mode."""
+
+        for window in list(getattr(self, "_detached_matrix_windows", ()) or ()):
+            try:
+                self._refresh_detached_matrix_window_payloads(window)
+            except RuntimeError:
+                self._forget_detached_matrix_window(window)
+
+    def _refresh_detached_matrix_window_payloads(self, window) -> None:
+        """Apply new unified payloads without set_records / layout rebuild."""
+
+        state = self._state_for_detached_window(window)
+        view = getattr(window, "matrix_view", None)
+        if state is None or view is None:
+            return
+        selection = window.selection()
+        payloads = self._unified_payloads_for_matrix_selection(state, selection)
+        # Full projection for this selection: drop vanished keys (streaming path keeps merge-only).
+        # Same frame set and layout: restyle tiles + one overview pass (no set_records / refresh_scene).
+        view.update_grid_inspection_payloads(payloads, replace=True)
+        view.finalize_grid_inspection_payloads()
+
+    def _model_id_for_matrix_selection(self, selection: str) -> str:
+        pair = parse_pair_key(selection)
+        return pair[0] if pair is not None else str(selection or "")
+
+    def _matrix_layer_record_keys_for_selection(
+        self, state: ExtendMatrixTabState, selection: str
+    ) -> set[str] | None:
+        previous = getattr(state, "grid_inspection_matrix_selection", "")
+        state.grid_inspection_matrix_selection = str(selection or "")
+        try:
+            return self._matrix_layer_record_keys(state)
+        finally:
+            state.grid_inspection_matrix_selection = previous
+
     def _on_grid_matrix_layer_selection_changed(self, *_args) -> None:
         combo = getattr(self._view, "grid_matrix_layer_combo", None)
         if combo is None:
@@ -1051,6 +1392,9 @@ class KarakalPresenter(QObject):
     def _grid_conflict_pairs(self) -> tuple[GridLayerPair, ...]:
         """Every checked ones layer with every checked zeros layer of the same source frames."""
 
+        ctx = getattr(self, "_dirt_filter_refresh_context", None)
+        if isinstance(ctx, _DirtFilterRefreshContext):
+            return ctx.conflict_pairs
         specs = self._active_pair_model_specs()
         pairs: list[GridLayerPair] = []
         for ones in specs:
@@ -1199,7 +1543,13 @@ class KarakalPresenter(QObject):
                 frame: _recount_pair(result, []) if isinstance(result, GridFrameAnalysisResult) else result
                 for frame, result in filtered.items()
             }
-        if not self._hide_dirt_errors_enabled():
+        refresh_ctx = getattr(self, "_dirt_filter_refresh_context", None)
+        hide = (
+            bool(refresh_ctx.hide_in_dirt)
+            if isinstance(refresh_ctx, _DirtFilterRefreshContext)
+            else self._hide_dirt_errors_enabled()
+        )
+        if not hide:
             return filtered
         dirt = getattr(self, "_dirt_controller", None)
         pair = self._grid_pair(key)
@@ -1210,7 +1560,7 @@ class KarakalPresenter(QObject):
         return {
             frame: filter_frame_result_by_dirt(
                 result,
-                dirt.regions_for_pair(pair.first_id, pair.second_id, frame),
+                self._dirt_regions_for_matrix_selection(state, key, str(frame), pair_only=False),
                 hide_in_dirt=True,
             )
             for frame, result in filtered.items()
@@ -1439,8 +1789,12 @@ class KarakalPresenter(QObject):
             self.grid_inspection_matrix_view.viewport().update()
         self._refresh_grid_inspection_errors_panel(state)
         self._refresh_open_details_class_conflict(state)
+        if not streaming:
+            self._refresh_all_detached_matrix_windows()
 
-    def _apply_grid_pair_view(self, state: ExtendMatrixTabState, *, streaming: bool) -> None:
+    def _apply_grid_pair_view(
+        self, state: ExtendMatrixTabState, *, streaming: bool, refresh_detached: bool = True
+    ) -> None:
         """The matrix of a ones/zeros pair: its common frames, coloured by their conflicts."""
 
         conflicts = dict(self._shown_pair_findings(state, self._grid_inspection_matrix_selection(state)))
@@ -1461,6 +1815,8 @@ class KarakalPresenter(QObject):
             self.grid_inspection_matrix_view.viewport().update()
         self._refresh_grid_inspection_errors_panel(state)
         self._refresh_grid_pair_details(state)
+        if not streaming and refresh_detached:
+            self._refresh_all_detached_matrix_windows()
 
     def _stream_grid_pair_keys(self, state: ExtendMatrixTabState, changed: dict[str, set[str]]) -> None:
         """Show the conflicts of one streamed batch on the pair or on the shown layer of the pair."""
@@ -5690,6 +6046,7 @@ class KarakalPresenter(QObject):
             return
         state = self._current_tab_state()
         if state is None or not getattr(state.build_result, "records", None):
+            self._close_detached_matrix_windows()
             self._sync_grid_inspection_layer_tabs(None)
             for view in self._grid_inspection_views().values():
                 view.set_grid_inspection_payloads({}, enabled=False)
@@ -5720,6 +6077,7 @@ class KarakalPresenter(QObject):
                 )
             )
             view.set_cell_size(int(getattr(state, "cell_size", DEFAULT_CELL_SIZE)))
+        self._apply_grid_matrix_fill_mode(getattr(state, "grid_matrix_fill_mode", None))
         grid_full_matrix_check = getattr(self, "grid_inspection_percentile_full_matrix_check", None)
         if grid_full_matrix_check is not None:
             state.percentile_filter_full_matrix = bool(grid_full_matrix_check.isChecked())
@@ -5762,6 +6120,9 @@ class KarakalPresenter(QObject):
                 view.finalize_grid_inspection_payloads()
         self._sync_grid_reference_controls(state)
         self._update_grid_calibration_status()
+        # When projected, apply_* already refreshed detached windows once — avoid a second pass.
+        if not projected:
+            self._refresh_all_detached_matrix_windows()
         self._later(50, lambda s=state: self._finish_grid_inspection_summary_refresh(s))
 
     def _grid_inspection_error_type(self, status: str, reasons: tuple[str, ...]) -> str:
@@ -5820,28 +6181,97 @@ class KarakalPresenter(QObject):
         dirt = getattr(self, "_dirt_controller", None)
         if dirt is None or not dirt.has_results():
             return ()
-        return dirt.regions_for_frame(record_key, state=state, pair_only=(int(source) == 1))
+        pair_only = int(source) == 1
+        ctx = getattr(self, "_dirt_filter_refresh_context", None)
+        if isinstance(ctx, _DirtFilterRefreshContext):
+            cache_key = ("slot", id(state), pair_only, str(record_key))
+            cached = ctx.regions_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            regions = dirt.regions_for_frame(record_key, state=state, pair_only=pair_only)
+            ctx.regions_cache[cache_key] = regions
+            return regions
+        return dirt.regions_for_frame(record_key, state=state, pair_only=pair_only)
 
-    def _refresh_after_dirt_filter_change(self) -> None:
+    def _dirt_regions_for_matrix_selection(
+        self,
+        state: ExtendMatrixTabState | None,
+        selection: str,
+        record_key: str,
+        *,
+        pair_only: bool = False,
+    ) -> tuple:
+        """Dirty regions for hide-in-dirt / narrowing, keyed by the matrix selection (tab or window)."""
+
+        dirt = getattr(self, "_dirt_controller", None)
+        if dirt is None or not dirt.has_results() or not record_key:
+            return ()
+        from ..core.dirt_error_link import combine_dirt_regions
+
+        ctx = getattr(self, "_dirt_filter_refresh_context", None)
+        cache_key = ("sel", str(selection or ""), bool(pair_only), str(record_key))
+        if isinstance(ctx, _DirtFilterRefreshContext):
+            cached = ctx.regions_cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+        pair = self._grid_pair(selection) if selection else None
+        if pair is not None:
+            regions = dirt.regions_for_pair(pair.first_id, pair.second_id, record_key)
+        else:
+            model_id = self._model_id_for_matrix_selection(selection)
+            if not model_id:
+                regions = ()
+            elif pair_only:
+                seen: list[str] = []
+                for candidate in self._grid_conflict_pairs():
+                    if model_id in (candidate.first_id, candidate.second_id):
+                        for mid in (candidate.first_id, candidate.second_id):
+                            if mid not in seen:
+                                seen.append(str(mid))
+                regions = (
+                    combine_dirt_regions(*(dirt.result_for(mid, record_key) for mid in seen)) if seen else ()
+                )
+            else:
+                regions = combine_dirt_regions(dirt.result_for(model_id, record_key))
+        if isinstance(ctx, _DirtFilterRefreshContext):
+            ctx.regions_cache[cache_key] = regions
+        return regions
+
+    def _refresh_after_dirt_filter_change(self, *, refresh_detached: bool | None = None) -> None:
         cache = self.__dict__.get("_grid_error_cells_by_result")
         if isinstance(cache, dict):
             cache.clear()
         self._reset_grid_errors_stream()
         state = self._current_tab_state() if hasattr(self, "matrix_tabs") else None
-        if state is not None and bool(getattr(state, "grid_inspection_results_ready", False)):
-            if self._shown_grid_pair(state) is not None:
-                self._apply_grid_pair_view(state, streaming=False)
-            else:
-                self._rebuild_unified_grid_view(state)
-                self._refresh_grid_inspection_errors_panel(state, force_full=True)
-                self._schedule_metric_histogram_update(state)
-        dirt = getattr(self, "_dirt_controller", None)
-        if dirt is not None:
-            for dialog in list(getattr(self, "_details_dialogs", ()) or ()):
-                dirt.update_dialog(dialog)
+        # Full window rebuild only when hide-in-dirt is on (payloads change) or the toggle asked for it.
+        # With hide-dirt off, dirt chrome already reaches windows via refresh_views → _apply_dirt_to_detached….
+        want_detached = bool(self._hide_dirt_errors_enabled()) if refresh_detached is None else bool(refresh_detached)
+        self._begin_dirt_filter_refresh(state)
+        try:
+            if state is not None and bool(getattr(state, "grid_inspection_results_ready", False)):
+                if self._shown_grid_pair(state) is not None:
+                    self._apply_grid_pair_view(state, streaming=False, refresh_detached=False)
+                    if want_detached:
+                        self._refresh_detached_matrix_windows_for_dirt_filter()
+                else:
+                    self._rebuild_unified_grid_view(state)
+                    self._refresh_grid_inspection_errors_panel(state, force_full=True)
+                    self._schedule_metric_histogram_update(state)
+                    if want_detached:
+                        self._refresh_detached_matrix_windows_for_dirt_filter()
+            elif want_detached:
+                self._refresh_detached_matrix_windows_for_dirt_filter()
+            dirt = getattr(self, "_dirt_controller", None)
+            if dirt is not None:
+                for dialog in list(getattr(self, "_details_dialogs", ()) or ()):
+                    dirt.update_dialog(dialog)
+        finally:
+            self._end_dirt_filter_refresh()
 
     def _on_hide_dirt_errors_toggled(self, _checked: bool) -> None:
-        self._refresh_after_dirt_filter_change()
+        # Toggle always rebuilds windows: turning hide-dirt off must restore hidden cells.
+        self._refresh_after_dirt_filter_change(refresh_detached=True)
         self._persist_state()
 
     def _on_dirt_results_changed(self) -> None:
@@ -5968,7 +6398,12 @@ class KarakalPresenter(QObject):
         result read once (an export of a layer not shown) is not put in the cache.
         """
 
-        hide_in_dirt = self._hide_dirt_errors_enabled()
+        refresh_ctx = getattr(self, "_dirt_filter_refresh_context", None)
+        hide_in_dirt = (
+            bool(refresh_ctx.hide_in_dirt)
+            if isinstance(refresh_ctx, _DirtFilterRefreshContext)
+            else self._hide_dirt_errors_enabled()
+        )
         cache = self.__dict__.setdefault("_grid_error_cells_by_result", {})
         key = slot if slot is not None else ("id", id(result))
         entry = cache.get(key)
@@ -6995,6 +7430,7 @@ class KarakalPresenter(QObject):
             QMessageBox.warning(self._view, self._t("dialog.warning_title"), self._t(message_key))
             return
         self._close_all_details_dialogs()
+        self._close_detached_matrix_windows()
         geometry_mode = geometry_mode_for_object_type(self._selected_object_type())
         mask_threshold, boundary_radius = self._selected_polygon_compare_values()
         options = BuildOptions(
@@ -7218,9 +7654,6 @@ class KarakalPresenter(QObject):
         return "binary"
 
     def _request_cancel_build(self) -> None:
-        controller = getattr(self, "_memory_map_controller", None)
-        if controller is not None:
-            controller.cancel_pending()
         if self._worker is None:
             return
         request_cancel = getattr(self._worker, "request_cancel", None)
@@ -7255,6 +7688,10 @@ class KarakalPresenter(QObject):
         *,
         selected_records: tuple[FrameRecord, ...] | None = None,
     ) -> None:
+        projects = getattr(self, "_project_controller", None)
+        if projects is not None and projects.is_opening():
+            QMessageBox.information(self._view, self._t("project.title"), self._t("project.busy_opening"))
+            return
         if not hasattr(self, "grid_inspection_matrix_view"):
             return
         excluded_keys = self._excluded_record_keys_for_state(state)
@@ -7722,16 +8159,28 @@ class KarakalPresenter(QObject):
         broken = sum(1 for cell in merged if str(getattr(cell, "status", "")) != "normal")
         return replace(result, per_cell_results=merged, detected_cells=len(merged), broken_cells=broken)
 
-    def _with_stored_class_conflict(self, result, state, frame_key: str):
+    def _with_stored_class_conflict(self, result, state, frame_key: str, *, matrix_selection: str | None = None):
         """The shown layer's result with the conflicts of its pairs (the run marks them apart)."""
 
         if result is None:
             return None
-        if parse_pair_key(getattr(state, "grid_inspection_matrix_selection", "")) is not None:
+        selection = str(
+            matrix_selection
+            if matrix_selection is not None
+            else getattr(state, "grid_inspection_matrix_selection", "")
+            or ""
+        )
+        if parse_pair_key(selection) is not None:
             # A pair's own result is its conflicts.
             return result
-        layers = getattr(state, "grid_inspection_payloads_by_layer", {}) or {}
-        conflict = (layers.get(PAIR_MARKS_LAYER) or {}).get(str(frame_key))
+        conflict = None
+        if selection:
+            marks = self._layer_conflict_marks(state, selection, {str(frame_key)})
+            conflict = marks.get(str(frame_key))
+        if conflict is None and matrix_selection is None:
+            # Tab path without an explicit selection: use the stored pair-marks layer.
+            layers = getattr(state, "grid_inspection_payloads_by_layer", {}) or {}
+            conflict = (layers.get(PAIR_MARKS_LAYER) or {}).get(str(frame_key))
         return KarakalPresenter._with_conflict_cells(result, conflict)
 
     def _rebuild_unified_grid_view(self, state) -> None:
@@ -7776,6 +8225,9 @@ class KarakalPresenter(QObject):
     def _grid_narrowing_for_state(self, state) -> GridNarrowing | None:
         """Live debris size and defect types the stored run can show without a new analysis."""
 
+        ctx = getattr(self, "_dirt_filter_refresh_context", None)
+        if isinstance(ctx, _DirtFilterRefreshContext):
+            return ctx.narrowing  # type: ignore[return-value]
         stored = getattr(state, "grid_inspection_config_payload", None) if state is not None else None
         if not stored:
             return None
@@ -7786,6 +8238,37 @@ class KarakalPresenter(QObject):
             debris_min_area_px=max(run_size, live_size),
             enabled_reason_types=frozenset(self._selected_grid_error_types()),
         )
+
+    def _begin_dirt_filter_refresh(self, state) -> _DirtFilterRefreshContext:
+        """Snapshot settings once per hide-in-dirt toggle; open the cell↔dirt intersection cache."""
+
+        from ..core.dirt_error_link import begin_cell_dirt_level_cache
+
+        # Build snapshot with context cleared so getters hit the real implementations once.
+        previous = getattr(self, "_dirt_filter_refresh_context", None)
+        self._dirt_filter_refresh_context = None
+        try:
+            selected_types = self._selected_grid_error_types()
+            conflict_pairs = self._grid_conflict_pairs()
+            narrowing = self._grid_narrowing_for_state(state)
+            hide = bool(self._hide_dirt_errors_enabled())
+        finally:
+            self._dirt_filter_refresh_context = previous
+        ctx = _DirtFilterRefreshContext(
+            narrowing=narrowing,
+            hide_in_dirt=hide,
+            selected_error_types=selected_types,
+            conflict_pairs=conflict_pairs,
+        )
+        self._dirt_filter_refresh_context = ctx
+        begin_cell_dirt_level_cache()
+        return ctx
+
+    def _end_dirt_filter_refresh(self) -> None:
+        from ..core.dirt_error_link import end_cell_dirt_level_cache
+
+        end_cell_dirt_level_cache()
+        self._dirt_filter_refresh_context = None
 
     def _grid_matrix_needs_rerun(self, state) -> bool:
         """Settings changed after the run in a way only a new analysis can show."""
@@ -7838,11 +8321,19 @@ class KarakalPresenter(QObject):
             return running
         return self._current_tab_state() if hasattr(self, "matrix_tabs") else None
 
-    def _merge_grid_layer_results(self, layers: dict[str, object], *, record_key: str = "") -> GridFrameAnalysisResult | None:
+    def _merge_grid_layer_results(
+        self,
+        layers: dict[str, object],
+        *,
+        record_key: str = "",
+        state=None,
+        matrix_selection: str | None = None,
+    ) -> GridFrameAnalysisResult | None:
         """Unified matrix uses the mask layer. Confidence verdicts stay out of the defect score.
 
         The mask layer is narrowed to the live debris size and defect types, so the matrix
         follows those settings without a new run.
+        ``matrix_selection`` / ``state`` make hide-in-dirt follow a detached window's layer.
         """
 
         mask_reasons = {
@@ -7857,13 +8348,27 @@ class KarakalPresenter(QObject):
             "edge_clipped_cell",
         }
         binary = layers.get("binary")
-        ctx_state = self._grid_narrowing_context_state() if isinstance(self, KarakalPresenter) else None
-        narrowing = self._grid_narrowing_for_state(ctx_state) if isinstance(self, KarakalPresenter) else None
+        ctx_state = (
+            state
+            if state is not None
+            else (self._grid_narrowing_context_state() if isinstance(self, KarakalPresenter) else None)
+        )
+        refresh_ctx = getattr(self, "_dirt_filter_refresh_context", None) if isinstance(self, KarakalPresenter) else None
+        if isinstance(refresh_ctx, _DirtFilterRefreshContext):
+            narrowing = refresh_ctx.narrowing
+            hide_in_dirt = bool(refresh_ctx.hide_in_dirt)
+        else:
+            narrowing = self._grid_narrowing_for_state(ctx_state) if isinstance(self, KarakalPresenter) else None
+            hide_in_dirt = isinstance(self, KarakalPresenter) and self._hide_dirt_errors_enabled()
         if narrowing is not None and isinstance(binary, GridFrameAnalysisResult):
             binary = narrow_grid_frame_result(binary, narrowing)
-        hide_in_dirt = isinstance(self, KarakalPresenter) and self._hide_dirt_errors_enabled()
         if hide_in_dirt and record_key and isinstance(binary, GridFrameAnalysisResult):
-            regions_single = self._dirt_regions_for_error_slot(ctx_state, 0, str(record_key))
+            if matrix_selection:
+                regions_single = self._dirt_regions_for_matrix_selection(
+                    ctx_state, matrix_selection, str(record_key), pair_only=False
+                )
+            else:
+                regions_single = self._dirt_regions_for_error_slot(ctx_state, 0, str(record_key))
             if regions_single:
                 from ..core.dirt_error_link import filter_frame_result_by_dirt
 
@@ -7897,7 +8402,12 @@ class KarakalPresenter(QObject):
         include_conflict = not hasattr(self, "_class_conflict_user_wants") or self._class_conflict_selected()
         if isinstance(conflict, GridFrameAnalysisResult) and include_conflict:
             if hide_in_dirt and record_key:
-                regions_pair = self._dirt_regions_for_error_slot(ctx_state, 1, str(record_key))
+                if matrix_selection:
+                    regions_pair = self._dirt_regions_for_matrix_selection(
+                        ctx_state, matrix_selection, str(record_key), pair_only=True
+                    )
+                else:
+                    regions_pair = self._dirt_regions_for_error_slot(ctx_state, 1, str(record_key))
                 if regions_pair:
                     from ..core.dirt_error_link import filter_frame_result_by_dirt
 
@@ -8968,14 +9478,11 @@ class KarakalPresenter(QObject):
         for view in self._grid_inspection_views().values():
             view.set_processing_keys(set())
             view.finalize_grid_inspection_payloads()
+        self._refresh_all_detached_matrix_windows()
         if self._current_app_mode() == "grid_inspection":
             self.grid_inspection_matrix_view.viewport().update()
             self._later(50, lambda s=state: self._finish_grid_inspection_summary_refresh(s))
         self._sync_action_buttons()
-        controller = getattr(self, "_memory_map_controller", None)
-        if controller is not None:
-            # «Full memory analysis» goes on with the map once the defects are found.
-            self._later(0, controller.analysis_finished)
         dirt = getattr(self, "_dirt_controller", None)
         if dirt is not None:
             # Dirty regions are looked for after the cell check when the operator asked for it.
@@ -9705,9 +10212,14 @@ class KarakalPresenter(QObject):
         self._sync_action_buttons()
 
     def _close_matrix_tab(self, index: int) -> None:
+        projects = getattr(self, "_project_controller", None)
+        if projects is not None and projects.is_opening():
+            QMessageBox.information(self._view, self._t("project.title"), self._t("project.busy_opening"))
+            return
         widget = self.matrix_tabs.widget(index)
         if widget is None:
             return
+        self._close_detached_matrix_windows(tab_widget=widget)
         removed_state = self._tab_states.pop(widget, None)
         if removed_state is not None and self._last_active_tab_state is removed_state:
             self._last_active_tab_state = next(iter(self._tab_states.values()), None)
@@ -9794,17 +10306,23 @@ class KarakalPresenter(QObject):
             return source_path
         return KarakalPresenter._grid_inspection_source_path_for_record(record)
 
-    def _reusable_grid_matrix_result(self, state, record):
+    def _reusable_grid_matrix_result(self, state, record, *, matrix_selection: str | None = None):
         """Return the matrix result when config, calibration, and algorithm version still match."""
 
         from ..core.grid_anomaly import GRID_DAMAGE_ALGORITHM_VERSION
 
         if state is None or record is None:
             return None
-        pair = parse_pair_key(getattr(state, "grid_inspection_matrix_selection", ""))
+        selection = str(
+            matrix_selection
+            if matrix_selection is not None
+            else getattr(state, "grid_inspection_matrix_selection", "")
+            or ""
+        )
+        pair = parse_pair_key(selection)
         if pair is not None:
             # Conflicts depend on the two masks only, not on the cell analysis settings.
-            stored = self._shown_pair_findings(state, self._grid_inspection_matrix_selection(state))
+            stored = self._shown_pair_findings(state, selection)
             return stored.get(str(getattr(record, "key", "") or ""))
         if str(getattr(state, "grid_inspection_algorithm_version", "") or "") != GRID_DAMAGE_ALGORITHM_VERSION:
             return None
@@ -9819,24 +10337,51 @@ class KarakalPresenter(QObject):
         frame_key = str(getattr(record, "key", "") or "")
         # Prefer the raw binary layer: unified drops normal cells and conductor zones that the
         # frame window still needs when those checkboxes are on. Narrowing and pair marks apply below.
-        unified = (getattr(state, "grid_inspection_payload_by_key", {}) or {}).get(frame_key)
-        binary = ((getattr(state, "grid_inspection_payloads_by_layer", {}) or {}).get("binary") or {}).get(frame_key)
-        result = binary if isinstance(binary, GridFrameAnalysisResult) else unified
+        if matrix_selection is not None and selection and selection != self._grid_inspection_matrix_selection(state):
+            by_model = getattr(state, "grid_inspection_payloads_by_model", {}) or {}
+            stored = by_model.get(selection) or {}
+            binary = (stored.get("binary") or {}).get(frame_key) if isinstance(stored, dict) else None
+            unified = self._unified_payloads_for_matrix_selection(state, selection).get(frame_key)
+            result = binary if isinstance(binary, GridFrameAnalysisResult) else unified
+        else:
+            unified = (getattr(state, "grid_inspection_payload_by_key", {}) or {}).get(frame_key)
+            binary = ((getattr(state, "grid_inspection_payloads_by_layer", {}) or {}).get("binary") or {}).get(frame_key)
+            result = binary if isinstance(binary, GridFrameAnalysisResult) else unified
         if not isinstance(result, GridFrameAnalysisResult):
             return None
         narrowing = self._grid_narrowing_for_state(state)
         if narrowing is not None:
             result = narrow_grid_frame_result(result, narrowing)
-        return self._with_stored_class_conflict(result, state, frame_key)
+        return self._with_stored_class_conflict(
+            result,
+            state,
+            frame_key,
+            matrix_selection=selection if matrix_selection is not None else None,
+        )
 
     def _open_record_details(
-        self, record: FrameRecord, state: ExtendMatrixTabState, grid_focus: dict[str, object] | None = None
+        self,
+        record: FrameRecord,
+        state: ExtendMatrixTabState,
+        grid_focus: dict[str, object] | None = None,
+        *,
+        matrix_selection: str | None = None,
     ) -> None:
         session_view_state = dict(self._details_view_payload)
         is_grid_inspection_details = self._current_app_mode() == "grid_inspection"
         is_single_result_risk_details = self._analysis_profile == AnalysisProfileKind.SINGLE_RESULT_RISK
         is_heuristic_check_details = self._analysis_profile == AnalysisProfileKind.HEURISTIC_CHECK
-        preferred_model_id = self._preferred_details_model_id_for_state(state, session_view_state=session_view_state)
+        selection = str(
+            matrix_selection
+            if matrix_selection is not None
+            else self._grid_inspection_matrix_selection(state)
+            or ""
+        )
+        preferred_model_id = self._model_id_for_matrix_selection(selection) if selection else None
+        if not preferred_model_id:
+            preferred_model_id = self._preferred_details_model_id_for_state(
+                state, session_view_state=session_view_state
+            )
         session_view_state["preferred_model_id"] = preferred_model_id
         session_view_state["analysis_mode"] = str(state.analysis_mode or INTER_MODEL_ANALYSIS_MODE)
         session_view_state["result_kind"] = (
@@ -9860,13 +10405,16 @@ class KarakalPresenter(QObject):
         grid_inspection_source_path = None
         grid_detail_message = None
         pending_grid_analyze = False
-        layer_original = (record.model_original_paths or {}).get(self._matrix_layer_model_id(state))
+        layer_model = self._model_id_for_matrix_selection(selection) if selection else self._matrix_layer_model_id(state)
+        layer_original = (record.model_original_paths or {}).get(layer_model)
         if layer_original and layer_original != record.original_path:
             record = replace(record, original_path=layer_original, base_path=layer_original)
-        shown_pair = self._shown_grid_pair(state) if is_grid_inspection_details else None
+        shown_pair = self._grid_pair(selection) if is_grid_inspection_details else None
         if is_grid_inspection_details:
             grid_inspection_source_path = self._grid_inspection_display_source_path_for_record(record)
-            grid_inspection_result = self._reusable_grid_matrix_result(state, record)
+            grid_inspection_result = self._reusable_grid_matrix_result(
+                state, record, matrix_selection=selection or None
+            )
             from ..core.project_store import is_slim
 
             if grid_inspection_result is not None and shown_pair is None and is_slim(grid_inspection_result):
@@ -10036,7 +10584,13 @@ class KarakalPresenter(QObject):
             open_action = menu.addAction(self._t("context.open_details"))
         exclude_source = tuple(selected_records) if selected_records else ((record,) if record is not None else tuple())
         saved_validation_mask = self._saved_validation_mask_record_keys()
-        is_grid_inspection_context = source_view is getattr(self, "grid_inspection_matrix_view", None)
+        is_grid_inspection_context = source_view is getattr(self, "grid_inspection_matrix_view", None) or any(
+            source_view is getattr(window, "matrix_view", None)
+            for window in list(getattr(self, "_detached_matrix_windows", ()) or ())
+        )
+        detach_action = None
+        if is_grid_inspection_context and self._current_app_mode() == "grid_inspection":
+            detach_action = menu.addAction(self._t("matrix_window.open"))
         export_menu = menu.addMenu(self._t("context.export_menu"))
         export_action = export_menu.addAction(self._t("context.export_frame_assets"))
         export_action.setEnabled(record is not None)
@@ -10098,6 +10652,9 @@ class KarakalPresenter(QObject):
         selected_action = menu.exec(global_pos)
         if selected_action is None:
             return
+        if detach_action is not None and selected_action is detach_action:
+            self._open_detached_matrix_window()
+            return
         if calibrate_action is not None and selected_action is calibrate_action and selected_records:
             self._begin_grid_calibration(state, tuple(selected_records))
             return
@@ -10105,7 +10662,12 @@ class KarakalPresenter(QObject):
             self._begin_diverse_grid_calibration(state)
             return
         if open_action is not None and selected_action is open_action and single_selected_record is not None:
-            self._open_record_details(single_selected_record, state)
+            selection = None
+            for window in list(getattr(self, "_detached_matrix_windows", ()) or ()):
+                if source_view is getattr(window, "matrix_view", None):
+                    selection = window.selection()
+                    break
+            self._open_record_details(single_selected_record, state, matrix_selection=selection)
             return
         if selected_action is export_action and record is not None:
             self._export_record_assets(state, record)
@@ -10138,12 +10700,21 @@ class KarakalPresenter(QObject):
             self._set_validation_exclusions(state, tuple(), clear_all=True)
 
     def _on_grid_inspection_context_menu(self, record: FrameRecord | None, global_pos) -> None:
-        state = self._current_tab_state()
+        # Prefer the view that emitted the menu (sender), so detached matrices keep their own actions.
+        source = self.sender() if callable(getattr(self, "sender", None)) else None
+        window = None
+        for opened in list(getattr(self, "_detached_matrix_windows", ()) or ()):
+            if source is getattr(opened, "matrix_view", None):
+                window = opened
+                break
+        if window is not None:
+            state = self._state_for_detached_window(window)
+        else:
+            state = self._current_tab_state()
         if state is None:
             return
-        self._on_matrix_context_menu(
-            state, record, global_pos, matrix_view=getattr(self, "grid_inspection_matrix_view", None)
-        )
+        matrix_view = source if source is not None else getattr(self, "grid_inspection_matrix_view", None)
+        self._on_matrix_context_menu(state, record, global_pos, matrix_view=matrix_view)
 
     def _set_validation_exclusions(
         self,
@@ -10168,6 +10739,9 @@ class KarakalPresenter(QObject):
         state.matrix_view.set_excluded_record_keys(set(current))
         if hasattr(self, "grid_inspection_matrix_view"):
             self.grid_inspection_matrix_view.set_excluded_record_keys(set(current))
+        for opened in list(getattr(self, "_detached_matrix_windows", ()) or ()):
+            if opened.tab_widget() is getattr(state, "widget", None) and getattr(opened, "matrix_view", None) is not None:
+                opened.matrix_view.set_excluded_record_keys(set(current))
         if current != previous:
             self._invalidate_state_runtime_caches(state, clear_metric_results=True)
             state.last_analytics_request_signature = None
@@ -11360,8 +11934,6 @@ class KarakalPresenter(QObject):
 
     def shutdown(self) -> None:
         self._bank_controller.shutdown()
-        if getattr(self, "_memory_map_controller", None) is not None:
-            self._memory_map_controller.shutdown()
         if getattr(self, "_dirt_controller", None) is not None:
             self._dirt_controller.shutdown()
         if getattr(self, "_batch_controller", None) is not None:
@@ -11395,6 +11967,7 @@ class KarakalPresenter(QObject):
             else:
                 self._cleanup_worker()
         self._close_all_details_dialogs()
+        self._close_detached_matrix_windows()
         self._persist_state()
 
     # Preferred analytics entrypoint.

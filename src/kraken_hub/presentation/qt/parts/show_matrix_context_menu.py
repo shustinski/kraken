@@ -94,7 +94,7 @@ class ShowMatrixContextMenuMixin:
         selection = context.selection if context is not None else None
         cancelled = Event()
         service = self.service
-        layer_button = workspace.layer_geometry_button if selection is None else None
+        layer_button = getattr(workspace, "layer_geometry_button", None) if selection is None else None
         if layer_button is not None:
             if not layer_button.isEnabled():
                 return

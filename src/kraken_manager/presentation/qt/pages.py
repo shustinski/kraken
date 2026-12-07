@@ -214,10 +214,6 @@ class ProjectWorkspacePage(_TitledPage):
         ):
             compatibility_control.hide()
         analysis_row = QHBoxLayout()
-        self.layer_geometry_button = QPushButton("Геометрия слоя")
-        self.layer_geometry_button.setObjectName("layerGeometryButton")
-        self.layer_geometry_button.setToolTip("Открыть геометрию всего активного слоя")
-        analysis_row.addWidget(self.layer_geometry_button)
         analysis_row.addStretch(1)
         self.evaluate_result_button = QPushButton("Оценить результат")
         self.evaluate_result_button.setObjectName("evaluateResultButton")

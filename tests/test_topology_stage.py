@@ -4,13 +4,14 @@ from kraken_hub.presentation.qt.parts.stage_topology import matching_stitch_plan
 
 
 @pytest.mark.parametrize("switch_layer", [False, True])
-def test_matrix_stage_worker_discards_stale_launch_and_releases_files(qtbot, monkeypatch, switch_layer):
+@pytest.mark.parametrize("whole_layer", [False, True])
+def test_matrix_stage_worker_discards_stale_launch_and_releases_files(qtbot, monkeypatch, switch_layer, whole_layer):
     from pathlib import Path
     from tempfile import TemporaryDirectory
     from threading import Event
     from types import SimpleNamespace
 
-    from PyQt6.QtWidgets import QMainWindow
+    from PyQt6.QtWidgets import QMainWindow, QPushButton
     from kraken_core.frame_matrix.models import MatrixSelection
     from kraken_hub.presentation.qt.parts.show_matrix_context_menu import ShowMatrixContextMenuMixin
     from kraken_hub.presentation.qt.parts import stage_topology as staging
@@ -19,16 +20,20 @@ def test_matrix_stage_worker_discards_stale_launch_and_releases_files(qtbot, mon
     paths = []
 
     def stage(*args, **kwargs):
-        assert args[-1] == ((1, 1),)
+        assert args[1:] == (("project", "layer", "image", "vector") if whole_layer else
+                            ("project", "layer", "image", "vector", ((1, 1),)))
         handle = TemporaryDirectory()
         paths.append(Path(handle.name))
         prepared.set()
         assert release.wait(5)
         return handle
 
-    monkeypatch.setattr(staging, "stage_topology", stage)
+    monkeypatch.setattr(staging, "stage_layer_topology" if whole_layer else "stage_topology", stage)
 
     class Controller(ShowMatrixContextMenuMixin):
+        def _has_permission(self, permission):
+            return True
+
         def can_open_in_contour(self):
             return True
 
@@ -49,21 +54,79 @@ def test_matrix_stage_worker_discards_stale_launch_and_releases_files(qtbot, mon
     controller._project_id, controller.service = "project", object()
     controller._workspace = SimpleNamespace(
         _selected_layer_id="layer",
+        layer_geometry_button=QPushButton(controller.shell),
         image_representation_combo=SimpleNamespace(currentData=lambda: "image"),
         vector_representation_combo=SimpleNamespace(currentData=lambda: "vector"),
     )
-    controller._open_topology(SimpleNamespace(selection=MatrixSelection.single(1, 1)))
+    controller._open_topology(None if whole_layer else SimpleNamespace(selection=MatrixSelection.single(1, 1)))
     assert prepared.wait(4)
+    assert controller._workspace.layer_geometry_button.isEnabled() != whole_layer
     if switch_layer:
         controller._workspace._selected_layer_id = "other"
     release.set()
     qtbot.waitUntil(lambda: not controller._background_workers)
+    assert controller._workspace.layer_geometry_button.isEnabled()
     if not switch_layer:
         assert "--topology" in controller.arguments and paths[0].is_dir()
         exited.set()
     else:
         assert not hasattr(controller, "arguments")
     qtbot.waitUntil(lambda: not paths[0].exists())
+
+
+@pytest.mark.parametrize("vector_count", [0, 1, 2])
+def test_whole_layer_uses_complete_matching_mosaic_or_stages_sparse_frames(vector_count):
+    import hashlib
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from contour.application.topology_catalog import frame_versions
+    from kraken_hub.presentation.qt.parts.stage_topology import LayerMosaic, stage_layer_topology
+    from kraken_manager.application.results import FrameCellSnapshot
+
+    digest = hashlib.sha256(b"sample").hexdigest()
+    def cells(rep):
+        return [FrameCellSnapshot(x, 1, "ready", f"f{x}", f"{rep}{x}", digest) for x in (1, 20001)]
+
+    images, vectors = cells("i"), cells("v")
+    plan = {"id": "p", "revision": 3, "layer_id": "layer", "tiles": [
+        {"frame_id": c.frame_id, "catalog_xy": None, "calibration": {"artifact": {"version_id": c.artifact_version_id}}}
+        for c in images
+    ]}
+    inputs = [{"frame_id": c.frame_id, "artifact_version_id": c.artifact_version_id, "sha256": c.sha256} for c in vectors]
+    def render(job_id, samples):
+        return {"stitch_id": "p", "stitch_revision": 3, "job_id": job_id, "state": "imported",
+                "manifest_json": json.dumps({"parameters": {"content_kind": "vector", "content_inputs": samples}})}
+
+    snapshot = {"model": {"stitches": [plan], "stitch_renders": [render("good", inputs), render("stale", inputs[:-1])]},
+                "assessment": {"stitches": [{"id": "p", "revision": 3, "geometry_status": "determined", "current": True}]}}
+    class Service:
+        def get_multilayer_model(self, project_id):
+            return snapshot
+
+        def frame_cells(self, project_id, layer_id, rep):
+            assert (project_id, layer_id) == ("project", "layer")
+            return {"i": images, "v": vectors[:vector_count]}[rep]
+
+        def artifact_version(self, project_id, version_id):
+            assert vector_count < 2, "Opening a prepared mosaic should not fetch individual files"
+            return SimpleNamespace(id=version_id, sha256=digest, filename="frame.png" if version_id.startswith("i") else "frame.cif")
+
+        def export_artifact_version(self, project_id, version, path):
+            path.write_bytes(b"sample")
+
+    result = stage_layer_topology(Service(), "project", "layer", "i", "v" if vector_count else "",
+                                  cancelled=lambda: False, contour_available=vector_count < 2)
+    if vector_count == 2:
+        assert result == [LayerMosaic("good", plan)]
+        return
+    with result as name:
+        root = Path(name)
+        assert sorted(p.name for p in (root / "images").iterdir()) == ["1_1.png", "20001_1.png"]
+        assert {p.name for p in (root / "vectors").iterdir()} == ({"1_1.cif"} if vector_count else set())
+        assert frame_versions(root / "images/1_1.png") == ("i1", "v1" if vector_count else "")
+        assert frame_versions(root / "images/20001_1.png") == ("i20001", "")
 
 
 def test_stitch_selection_matches_active_image_versions_and_coordinates():

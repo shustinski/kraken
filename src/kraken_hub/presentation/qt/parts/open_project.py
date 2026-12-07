@@ -110,6 +110,7 @@ class OpenProjectMixin:
             self._add_layer(workspace, project.id)
 
         workspace.addLayerRequested.connect(add_layer)
+        workspace.layer_geometry_button.clicked.connect(lambda: self._open_topology())
         workspace.layerActivated.connect(
             lambda layer_item: self._select_layer(workspace, project.id, layer_item)
         )

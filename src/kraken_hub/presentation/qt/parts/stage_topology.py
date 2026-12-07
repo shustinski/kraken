@@ -6,8 +6,72 @@ import hashlib
 import json
 from collections.abc import Callable
 from concurrent.futures import CancelledError
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+
+@dataclass(frozen=True)
+class LayerMosaic:
+    job_id: str
+    plan: dict
+
+
+def stage_layer_topology(service, project_id, layer_id, image_id, vector_id, *, cancelled, contour_available):
+    """Resolve the populated layer independently of matrix selection and grid dimensions."""
+    snapshot = service.get_multilayer_model(project_id)
+
+    def cells(rep):
+        if cancelled():
+            raise CancelledError("Подготовка слоя остановлена")
+        rows = service.frame_cells(project_id, layer_id, rep)
+        indexed = {(c.x, c.y): c for c in rows}
+        if len(indexed) != len(rows):
+            raise ValueError("Одной позиции слоя соответствуют несколько кадров")
+        return indexed
+
+    frames = cells(image_id)
+    if not frames:
+        raise ValueError("В выбранном представлении слоя нет исходных кадров")
+    vectors = cells(vector_id) if vector_id else {}
+    if vectors.keys() - frames.keys():
+        raise ValueError("Для части CIF слоя нет исходников в выбранном представлении изображений")
+    if any(v.frame_id != frames[xy].frame_id for xy, v in vectors.items()):
+        raise ValueError("Идентификаторы кадров изображений и CIF расходятся")
+    images = {xy: (str(c.frame_id), str(c.artifact_version_id)) for xy, c in frames.items()}
+    plans = matching_stitch_plans(snapshot, layer_id, images)
+    expected = {(c.frame_id, c.artifact_version_id, c.sha256) for c in vectors.values()}
+    mosaics = []
+    eligible = {(p["id"], p["revision"]) for p in plans if len(p["tiles"]) == len(frames) == len(vectors)}
+    # The viewer verifies the original plan fingerprint, including absent catalog coordinates.
+    originals = {(p["id"], p["revision"]): p for p in snapshot["model"]["stitches"]}
+    for request in reversed(snapshot["model"].get("stitch_renders", ())):
+        key = request["stitch_id"], request["stitch_revision"]
+        if request["state"] != "imported" or key not in eligible:
+            continue
+        params = json.loads(request["manifest_json"])["parameters"]
+        if params.get("content_kind") == "vector" and expected == {
+            (c["frame_id"], c["artifact_version_id"], c["sha256"]) for c in params.get("content_inputs", ())
+        }:
+            mosaics.append(LayerMosaic(request["job_id"], originals[key]))
+            eligible.remove(key)
+    if mosaics:
+        return mosaics
+    if not contour_available:
+        raise ValueError("Для выбранных версий нет готовой векторной мозаики. Для просмотра кадров требуется доступ к Contour.")
+    files = []
+    for directory, records in (("images", frames), ("vectors", vectors)):
+        for (x, y), cell in records.items():
+            if cancelled():
+                raise CancelledError("Подготовка слоя остановлена")
+            version = service.artifact_version(project_id, cell.artifact_version_id)
+            if version is None or version.sha256 != cell.sha256:
+                raise ValueError(f"Недоступна версия {cell.artifact_version_id} кадра {x}, {y}")
+            suffix = Path(version.filename).suffix.lower()
+            if not suffix or (directory == "vectors" and suffix != ".cif"):
+                raise ValueError(f"Неподдерживаемый тип файла: {version.filename}")
+            files.append((f"{directory}/{x}_{y}{suffix}", version))
+    return _write_stage(service, project_id, files, plans, [], cancelled)
 
 
 def matching_stitch_plans(snapshot, layer_id, images):
@@ -96,6 +160,10 @@ def stage_topology(
     if not files:
         raise ValueError("Выберите кадры для проверки")
     plans = matching_stitch_plans(service.get_multilayer_model(project_id), layer_id, images)
+    return _write_stage(service, project_id, files, plans, history, cancelled)
+
+
+def _write_stage(service, project_id, files, plans, history, cancelled):
     stage = TemporaryDirectory(prefix="kraken-geometry-")
     root = Path(stage.name)
     try:

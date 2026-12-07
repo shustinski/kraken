@@ -76,6 +76,30 @@ class _AsyncDialog(QDialog):
 
 
 class MosaicBlockDialog(_AsyncDialog):
+    @classmethod
+    def for_result(cls, service, project_id, job_id, plan, parent, background_workers):
+        def exporter(destination, *, cancelled):
+            return service.export_stitch_vectors(project_id=project_id, job_id=job_id, destination=destination, cancelled=cancelled)
+
+        def loader(column, row, coverage):
+            return service.stitch_block(project_id, job_id, column, row, coverage=coverage)
+
+        def vector_header():
+            return service.stitch_vector_header(project_id, job_id)
+
+        def vector_block(column, row):
+            return service.stitch_vector_block(project_id, job_id, column, row)
+
+        def export_source(version_id, path):
+            version = service.artifact_version(project_id, version_id)
+            if version is None:
+                raise ValueError(f"Исходная версия недоступна: {version_id}")
+            service.export_artifact_version(project_id, version, path)
+
+        return cls(None, parent, background_workers=background_workers, block_loader=loader,
+                   vector_exporter=exporter, stitch_plan=plan, source_exporter=export_source,
+                   vector_reader=(vector_header, vector_block))
+
     def __init__(self, path, parent=None, *, background_workers=None, block_loader=None, vector_exporter=None,
                  stitch_plan=None, source_exporter=None, vector_reader=None):
         super().__init__(parent)
@@ -394,15 +418,6 @@ class ComputedStitchDialog(_AsyncDialog):
             self._notice = payload
             self.status.setText(payload)
             return
-        if kind in {"view", "remote_view"}:
-            options = extra if isinstance(extra, dict) else {"loader": extra}
-            dialog = MosaicBlockDialog(payload if kind == "view" else None, self,
-                background_workers=self._background, block_loader=options.get("loader") if kind == "remote_view" else None,
-                vector_exporter=options.get("exporter"), stitch_plan=options.get("plan"),
-                source_exporter=options.get("source_exporter"), vector_reader=options.get("vector_reader"))
-            self._viewer = dialog
-            dialog.show()
-            return
         self.snapshot, self._gateway = payload, extra or self._gateway
         if kind == "mutation":
             self._pending = None
@@ -496,24 +511,10 @@ class ComputedStitchDialog(_AsyncDialog):
         request = next((r for r in reversed(self.snapshot["model"].get("stitch_renders", []))
                         if (r["stitch_id"], r["stitch_revision"]) == key and r["state"] == "imported"), None)
         if request:
-            service, project_id = self.service, self.project_id
-            job_id = request["job_id"]
-            def exporter(destination, *, cancelled):
-                return service.export_stitch_vectors(project_id=project_id, job_id=job_id, destination=destination, cancelled=cancelled)
-            def loader(column, row, coverage):
-                return service.stitch_block(project_id, job_id, column, row, coverage=coverage)
-            def vector_header():
-                return service.stitch_vector_header(project_id, job_id)
-            def vector_block(column, row):
-                return service.stitch_vector_block(project_id, job_id, column, row)
-            def export_source(version_id, path):
-                version = service.artifact_version(project_id, version_id)
-                if version is None:
-                    raise ValueError(f"Исходная версия CIF недоступна: {version_id}")
-                service.export_artifact_version(project_id, version, path)
             plan = next(p for p in self.snapshot["model"]["stitches"] if (p["id"], p["revision"]) == key)
-            self._loaded(("remote_view", None, {"loader": loader, "exporter": exporter,
-                "plan": plan, "source_exporter": export_source, "vector_reader": (vector_header, vector_block)}))
+            self._viewer = MosaicBlockDialog.for_result(self.service, self.project_id, request["job_id"], plan,
+                                                       self, self._background)
+            self._viewer.show()
 
     def reject(self):
         self._disconnect_change_bus()

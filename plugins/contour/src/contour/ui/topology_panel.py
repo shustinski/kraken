@@ -210,8 +210,8 @@ class TopologyPanel(QScrollArea):
         self.versions.setVisible(bool(versions))
         if versions:
             image_id, vector_id = versions
-            self.versions.setText(f"Кадр {image_id[:8]} · CIF {vector_id[:8]}")
-            self.versions.setToolTip(f"Версия кадра {image_id}\nВерсия CIF {vector_id}")
+            self.versions.setText(f"Кадр {image_id[:8]} · CIF {vector_id[:8] or 'отсутствует'}")
+            self.versions.setToolTip(f"Версия кадра {image_id}\nВерсия CIF {vector_id or 'отсутствует'}")
         path = self.frame_paths.get((self.current_frame(), self.source.currentData()))
         reference = self.frame_paths.get((self.current_frame(), "reference"))
         self.verified.setEnabled(reference is not None)

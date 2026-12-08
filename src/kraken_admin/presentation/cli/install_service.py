@@ -161,7 +161,7 @@ def _blob_gateway_public_url(args: argparse.Namespace) -> str:
         return str(args.blob_gateway_public_url)
     if args.blob_gateway_host in {"127.0.0.1", "::1", "localhost"}:
         return f"http://127.0.0.1:{args.blob_gateway_port}"
-    raise SystemExit("Для сетевого Blob Gateway укажите --blob-gateway-public-url с HTTPS-адресом")
+    raise SystemExit("Для сетевого Blob Gateway укажите --blob-gateway-public-url с доступным клиентам HTTP- или HTTPS-адресом")
 
 def _install_service(server_executable: Path, config: Path, *, start: bool) -> None:
     if os.name != "nt":

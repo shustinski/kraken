@@ -181,7 +181,9 @@ PostgreSQL хранит только метаданные объекта.
   --tls-key-file C:\Kraken\tls\server.key
 ```
 
-Удалённый `public_url` обязан использовать HTTPS. Сертификат и ключ применяются
+Для HTTP укажите в `public_url` локальный адрес или DNS-имя, все адреса которого локальные
+(частная сеть IPv4, IPv6 ULA, link-local или loopback). Для публичных адресов используйте HTTPS.
+При HTTPS сертификат и ключ применяются
 как к основному серверу, так и к Blob Gateway. Секрет Gateway хранится в
 `blob-gateway.secret`, защищённом DPAPI, и никогда не передаётся Desktop.
 

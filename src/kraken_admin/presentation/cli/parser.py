@@ -105,7 +105,7 @@ def _parser() -> argparse.ArgumentParser:
     local_setup.add_argument("--blob-gateway-port", type=int, default=8081, help="Порт файлового шлюза")
     local_setup.add_argument(
         "--blob-gateway-public-url",
-        help="Публичный HTTPS-адрес файлового шлюза; для локального теста вычисляется автоматически",
+        help="Публичный HTTP- или HTTPS-адрес файлового шлюза; для локального теста вычисляется автоматически",
     )
     local_setup.add_argument(
         "--blob-gateway-executable",
@@ -242,7 +242,7 @@ def _parser() -> argparse.ArgumentParser:
     setup.add_argument("--install-service", action="store_true", help="Установить и запустить Windows-службу")
     setup.add_argument("--blob-gateway-host", default="127.0.0.1", help="Интерфейс файлового шлюза")
     setup.add_argument("--blob-gateway-port", type=int, default=8081, help="Порт файлового шлюза")
-    setup.add_argument("--blob-gateway-public-url", help="Публичный HTTPS-адрес файлового шлюза")
+    setup.add_argument("--blob-gateway-public-url", help="Публичный HTTP- или HTTPS-адрес файлового шлюза")
     setup.add_argument(
         "--blob-gateway-executable",
         type=Path,

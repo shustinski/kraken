@@ -8,6 +8,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
+from kraken_core.network import validate_http_network
+
 
 def retryable_transport_error(exc: BaseException) -> bool:
     if isinstance(exc, urllib.error.HTTPError):
@@ -19,10 +21,9 @@ def validate_server_url(url: str) -> str:
     parsed = urlparse(url)
     if not parsed.hostname or parsed.username or parsed.password or parsed.fragment or parsed.query:
         raise ValueError("Invalid Kraken Server URL")
-    if parsed.scheme != "https" and not (
-        parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}
-    ):
-        raise ValueError("Kraken Agent requires HTTPS except for a loopback server")
+    if parsed.scheme not in {"http", "https"}:
+        raise ValueError("Kraken Server URL must use HTTP or HTTPS")
+    validate_http_network(parsed)
     return url.rstrip("/")
 
 

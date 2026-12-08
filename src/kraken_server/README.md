@@ -114,7 +114,7 @@ uv run kraken-admin КОМАНДА --help
 | `--blob-root` | каталог `blobs` рядом с конфигом | Файловое хранилище сервера |
 | `--host`, `--port` | `127.0.0.1`, `8080` | Адрес Kraken Server |
 | `--blob-gateway-host`, `--blob-gateway-port` | `127.0.0.1`, `8081` | Адрес файлового шлюза |
-| `--blob-gateway-public-url` | для loopback вычисляется сам | Для сети обязателен HTTPS |
+| `--blob-gateway-public-url` | для loopback вычисляется сам | Для сети допустим HTTP или HTTPS |
 | `--blob-gateway-executable` | собранный `kraken-blob-gateway` в `blob_gateway/target/release` | Путь к бинарнику шлюза |
 | `--tls-cert-file`, `--tls-key-file` | нет | PEM-сертификат и ключ для сетевого доступа |
 | `--database-host`, `--database-port` | вопрос, иначе `127.0.0.1:5432` | Адрес PostgreSQL |
@@ -167,7 +167,7 @@ uv run kraken-admin КОМАНДА --help
 | `--username`, `--display-name` | вопрос | Первый администратор |
 | `--install-service` | выключен | Поставить службу Windows |
 | `--blob-gateway-host`, `--blob-gateway-port` | `127.0.0.1`, `8081` | Адрес шлюза |
-| `--blob-gateway-public-url` | для loopback вычисляется сам | Вне loopback только HTTPS |
+| `--blob-gateway-public-url` | для loopback вычисляется сам | HTTP или HTTPS |
 | `--blob-gateway-executable` | бинарник из `blob_gateway/target/release` | Путь к шлюзу |
 | `--server-executable` | текущий интерпретатор или `KrakenServer.exe` | Процесс службы |
 

@@ -65,8 +65,8 @@ def _server_url_problem(url: str) -> str | None:
     if not url.startswith(("http://", "https://")):
         return "Адрес сервера должен начинаться с http:// или https://."
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "::1", "localhost"}:
-        return "Сетевой вход в Kraken Server требует HTTPS."
+    if not parsed.hostname:
+        return "Укажите имя или IP-адрес сервера."
     return None
 
 

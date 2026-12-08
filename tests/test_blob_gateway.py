@@ -84,10 +84,20 @@ def test_ticket_round_trip_rejects_tampering(monkeypatch) -> None:
         signer.verify(ticket.token[:-1] + "A", operation="upload")
 
 
-def test_remote_gateway_requires_https() -> None:
+def test_remote_gateway_accepts_http(monkeypatch) -> None:
     assert validate_public_gateway_url("http://127.0.0.1:8081/") == "http://127.0.0.1:8081"
+    assert validate_public_gateway_url("http://192.168.30.12:8081") == "http://192.168.30.12:8081"
+    assert validate_public_gateway_url("http://[fd00::12]:8081") == "http://[fd00::12]:8081"
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [(2, 1, 6, "", ("10.0.0.8", 0))])
+    assert validate_public_gateway_url("http://blob.example.test:8081") == "http://blob.example.test:8081"
+    with pytest.raises(ValueError, match="HTTPS"):
+        validate_public_gateway_url("http://8.8.8.8:8081")
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [
+        (2, 1, 6, "", ("10.0.0.8", 0)), (2, 1, 6, "", ("8.8.8.8", 0)),
+    ])
     with pytest.raises(ValueError, match="HTTPS"):
         validate_public_gateway_url("http://blob.example.test:8081")
+    assert validate_public_gateway_url("https://blob.example.test") == "https://blob.example.test"
 
 
 @pytest.mark.parametrize("parameters", [{}, {"x": 1, "y": 2, "mapping": "declared"}])

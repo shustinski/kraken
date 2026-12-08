@@ -7,7 +7,6 @@ import hashlib
 import hmac
 import json
 import os
-import socket
 import subprocess
 import time
 import urllib.error
@@ -17,6 +16,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
+from kraken_core.network import validate_http_network
 
 def artifact_parameters_digest(parameters: object) -> str:
     """Bind optional artifact metadata without enlarging signed ticket claims."""
@@ -49,12 +49,7 @@ def validate_public_gateway_url(value: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.path not in {"", "/"}:
         raise ValueError("Blob Gateway public URL must contain only an http(s) scheme, host, and optional port")
-    try:
-        loopback = parsed.hostname == "localhost" or socket.gethostbyname(parsed.hostname).startswith("127.")
-    except OSError:
-        loopback = False
-    if parsed.scheme != "https" and not loopback:
-        raise ValueError("Remote Blob Gateway traffic must use HTTPS")
+    validate_http_network(parsed)
     return url
 
 

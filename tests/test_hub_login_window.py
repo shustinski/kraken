@@ -222,15 +222,19 @@ def test_domain_submit_rejects_when_ldap_disabled(qapp, tmp_path, monkeypatch, s
     assert "доменная авторизация не включена" in seen["warning_text"].lower()
 
 
-def test_domain_submit_warns_https_for_plain_http_non_loopback_url(qapp, tmp_path, monkeypatch, service_with_account):
-    """Plain-HTTP non-loopback URL: the HTTPS warning is the first modal,
+def test_network_http_url_is_accepted():
+    assert login_parts._server_url_problem("http://172.20.10.11:8080") is None
+
+
+def test_domain_submit_warns_for_unsupported_scheme(qapp, tmp_path, monkeypatch, service_with_account):
+    """Unsupported scheme: the URL warning is the first modal,
     configure_remote_local is never called, the dialog stays open afterwards."""
-    url = "http://172.20.10.11:8080"
+    url = "ftp://172.20.10.11:8080"
     monkeypatch.setattr(login_parts, "domain_server_status", lambda server, **kw: "enabled")
     monkeypatch.setattr(login_parts, "program_server_url", lambda settings=None: url)
 
     def forbidden_configure(**_kwargs):
-        pytest.fail("configure_remote_local must not be called for a plain-HTTP non-loopback URL")
+        pytest.fail("configure_remote_local must not be called for an unsupported scheme")
 
     monkeypatch.setattr(service_with_account, "configure_remote_local", forbidden_configure)
     seen: dict = {}
@@ -290,8 +294,8 @@ def test_domain_submit_warns_https_for_plain_http_non_loopback_url(qapp, tmp_pat
         for actor in actors:
             actor.stop()
     assert session is None
-    assert seen.get("warning_text"), "the HTTPS warning must be the first modal after submit"
-    assert "требует HTTPS" in seen["warning_text"]
+    assert seen.get("warning_text"), "the URL warning must be the first modal after submit"
+    assert "http:// или https://" in seen["warning_text"]
     assert "Неверный доменный пароль" not in seen["warning_text"]
 
 

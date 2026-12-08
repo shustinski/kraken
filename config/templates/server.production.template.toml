@@ -4,7 +4,7 @@
 
 [server]
 # 127.0.0.1, если HTTPS завершает reverse proxy на этой машине.
-# Сетевой интерфейс указывайте только вместе с TLS.
+# Сетевой интерфейс можно использовать с HTTP или HTTPS.
 host = "127.0.0.1"
 port = 8080
 project_access_mode = "acl"
@@ -37,7 +37,7 @@ derived_root = "D:/KrakenData/derived"
 # root = "D:/KrakenUpdates"
 
 [blob_gateway]
-# Клиенты ходят на public_url напрямую. Вне loopback разрешён только HTTPS.
+# Клиенты ходят на public_url напрямую. Для сети доступны HTTP и HTTPS.
 enabled = true
 public_url = "https://kraken-files.example.org"
 bind = "0.0.0.0:8081"

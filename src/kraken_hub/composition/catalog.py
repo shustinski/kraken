@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from kraken_core.network import validate_http_network
+
 from kraken_manager.application.ports import StorageProfile
 from kraken_manager.application.backend_contract import validate_project_operations
 from kraken_manager.application.project_application import ProjectApplication
@@ -367,8 +369,9 @@ class DualCatalogService(ProjectApplication):
         if not url.startswith(("http://", "https://")):
             raise ValueError("Адрес Kraken Server должен начинаться с http:// или https://")
         parsed = urlparse(url)
-        if parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "::1", "localhost"}:
-            raise ValueError("Network connections to Kraken Server require HTTPS")
+        if not parsed.hostname:
+            raise ValueError("Укажите имя или IP-адрес сервера")
+        validate_http_network(parsed)
         candidate = RemoteServerProjectService(
             url,
             auth=RemoteAuth(access_token=token, principal=principal),
@@ -389,8 +392,9 @@ class DualCatalogService(ProjectApplication):
         if not url.startswith(("http://", "https://")):
             raise ValueError("Адрес Kraken Server должен начинаться с http:// или https://")
         parsed = urlparse(url)
-        if parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "::1", "localhost"}:
-            raise ValueError("Network sign-in to Kraken Server requires HTTPS")
+        if not parsed.hostname:
+            raise ValueError("Укажите имя или IP-адрес сервера")
+        validate_http_network(parsed)
         try:
             candidate = RemoteServerProjectService.authenticate_local(
                 url,
@@ -562,17 +566,26 @@ class DualCatalogService(ProjectApplication):
         remote_projects = tuple(project for project in selected if self.is_remote_project(project.id))
         return local_projects, remote_projects
 
-    def work_orders(self, *, projects: Iterable[Project] | None = None, assignee_ids: Iterable[object] | None = None):
+    def work_orders(
+        self, *, projects: Iterable[Project] | None = None, assignee_ids: Iterable[object] | None = None,
+        created_by_ids: Iterable[object] | None = None,
+    ):
+        creators = None if created_by_ids is None else tuple(created_by_ids)
         if assignee_ids is not None:
             assignee_ids = tuple(assignee_ids)
-            if not assignee_ids:
+            if not assignee_ids and not creators:
                 return ()
+        if creators == () and not assignee_ids:
+            return ()
         local_projects, remote_projects = self._scoped_projects(projects)
-        local_orders = list(self.local.work_orders(projects=local_projects, assignee_ids=assignee_ids))
+        filters = {"assignee_ids": assignee_ids}
+        if creators is not None:
+            filters["created_by_ids"] = creators
+        local_orders = list(self.local.work_orders(projects=local_projects, **filters))
         remote_orders = (
             []
             if self.remote is None
-            else list(self.remote.work_orders(projects=remote_projects, assignee_ids=assignee_ids))
+            else list(self.remote.work_orders(projects=remote_projects, **filters))
         )
         return tuple(sorted((*local_orders, *remote_orders), key=lambda item: (item.updated_at, item.id), reverse=True))
 

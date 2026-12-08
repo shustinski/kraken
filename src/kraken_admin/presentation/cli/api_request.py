@@ -7,6 +7,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+from kraken_core.network import validate_http_network
 from uuid import uuid4
 from pathlib import Path
 
@@ -156,8 +157,7 @@ def _server_session(args: argparse.Namespace) -> tuple[str, str]:
     parsed = urllib.parse.urlparse(args.server)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("Адрес сервера должен быть корректным URL http:// или https://")
-    if parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "::1", "localhost"}:
-        raise ValueError("Сетевые подключения к Kraken Server требуют HTTPS")
+    validate_http_network(parsed)
     password = _secret(
         "Пароль учётной записи Kraken: ",
         environment="KRAKEN_ACCOUNT_PASSWORD",

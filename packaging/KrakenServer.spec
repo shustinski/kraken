@@ -3,7 +3,7 @@
 import shutil
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 common_hidden = (
     collect_submodules("kraken_server")
@@ -14,7 +14,7 @@ common_hidden = (
     + collect_submodules("alembic")
     + ["contour.resources"]
 )
-common_datas = [("../migrations", "migrations")] + collect_data_files("kraken_core") + collect_data_files("kraken_manager") + collect_data_files("kraken_admin")
+common_datas = copy_metadata("kraken") + [("../migrations", "migrations")] + collect_data_files("kraken_core") + collect_data_files("kraken_manager") + collect_data_files("kraken_admin")
 common_datas += collect_data_files("contour", includes=["resources/ui_texts_*.json"])
 # Keep the reachable headless Contour CIF codec for native vector stitching.
 worker_packages = ["torch", "torchvision", "timm", "tensorflow", "jax", "jaxlib",

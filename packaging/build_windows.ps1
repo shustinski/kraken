@@ -15,6 +15,10 @@ if (-not $PythonExecutable) {
     $WorkspacePython = Join-Path $RepositoryRoot '.venv\Scripts\python.exe'
     $PythonExecutable = if (Test-Path -LiteralPath $WorkspacePython) { $WorkspacePython } else { (Get-Command python.exe -ErrorAction Stop).Source }
 }
+$ProductVersion = & $PythonExecutable (Join-Path $RepositoryRoot 'src\kraken_core\version.py')
+if ($LASTEXITCODE -ne 0 -or $ProductVersion -notmatch '^\d+\.\d+\.\d+$') {
+    throw 'Cannot determine a consistent Kraken release version from pyproject.toml and package metadata'
+}
 if (-not $SkipInstallers -and -not $InnoCompilerExecutable) {
     $InnoCompilerExecutable = (Get-Command ISCC.exe -ErrorAction Stop).Source
 }
@@ -48,7 +52,7 @@ try {
 
 if (-not $SkipInstallers) {
     foreach ($Target in $Targets) {
-        & $InnoCompilerExecutable "/DBuildRoot=$OutputRoot" (Join-Path $PSScriptRoot "installer\Kraken$Target.iss")
+        & $InnoCompilerExecutable "/DBuildRoot=$OutputRoot" "/DAppVersion=$ProductVersion" (Join-Path $PSScriptRoot "installer\Kraken$Target.iss")
         if ($LASTEXITCODE -ne 0) { throw "Kraken $Target installer compilation failed with exit code $LASTEXITCODE" }
     }
 }

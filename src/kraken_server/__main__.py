@@ -12,9 +12,11 @@ from .configuration import ServerConfig, default_config_path
 
 def main() -> int:
     from kraken_core.process_lifetime import bind_child_process_lifetime
+    from kraken_core.version import application_version
 
     bind_child_process_lifetime()
     parser = argparse.ArgumentParser(description="Kraken shared project server")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {application_version()}")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--reload", action="store_true")

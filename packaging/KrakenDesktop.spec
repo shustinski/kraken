@@ -1,13 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 
 analysis = Analysis(
     ["entries/desktop_entry.py"],
     pathex=[".."],
     binaries=[],
-    datas=(collect_data_files("kraken_core") + collect_data_files("kraken_hub") + collect_data_files("kraken_manager")
+    datas=(copy_metadata("kraken") + collect_data_files("kraken_core") + collect_data_files("kraken_hub") + collect_data_files("kraken_manager")
            + collect_data_files("contour", includes=["resources/ui_texts_*.json", "ui/icons/*.svg"])),
     hiddenimports=(
         collect_submodules("kraken_core")

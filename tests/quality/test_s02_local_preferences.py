@@ -9,10 +9,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QLineEdit, QMessageBox
+from PyQt6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QLabel, QLineEdit, QMessageBox
 
 from kraken_core.settings import QSettings as HubSettings
 from kraken_core.settings import configure_settings_directory
+from kraken_core.version import application_version
 from kraken_hub.composition.catalog import build_workspace_service
 from kraken_hub.presentation.qt import manager_app
 from kraken_hub.presentation.qt import preferences_dialog
@@ -102,6 +103,7 @@ def test_s02_update_source_dialog_stores_manifest_url(qapp, tmp_path: Path, monk
             window = next(
                 window for window in qapp.topLevelWidgets() if window.windowTitle() == "Kraken" and window.isVisible()
             )
+            assert f"Kraken {application_version()}" in [label.text() for label in window.statusBar().findChildren(QLabel)]
 
             def fill(dialog):
                 assert dialog.windowTitle() == "Источник обновлений"
@@ -117,7 +119,7 @@ def test_s02_update_source_dialog_stores_manifest_url(qapp, tmp_path: Path, monk
     QTimer.singleShot(0, drive)
     try:
         assert (
-            manager_gui.run_manager_gui([], service=service, application_version="0", plugin_launcher=lambda *_: None)
+            manager_gui.run_manager_gui([], service=service, application_version=application_version(), plugin_launcher=lambda *_: None)
             == 0
         )
         assert not errors, errors

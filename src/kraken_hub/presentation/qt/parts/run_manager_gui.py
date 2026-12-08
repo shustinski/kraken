@@ -58,7 +58,7 @@ def run_manager_gui(
     inspector_socket: str = "",
 ) -> int:
     from kraken_core.settings import QSettings
-    from PyQt6.QtWidgets import QApplication, QInputDialog
+    from PyQt6.QtWidgets import QApplication, QInputDialog, QLabel
 
     from kraken_core.update_ui import QtUpdateController
     from kraken_core.updater import UpdateService
@@ -68,6 +68,7 @@ def run_manager_gui(
     configure_application_log(directory)
     profiling.configure(directory)
     configure_application_identity(app, app_id="Kraken.ProjectManager", icon_name="kraken")
+    app.setApplicationVersion(application_version)
     apply_app_theme(str(QSettings("Kraken", "KrakenHub").value("appearance/theme", THEME_SYSTEM)), app)
     local = service.local_administration
     # _login gets the full service: the domain/server tabs call configure_remote_local,
@@ -93,6 +94,7 @@ def run_manager_gui(
         else:
             session_summary = f"{session.principal.display_name}\nЛокальная сессия"
         shell = ProjectManagerShell()
+        shell.statusBar().addPermanentWidget(QLabel(f"Kraken {app.applicationVersion()}"))
         shell.set_session_summary(session_summary)
         live_host = None
         if not inspector_socket:

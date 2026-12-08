@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error AppVersion is required. Build via packaging/build_windows.ps1.
 #endif
 #define RepoRoot AddBackslash(SourcePath) + "..\.."
 #ifndef BuildRoot
@@ -14,6 +14,7 @@ AppId={{A967C65D-AD95-4B44-A628-C60214E71261}
 #endif
 AppName=Kraken Server
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\Kraken Server
 #ifdef AuditAppId
 DefaultGroupName={#AuditAppId}

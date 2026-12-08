@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error AppVersion is required. Build via packaging/build_windows.ps1.
 #endif
 #define RepoRoot AddBackslash(SourcePath) + "..\.."
 #ifndef BuildRoot
@@ -14,6 +14,7 @@ AppId={{37BAF0D8-1958-4926-A447-E7CE42D8E4A5}
 #endif
 AppName=Kraken Desktop
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\Kraken Desktop
 DefaultGroupName=Kraken
 OutputDir={#RepoRoot}\dist\installers

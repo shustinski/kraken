@@ -18,6 +18,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 import anyio
 
+from kraken_core.version import application_version
+
 from kraken_manager.application.department_work import DEPARTMENT_SCOPE
 from kraken_server.interface.http.prefix import API_PREFIX
 from kraken_server.interface.session import SessionPrincipal
@@ -173,7 +175,7 @@ def build_http_context(
 
     app = FastAPI(
         title="Kraken Server",
-        version="1.0.0",
+        version=application_version(),
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
         lifespan=_lifespan,

@@ -40,6 +40,14 @@ offline/*/
 config/local/
 graphify-out/
 
+# Local diagnostics and generated data from the large review workspace.
+/tmp/
+/tests/test2/test_big/dataset/
+/tests/test2/test_big/result/
+/tests/test2/test_big/vector/
+/tests/test2/test_big/vectors/
+/tests/test2/test_big/work-orders/
+
 # .* and the rules above hide the editor directory. Keep the shared debugger entry.
 !.vscode/
 .vscode/*

@@ -48,12 +48,14 @@ def main(argv: list[str] | None = None) -> int:
         print("Для окна администратора установите PyQt6: uv sync --extra desktop", file=sys.stderr)
         return 2
     from kraken_core.qt import configure_application_identity
+    from kraken_core.version import application_version
     from kraken_core.styles import load_shared_stylesheet
     from PyQt6.QtCore import QTimer
 
     application = QApplication.instance() or QApplication(sys.argv)
     application.setApplicationName("Kraken Admin")
     configure_application_identity(application, app_id="kraken-admin")
+    application.setApplicationVersion(application_version())
     application.setStyleSheet(load_shared_stylesheet())
     window = AdminWindow()
     window.show()

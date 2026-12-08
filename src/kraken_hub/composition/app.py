@@ -6,7 +6,6 @@ import json
 import os
 import subprocess
 import sys
-from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Mapping
 from urllib import parse as urlparse
@@ -24,6 +23,7 @@ from kraken_core.plugins import (
 from kraken_core.frame_matrix import profiling
 from kraken_core.qt import configure_application_identity
 from kraken_core.runtime import workspace_root
+from kraken_core.version import application_version
 from kraken_hub.infrastructure.agent.launch import build_launch_command
 
 
@@ -46,13 +46,6 @@ def registered_plugins_dir() -> Path:
     data_home = os.getenv("XDG_DATA_HOME", "").strip()
     base = Path(data_home).expanduser() if data_home else Path.home() / ".local" / "share"
     return base.resolve() / "Kraken" / "plugins"
-
-
-def application_version() -> str:
-    try:
-        return importlib_metadata.version("kraken")
-    except importlib_metadata.PackageNotFoundError:
-        return "0.0.0"
 
 
 def discover_catalog(explicit_path: str | None = None) -> str:
@@ -191,11 +184,12 @@ def run_legacy_gui(items: list[PluginInventoryItem], *, update_url: str = "") ->
 
     app = QApplication(sys.argv)
     configure_application_identity(app, app_id="Kraken.Hub", icon_name="kraken")
+    app.setApplicationVersion(application_version())
     from kraken_core.theme import THEME_SYSTEM, apply_app_theme
 
     apply_app_theme(str(QSettings("Kraken", "KrakenHub").value("appearance/theme", THEME_SYSTEM)), app)
     window = QMainWindow()
-    window.setWindowTitle("Kraken Hub")
+    window.setWindowTitle(f"Kraken Hub {app.applicationVersion()}")
     central = QWidget()
     layout = QVBoxLayout(central)
     layout.setSpacing(10)
@@ -370,6 +364,7 @@ def main(argv: list[str] | None = None) -> None:
     bind_child_process_lifetime()
     mp.freeze_support()
     parser = argparse.ArgumentParser(prog="kraken-hub")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {application_version()}")
     parser.add_argument("--catalog", help="Path to plugins.json catalog.")
     parser.add_argument("--plugins-dir", help="Folder where Kraken plugins are stored.")
     parser.add_argument("--list", action="store_true", help="Print plugin catalog and exit.")

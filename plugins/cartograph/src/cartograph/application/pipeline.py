@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from cartograph.application.load_grid import LoadGridRequest, LoadTileGrid
@@ -22,6 +22,7 @@ from cartograph.infrastructure.image_io import OpenCvTileImageLoader
 from cartograph.infrastructure.opencv import PythonRegistrationBackend
 from cartograph.infrastructure.persistence import InMemoryRegistrationCache, JsonLocalBlockStore
 from cartograph.infrastructure.render import BlendMode
+from cartograph.infrastructure.seams import SeamStore
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,9 @@ class VerticalSliceRequest:
     parameters: RegistrationParameters = RegistrationParameters()
     blend: BlendMode = BlendMode.FEATHERED
     cache_dir: Path | None = None
+    frames_per_row: int | None = None
+    overlap_x_px: int | None = None
+    overlap_y_px: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,27 +53,42 @@ class VerticalSliceResult:
         return self.outcome.solution
 
 
+def load_registration_grid(request: VerticalSliceRequest) -> TileGrid:
+    grid = LoadTileGrid().execute(
+        LoadGridRequest(request.path, request.overlap_x, request.overlap_y, request.frames_per_row)
+    )
+    if request.overlap_x_px is not None or request.overlap_y_px is not None:
+        grid = replace(grid, overlap_x_px=request.overlap_x_px, overlap_y_px=request.overlap_y_px)
+    return grid
+
+
 class RunLocalVerticalSlice:
     def __init__(self) -> None:
-        self._loader = LoadTileGrid()
         self._image_loader = OpenCvTileImageLoader()
         self._renderer = RenderLocalMosaic()
 
-    def execute(self, request: VerticalSliceRequest) -> VerticalSliceResult:
-        grid = self._loader.execute(LoadGridRequest(request.path, request.overlap_x, request.overlap_y))
+    def execute(
+        self, request: VerticalSliceRequest, *, progress: Callable[[str, int, int], None] | None = None
+    ) -> VerticalSliceResult:
+        if progress:
+            progress("Чтение раскладки кадров…", 0, 0)
+        grid = load_registration_grid(request)
         placement = compute_nominal_placement(grid, request.placement)
-        window_coords = _window_coords(request.center)
-        images = {
-            coord: self._image_loader.load(grid.require(coord))
-            for coord in window_coords
-            if grid.contains(coord)
-        }
+        window_coords = [coord for coord in _window_coords(request.center) if grid.contains(coord)]
+        images = {}
+        for index, coord in enumerate(window_coords):
+            tile = grid.require(coord)
+            if progress:
+                progress(f"Чтение {Path(tile.source_id).name} ({index + 1} из {len(window_coords)})", index, len(window_coords))
+            images[coord] = self._image_loader.load(tile)
         cache = InMemoryRegistrationCache()
         store = JsonLocalBlockStore(_cache_root(request))
         use_case = RegisterLocalWindow(
             PythonRegistrationBackend(request.parameters),
             cache=cache,
             store=store,
+            progress=progress,
+            seam_store=seam_store_for(request),
         )
         outcome = use_case.execute(
             LocalRegistrationRequest(
@@ -80,6 +99,8 @@ class RunLocalVerticalSlice:
                 parameters=request.parameters,
             )
         )
+        if progress:
+            progress("Сборка мозаики…", 0, 0)
         mosaic = self._renderer.execute(
             RenderLocalMosaicRequest(
                 tiles=outcome.window.tiles,
@@ -114,6 +135,15 @@ def _cache_root(request: VerticalSliceRequest) -> Path:
     path = request.path
     root = path.parent if path.is_file() else path
     return root / ".cartograph" / "local-blocks"
+
+
+def seam_store_for(request: VerticalSliceRequest) -> SeamStore:
+    if request.cache_dir is not None:
+        return SeamStore(request.cache_dir)
+    from PyQt6.QtCore import QStandardPaths
+
+    data = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
+    return SeamStore(Path(data) / "Kraken" / "Cartograph")
 
 
 def default_placement_mode(value: str) -> PlacementSettings:

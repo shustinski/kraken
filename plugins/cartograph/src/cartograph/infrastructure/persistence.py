@@ -68,8 +68,8 @@ def solution_to_dict(solution: LocalBlockSolution) -> dict[str, Any]:
             {"row": coord.row, "col": coord.col, "dx": pose.dx, "dy": pose.dy}
             for coord, pose in sorted(solution.poses.items())
         ],
-        "edges": [_edge(edge) for edge in solution.graph.edges],
-        "excluded_edges": [_edge(edge) for edge in solution.excluded_edges],
+        "edges": [edge_to_dict(edge) for edge in solution.graph.edges],
+        "excluded_edges": [edge_to_dict(edge) for edge in solution.excluded_edges],
         "cycle_residuals": [
             {
                 "nodes": [_coord(node) for node in item.nodes],
@@ -93,8 +93,8 @@ def solution_from_dict(payload: Mapping[str, Any]) -> LocalBlockSolution:
         for item in payload.get("poses", ())
         if isinstance(item, Mapping)
     }
-    edges = tuple(_parse_edge(item) for item in payload.get("edges", ()) if isinstance(item, Mapping))
-    excluded = tuple(_parse_edge(item) for item in payload.get("excluded_edges", ()) if isinstance(item, Mapping))
+    edges = tuple(edge_from_dict(item) for item in payload.get("edges", ()) if isinstance(item, Mapping))
+    excluded = tuple(edge_from_dict(item) for item in payload.get("excluded_edges", ()) if isinstance(item, Mapping))
     cycles = tuple(_parse_cycle(item) for item in payload.get("cycle_residuals", ()) if isinstance(item, Mapping))
     graph = LocalGraph(center=center, nodes=tuple(sorted(poses)), edges=edges, cycle_residuals=cycles)
     return LocalBlockSolution(
@@ -118,7 +118,7 @@ def _parse_coord(payload: object) -> GridCoordinate:
     return GridCoordinate(int(payload["row"]), int(payload["col"]))
 
 
-def _edge(edge: GraphEdge) -> dict[str, Any]:
+def edge_to_dict(edge: GraphEdge) -> dict[str, Any]:
     result = edge.result
     return {
         "source": _coord(edge.source),
@@ -139,7 +139,7 @@ def _edge(edge: GraphEdge) -> dict[str, Any]:
     }
 
 
-def _parse_edge(payload: Mapping[str, Any]) -> GraphEdge:
+def edge_from_dict(payload: Mapping[str, Any]) -> GraphEdge:
     source = _parse_coord(payload.get("source"))
     target = _parse_coord(payload.get("target"))
     result = RegistrationResult(

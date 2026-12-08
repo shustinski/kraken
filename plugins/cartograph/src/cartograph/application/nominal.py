@@ -39,7 +39,7 @@ def expected_pair_displacement(
 
 def compute_nominal_placement(grid: TileGrid, settings: PlacementSettings) -> dict[GridCoordinate, NominalCoordinate]:
     regular = {
-        coord: regular_grid_position(coord, tile.width, tile.height, grid.overlap_x, grid.overlap_y)
+        coord: regular_grid_position(coord, tile.width, tile.height, *grid.overlap_fractions(tile))
         for coord, tile in grid.tiles.items()
     }
     if settings.mode is NominalPlacementMode.REGULAR_GRID:

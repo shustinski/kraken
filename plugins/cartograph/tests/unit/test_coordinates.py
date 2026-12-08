@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from cartograph.domain.coordinates import (
@@ -11,7 +13,7 @@ from cartograph.domain.coordinates import (
     stage_to_pixels,
 )
 from cartograph.application.nominal import PlacementSettings, compute_nominal_placement
-from cartograph.domain.errors import PlacementError
+from cartograph.domain.errors import GridLoadError, PlacementError
 from cartograph.infrastructure.kraken.coordinates import from_kraken_xy, to_kraken_xy
 
 from .helpers import grid_from_tiles, tile_at
@@ -29,6 +31,16 @@ def test_kraken_xy_round_trip() -> None:
     x, y = to_kraken_xy(coord)
     assert (x, y) == (8, 5)
     assert from_kraken_xy(x, y) == coord
+
+
+def test_pixel_overlap_uses_each_tiles_dimensions() -> None:
+    tiles = [tile_at(1, 1, 100, 80), tile_at(2, 1, 90, 60)]
+    grid = replace(grid_from_tiles(tiles), overlap_x_px=20, overlap_y_px=0)
+    placed = compute_nominal_placement(grid, PlacementSettings())
+    assert (placed[tiles[0].coord].x, placed[tiles[0].coord].y) == (80, 80)
+    assert (placed[tiles[1].coord].x, placed[tiles[1].coord].y) == (70, 120)
+    with pytest.raises(GridLoadError, match="Перекрытие Y"):
+        replace(grid, overlap_y_px=60)
 
 
 def test_sem_stage_uses_microscope_coordinates() -> None:

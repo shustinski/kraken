@@ -74,13 +74,26 @@ class TileGrid:
     overlap_x: float
     overlap_y: float
     name: str = ""
+    overlap_x_px: int | None = None
+    overlap_y_px: int | None = None
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.overlap_x < 1.0 or not 0.0 <= self.overlap_y < 1.0:
             raise GridLoadError("overlap fractions must be in [0, 1)")
         if not self.tiles:
             raise GridLoadError("tile grid is empty")
+        for tile in self.tiles.values():
+            if self.overlap_x_px is not None and not 0 <= self.overlap_x_px < tile.width:
+                raise GridLoadError(f"Перекрытие X должно быть от 0 до {tile.width - 1} пикс. для {tile.source_id}")
+            if self.overlap_y_px is not None and not 0 <= self.overlap_y_px < tile.height:
+                raise GridLoadError(f"Перекрытие Y должно быть от 0 до {tile.height - 1} пикс. для {tile.source_id}")
         object.__setattr__(self, "tiles", dict(self.tiles))
+
+    def overlap_fractions(self, tile: Tile) -> tuple[float, float]:
+        return (
+            self.overlap_x if self.overlap_x_px is None else self.overlap_x_px / tile.width,
+            self.overlap_y if self.overlap_y_px is None else self.overlap_y_px / tile.height,
+        )
 
     def get(self, coord: GridCoordinate) -> Tile | None:
         return self.tiles.get(coord)

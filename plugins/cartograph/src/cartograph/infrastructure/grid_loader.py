@@ -9,10 +9,12 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import cv2
+from PyQt6.QtGui import QImageReader
 
 from cartograph.domain.coordinates import GridCoordinate, StageCoordinate
 from cartograph.domain.errors import GridLoadError
 from cartograph.domain.tiles import Tile, TileGrid
+from cartograph.infrastructure.image_io import decode_image
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -22,15 +24,19 @@ _XY_FILENAME = re.compile(r"(?<!\d)(?P<x>\d+)_(?P<y>\d+)(?!\d)")
 _GRID_MANIFEST_SCHEMA = "cartograph.grid.v1"
 
 
-def load_tile_grid(path: Path, *, overlap_x: float = 0.1, overlap_y: float = 0.1) -> TileGrid:
+def load_tile_grid(
+    path: Path, *, overlap_x: float = 0.1, overlap_y: float = 0.1, frames_per_row: int | None = None
+) -> TileGrid:
     source = Path(path)
+    if frames_per_row is not None and frames_per_row < 1:
+        raise GridLoadError("Frames per row must be positive")
     if source.is_file():
         return _load_from_manifest(source)
     if source.is_dir():
         manifest = source / "grid.json"
         if manifest.is_file():
             return _load_from_manifest(manifest, overlap_fallback=(overlap_x, overlap_y))
-        return _load_from_directory(source, overlap_x=overlap_x, overlap_y=overlap_y)
+        return _load_from_directory(source, overlap_x=overlap_x, overlap_y=overlap_y, frames_per_row=frames_per_row)
     raise GridLoadError(f"grid path does not exist: {source}")
 
 
@@ -46,6 +52,10 @@ def _load_from_manifest(path: Path, overlap_fallback: tuple[float, float] | None
         raise GridLoadError(f"unsupported grid schema: {schema}")
     overlap_x = float(payload.get("overlap_x", overlap_fallback[0] if overlap_fallback else 0.1))
     overlap_y = float(payload.get("overlap_y", overlap_fallback[1] if overlap_fallback else 0.1))
+    for field in ("overlap_x_px", "overlap_y_px"):
+        pixels = payload.get(field)
+        if pixels is not None and (type(pixels) is not int or pixels < 0):
+            raise GridLoadError(f"{field} must be a non-negative integer")
     root = path.parent
     raw_tiles = payload.get("tiles")
     if raw_tiles is None:
@@ -61,7 +71,8 @@ def _load_from_manifest(path: Path, overlap_fallback: tuple[float, float] | None
             raise GridLoadError(f"duplicate tile at {tile.coord}")
         tiles[tile.coord] = tile
     _LOGGER.info("loaded %s tiles from manifest %s", len(tiles), path)
-    return TileGrid(tiles=tiles, overlap_x=overlap_x, overlap_y=overlap_y, name=str(payload.get("name", path.parent.name)))
+    return TileGrid(tiles=tiles, overlap_x=overlap_x, overlap_y=overlap_y, name=str(payload.get("name", path.parent.name)),
+                    overlap_x_px=payload.get("overlap_x_px"), overlap_y_px=payload.get("overlap_y_px"))
 
 
 def _tile_from_manifest_item(item: Mapping[str, Any], root: Path) -> Tile:
@@ -93,19 +104,29 @@ def _tile_from_manifest_item(item: Mapping[str, Any], root: Path) -> Tile:
     )
 
 
-def _load_from_directory(folder: Path, *, overlap_x: float, overlap_y: float) -> TileGrid:
+def _load_from_directory(
+    folder: Path, *, overlap_x: float, overlap_y: float, frames_per_row: int | None = None
+) -> TileGrid:
     files = sorted(
         path for path in folder.iterdir() if path.is_file() and path.suffix.lower() in _IMAGE_SUFFIXES
     )
     parsed: list[tuple[int, int, Path]] = []
-    for path in files:
-        xy = _parse_xy_stem(path.stem)
-        if xy is None:
-            _LOGGER.debug("skipping non-grid filename %s", path.name)
-            continue
-        parsed.append((xy[0], xy[1], path))
+    if frames_per_row is not None:
+        def natural_key(path: Path) -> list[str | int]:
+            return [int(s) if i % 2 else s for i, s in enumerate(re.split(r"(\d+)", path.name.casefold()))]
+
+        for index, path in enumerate(sorted(files, key=natural_key)):
+            row, col = divmod(index, frames_per_row)
+            parsed.append((col, row, path))
+        if not parsed:
+            raise GridLoadError(f"No image files found in {folder}")
+    else:
+        for path in files:
+            xy = _parse_xy_stem(path.stem)
+            if xy is not None:
+                parsed.append((xy[0], xy[1], path))
     if not parsed:
-        raise GridLoadError(f"no x_y image files found in {folder}")
+        raise GridLoadError(f"В папке {folder} нет кадров с именами X_Y. Укажите количество кадров в строке.")
     min_x = min(item[0] for item in parsed)
     min_y = min(item[1] for item in parsed)
     one_based = min_x >= 1 and min_y >= 1
@@ -164,8 +185,10 @@ def _load_stage_sidecar(image_path: Path) -> StageCoordinate | None:
 
 
 def _probe_size(path: Path) -> tuple[int, int]:
-    image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-    if image is None:
-        raise GridLoadError(f"cannot decode image: {path}")
+    if path.suffix.lower() in {".jpg", ".jpeg", ".png"}:
+        size = QImageReader(str(path)).size()
+        if size.isValid():
+            return size.width(), size.height()
+    image = decode_image(path, cv2.IMREAD_UNCHANGED)
     height, width = image.shape[:2]
     return int(width), int(height)

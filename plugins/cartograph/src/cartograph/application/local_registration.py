@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
 from cartograph.application.nominal import expected_pair_displacement
@@ -18,10 +18,12 @@ from cartograph.domain.registration import (
     PairHint,
     PairRegistrar,
     RegistrationParameters,
+    RegistrationMethod,
     RegistrationResult,
     RegistrationStatus,
 )
 from cartograph.domain.tiles import ImageBuffer, TileGrid
+from cartograph.infrastructure.seams import SeamStore, manual_edge, seam_key, tile_identity
 from cartograph.domain.topology import (
     CycleResidual,
     GraphEdge,
@@ -66,6 +68,8 @@ class RegisterLocalWindow:
         store: LocalBlockStore | None = None,
         feature_fallback: FeaturePairRegistrar | None = None,
         image_loader: TileImageLoader | None = None,
+        progress: Callable[[str, int, int], None] | None = None,
+        seam_store: SeamStore | None = None,
     ) -> None:
         self._registrar = registrar
         self._optimizer = optimizer or HuberTranslationOptimizer()
@@ -73,6 +77,8 @@ class RegisterLocalWindow:
         self._store = store
         self._feature_fallback = feature_fallback
         self._image_loader = image_loader
+        self._progress = progress
+        self._seams = seam_store
 
     def execute(self, request: LocalRegistrationRequest) -> LocalRegistrationOutcome:
         window = select_window(request.grid, request.center)
@@ -87,11 +93,20 @@ class RegisterLocalWindow:
             raise RegistrationError(f"missing images for window tiles: {missing}")
 
         key = parameter_hash(request.grid, window, request.parameters, request.placement)
+        keys = {}
+        edits = {}
+        if self._seams is not None:
+            identities = {coord: tile_identity(tile) for coord, tile in window.tiles.items()}
+            keys = {(a,b): seam_key(identities[a], identities[b]) for a,b in four_neighborhood_edges(set(identities))}
+            edits = self._seams.edits(keys)
+            signature = [(key_id, (edits[pair].dx, edits[pair].dy) if pair in edits else None)
+                         for pair, key_id in keys.items()]
+            key = hashlib.sha256((key + json.dumps(signature)).encode()).hexdigest()
         cached = self._read_cache(key)
         if cached is not None:
             return LocalRegistrationOutcome(window=window, solution=replace(cached, parameter_hash=key), from_cache=True)
 
-        graph = self._build_graph(window, images, request)
+        graph = self._build_graph(window, images, request, keys, edits)
         graph = apply_cycle_validation(graph, request.parameters)
         settings = HuberOptimizerSettings(
             delta_px=request.parameters.huber_delta_px,
@@ -108,46 +123,31 @@ class RegisterLocalWindow:
         window: LocalWindow,
         images: Mapping[GridCoordinate, ImageBuffer],
         request: LocalRegistrationRequest,
+        keys, edits,
     ) -> LocalGraph:
         coords = set(window.tiles)
         pairs = list(four_neighborhood_edges(coords))
         if request.parameters.include_diagonals:
             min_overlap = request.parameters.min_diagonal_overlap_px
-            tile_w = next(iter(window.tiles.values())).width
-            tile_h = next(iter(window.tiles.values())).height
-            overlap_px_x = tile_w * request.grid.overlap_x
-            overlap_px_y = tile_h * request.grid.overlap_y
+            tile = next(iter(window.tiles.values()))
+            fraction_x, fraction_y = request.grid.overlap_fractions(tile)
+            overlap_px_x = tile.width * fraction_x
+            overlap_px_y = tile.height * fraction_y
             if overlap_px_x >= min_overlap and overlap_px_y >= min_overlap:
                 pairs.extend(diagonal_edges(coords))
 
         edges: list[GraphEdge] = []
-        for source, target in pairs:
-            hint = PairHint(
-                expected=expected_pair_displacement(window.tiles[source], window.tiles[target], request.placement),
-                search_radius_px=request.parameters.search_radius_px,
-                overlap_margin_px=request.parameters.overlap_margin_px,
-            )
-            result = self._registrar.register(images[source], images[target], hint)
-            result = _with_pair(result, source, target)
-            if (
-                result.status in {RegistrationStatus.LOW_CONFIDENCE, RegistrationStatus.FAILED}
-                and self._feature_fallback is not None
-            ):
-                fallback = _with_pair(self._feature_fallback.register(images[source], images[target], hint), source, target)
-                _LOGGER.info("feature fallback used for %s -> %s status=%s", source, target, fallback.status)
-                result = fallback
-            weight = result.confidence if result.status is RegistrationStatus.OK else 0.0
-            if result.status is RegistrationStatus.LOW_CONFIDENCE:
-                weight = 0.25 * result.confidence
-            edges.append(
-                GraphEdge(
-                    source=source,
-                    target=target,
-                    measurement=Translation2D(result.transform.dx, result.transform.dy),
-                    weight=weight,
-                    result=result,
-                )
-            )
+        for index, (source, target) in enumerate(pairs):
+            if self._progress:
+                self._progress(f"Совмещение пары {index + 1} из {len(pairs)}", index, len(pairs))
+            expected = expected_pair_displacement(window.tiles[source], window.tiles[target], request.placement)
+            def calculate(source=source, target=target, expected=expected):
+                return register_edge(self._registrar, source, target, images[source], images[target],
+                                     expected, request.parameters, self._feature_fallback)
+            pair = source, target
+            edge = (self._seams.measure(keys[pair], request.parameters, expected, calculate)
+                    if pair in keys else calculate())
+            edges.append(manual_edge(edge, edits[pair]) if pair in edits else edge)
         return LocalGraph(center=request.center, nodes=tuple(sorted(coords)), edges=tuple(edges))
 
     def _read_cache(self, key: str) -> LocalBlockSolution | None:
@@ -167,6 +167,31 @@ class RegisterLocalWindow:
             self._cache.put(key, solution)
         if self._store is not None:
             self._store.save(key, solution)
+
+
+def register_edge(
+    registrar: PairRegistrar, source: GridCoordinate, target: GridCoordinate,
+    fixed: ImageBuffer, moving: ImageBuffer, expected: Translation2D,
+    parameters: RegistrationParameters, feature_fallback: FeaturePairRegistrar | None = None,
+) -> GraphEdge:
+    hint = PairHint(
+        expected=expected,
+        search_radius_px=parameters.search_radius_px,
+        overlap_margin_px=parameters.overlap_margin_px,
+    )
+    result = registrar.register(fixed, moving, hint)
+    result = _with_pair(result, source, target)
+    if (
+        result.status in {RegistrationStatus.LOW_CONFIDENCE, RegistrationStatus.FAILED}
+        and feature_fallback is not None
+    ):
+        fallback = _with_pair(feature_fallback.register(fixed, moving, hint), source, target)
+        _LOGGER.info("feature fallback used for %s -> %s status=%s", source, target, fallback.status)
+        result = fallback
+    weight = result.confidence if result.status is RegistrationStatus.OK else 0.0
+    if result.status is RegistrationStatus.LOW_CONFIDENCE:
+        weight = 0.25 * result.confidence
+    return GraphEdge(source, target, Translation2D(result.transform.dx, result.transform.dy), weight, result)
 
 
 def apply_cycle_validation(graph: LocalGraph, parameters: RegistrationParameters) -> LocalGraph:
@@ -239,6 +264,8 @@ def parameter_hash(
         ],
         "parameters": parameters.to_fingerprint_dict(),
     }
+    if grid.overlap_x_px is not None or grid.overlap_y_px is not None:
+        payload["overlap_px"] = (grid.overlap_x_px, grid.overlap_y_px)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -253,7 +280,8 @@ def _edge_in_cycle(edge: GraphEdge, cycle: tuple[GridCoordinate, ...]) -> bool:
 
 
 def _lowest_confidence_edge(edges: list[GraphEdge], cycle: tuple[GridCoordinate, ...]) -> GraphEdge | None:
-    candidates = [edge for edge in edges if _edge_in_cycle(edge, cycle) and edge.weight > 0.0]
+    candidates = [edge for edge in edges if _edge_in_cycle(edge, cycle) and edge.weight > 0.0
+                  and edge.result.method != RegistrationMethod.MANUAL]
     if not candidates:
         return None
     return min(candidates, key=lambda edge: edge.result.confidence)

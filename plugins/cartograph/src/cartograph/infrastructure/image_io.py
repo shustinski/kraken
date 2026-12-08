@@ -29,8 +29,20 @@ class MemoryTileImageLoader:
         return image
 
 
-def load_grayscale(path: Path) -> ImageBuffer:
-    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+def decode_image(path: Path, flags: int) -> np.ndarray:
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise GridLoadError(f"Не удалось прочитать {path}: {exc}") from exc
+    try:
+        image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), flags) if data else None
+    except cv2.error as exc:
+        raise GridLoadError(f"Не удалось декодировать изображение: {path}") from exc
     if image is None:
-        raise GridLoadError(f"cannot decode grayscale image: {path}")
+        raise GridLoadError(f"Не удалось декодировать изображение: {path}")
+    return image
+
+
+def load_grayscale(path: Path) -> ImageBuffer:
+    image = decode_image(path, cv2.IMREAD_GRAYSCALE)
     return ImageBuffer(np.ascontiguousarray(image, dtype=np.float32))

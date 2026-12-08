@@ -38,6 +38,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         pixel_size = PixelSize(args.pixel_size, args.pixel_size)
     request = VerticalSliceRequest(
         path=Path(args.grid),
+        frames_per_row=args.frames_per_row,
         center=GridCoordinate(args.center_row, args.center_col),
         overlap_x=args.overlap_x,
         overlap_y=args.overlap_y,
@@ -75,6 +76,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cartograph", description="Local SEM tile stitching for Kraken.")
     parser.add_argument("--grid", help="Tile folder or grid.json manifest. Omit to open the diagnostic UI.")
     parser.add_argument("--center-row", type=int)
+    parser.add_argument("--frames-per-row", type=int, help="Lay out folder images by natural filename order, row by row.")
     parser.add_argument("--center-col", type=int)
     parser.add_argument("--overlap-x", type=float, default=0.1)
     parser.add_argument("--overlap-y", type=float, default=0.1)

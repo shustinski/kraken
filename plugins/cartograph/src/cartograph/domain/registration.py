@@ -19,6 +19,7 @@ class RegistrationStatus(StrEnum):
 
 
 class RegistrationMethod(StrEnum):
+    MANUAL = "manual"
     PHASE_CORRELATION = "phase_correlation"
     FEATURE_FALLBACK = "feature_fallback"
     SKIPPED = "skipped"

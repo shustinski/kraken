@@ -1,9 +1,12 @@
 # ruff: noqa: F821 - PyInstaller injects its build API and DISTPATH into spec files
 
+import os
 import shutil
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
+
+kraken_icon = "../src/kraken_core/resources/icons/kraken.ico"
 
 common_hidden = (
     collect_submodules("kraken_server")
@@ -40,6 +43,7 @@ server_exe = EXE(
     [],
     exclude_binaries=True,
     name="KrakenServer",
+    icon=kraken_icon,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -67,6 +71,7 @@ admin_exe = EXE(
     [],
     exclude_binaries=True,
     name="KrakenAdmin",
+    icon=kraken_icon,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -74,11 +79,22 @@ admin_exe = EXE(
     console=True,
 )
 
+admin_gui = EXE(
+    admin_pyz,
+    admin_analysis.scripts,
+    [],
+    exclude_binaries=True,
+    name="KrakenAdminGUI",
+    icon=kraken_icon,
+    console=False,
+)
+
 coll = COLLECT(
     server_exe,
     server_analysis.binaries,
     server_analysis.datas,
     admin_exe,
+    admin_gui,
     admin_analysis.binaries,
     admin_analysis.datas,
     strip=False,
@@ -87,7 +103,8 @@ coll = COLLECT(
 )
 
 portable_root = Path(DISTPATH) / "KrakenServer"
-blob_gateway = Path("../blob_gateway/target/release/kraken-blob-gateway.exe")
+cargo_target = Path(os.environ.get("CARGO_TARGET_DIR", "../blob_gateway/target"))
+blob_gateway = cargo_target / "release" / "kraken-blob-gateway.exe"
 if not blob_gateway.is_file():
     raise FileNotFoundError("Build blob_gateway with cargo --release before packaging Kraken Server")
 shutil.copy2(blob_gateway, portable_root / "KrakenBlobGateway.exe")

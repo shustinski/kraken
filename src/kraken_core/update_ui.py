@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
 from .updater import UpdateInfo, UpdateService, launch_installer
 
 
-class _UpdateWorker(QThread):
+class UpdateWorker(QThread):
     succeeded = pyqtSignal(object)
     failed = pyqtSignal(str)
 
@@ -40,7 +40,7 @@ class QtUpdateController(QObject):
         self.parent_widget = parent
         self.service = service
         self.application_name = application_name
-        self._worker: _UpdateWorker | None = None
+        self._worker: UpdateWorker | None = None
 
     @property
     def busy(self) -> bool:
@@ -101,7 +101,7 @@ class QtUpdateController(QObject):
         QApplication.instance().quit()
 
     def _run(self, operation: Callable[[], object], on_success: Callable[[object], None], *, quiet: bool) -> None:
-        worker = _UpdateWorker(operation, self)
+        worker = UpdateWorker(operation, self)
         self._worker = worker
 
         def finished(result: object) -> None:

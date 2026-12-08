@@ -89,6 +89,10 @@ class _CloseFilter(QObject):
 
     def eventFilter(self, watched, event) -> bool:
         if event.type() == QEvent.Type.Close:
+            if self.panel.admin.updates_panel.worker is not None:
+                event.ignore()
+                self.panel.admin._report("Публикация обновления", "Дождитесь завершения публикации перед закрытием.")
+                return True
             if getattr(self.panel.admin, "_deletion_busy", False):
                 event.ignore()
                 self.panel.admin._report("Удаление выполняется", "Дождитесь завершения текущего шага очистки.")

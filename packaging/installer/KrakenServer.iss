@@ -12,7 +12,8 @@ AppId={#AuditAppId}
 #else
 AppId={{A967C65D-AD95-4B44-A628-C60214E71261}
 #endif
-AppName=Kraken Server
+AppName=Kraken Admin и Kraken Server
+SetupIconFile={#RepoRoot}\src\kraken_core\resources\icons\kraken.ico
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\Kraken Server
@@ -22,7 +23,7 @@ DefaultGroupName={#AuditAppId}
 DefaultGroupName=Kraken
 #endif
 OutputDir={#RepoRoot}\dist\installers
-OutputBaseFilename=KrakenServerSetup-{#AppVersion}
+OutputBaseFilename=KrakenAdminSetup-{#AppVersion}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #ifdef AuditAppId
@@ -32,7 +33,7 @@ PrivilegesRequired=admin
 #endif
 Compression=lzma2
 SolidCompression=yes
-UninstallDisplayIcon={app}\KrakenServer.exe
+UninstallDisplayIcon={app}\KrakenAdminGUI.exe
 CloseApplications=no
 RestartApplications=no
 
@@ -40,11 +41,18 @@ RestartApplications=no
 Source: "{#BuildRoot}\KrakenServer\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
+Name: "{group}\Kraken Admin"; Filename: "{app}\KrakenAdminGUI.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\Kraken Admin"; Filename: "{app}\KrakenAdminGUI.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 Name: "{group}\Настроить Kraken Server"; Filename: "{app}\KrakenAdmin.exe"; Parameters: "init --config ""{commonappdata}\Kraken\Server\server.toml"" --blob-root ""{commonappdata}\Kraken\Server\blobs"" --install-service --server-executable ""{app}\KrakenServer.exe"""; WorkingDir: "{app}"
-Name: "{group}\Проверить Kraken Server"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\Test-KrakenLocal.ps1"" -Config ""{commonappdata}\Kraken\Server\server.toml"""; WorkingDir: "{app}"
+Name: "{group}\Проверить Kraken Server"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; IconFilename: "{app}\KrakenServer.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\Test-KrakenLocal.ps1"" -Config ""{commonappdata}\Kraken\Server\server.toml"""; WorkingDir: "{app}"
+
+[Tasks]
+Name: "desktopicon"; Description: "Создать ярлык Kraken Admin на рабочем столе"; Flags: unchecked
 
 [Run]
 Filename: "{app}\KrakenAdmin.exe"; Parameters: "init --config ""{commonappdata}\Kraken\Server\server.toml"" --blob-root ""{commonappdata}\Kraken\Server\blobs"" --install-service --server-executable ""{app}\KrakenServer.exe"""; Description: "Создать базу, настроить сервер и первого администратора"; Flags: postinstall waituntilterminated skipifsilent
+
+Filename: "{app}\KrakenAdminGUI.exe"; Description: "Открыть Kraken Admin"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\sc.exe"; Parameters: "stop KrakenServer"; Flags: runhidden waituntilterminated; RunOnceId: "StopKrakenServer"; Check: OwnsServerService

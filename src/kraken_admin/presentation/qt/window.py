@@ -104,32 +104,40 @@ class AdminWindow:
         from .server_panel import ServerPanel
         from .roles_panel import RolesPanel
         from .deletion_panel import DeletionPanel
+        from .updates_panel import UpdatesPanel
 
         self.server_panel = ServerPanel(self)
         self.roles_panel = RolesPanel(self)
         self.deletion_panel = DeletionPanel(self)
+        self.updates_panel = UpdatesPanel(self.window)
         tabs.addTab(self.server_panel, "Сервер")
         tabs.addTab(self._build_accounts_tab(), "Учётные записи")
         tabs.addTab(self._build_projects_tab(), "Проекты")
         tabs.addTab(self.roles_panel, "Матрица ролей")
         tabs.addTab(self.deletion_panel, "Заявки на удаление")
         tabs.addTab(self._build_audit_tab(), "Журнал")
+        tabs.addTab(self.updates_panel, "Обновления")
         layout.addWidget(tabs, 1)
 
     def show(self) -> None:
         self.window.show()
 
     def open_config(self, path: Path) -> None:
+        if self.updates_panel.worker is not None:
+            self._report("Публикация обновления", "Дождитесь завершения публикации перед сменой конфигурации.")
+            return
         if self.server_panel.runtime.running or self._deletion_busy:
             self._report("Конфигурация используется", "Остановите сервер и дождитесь завершения удаления.")
             return
+        self.updates_panel.set_root(None)
         if not path.is_file():
             self.status.setText(f"Нет файла {path}")
             return
         try:
             from kraken_server.configuration import ServerConfig
 
-            ServerConfig.load(path)
+            config = ServerConfig.load(path)
+            self.updates_panel.set_root(config.updates_root)
             self._config_path = path.resolve()
             self._remember_config(self._config_path)
             self.status.setText(str(self._config_path))

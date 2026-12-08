@@ -401,10 +401,12 @@ def test_last_opened_toml_is_reused(qapp, tmp_path: Path, monkeypatch) -> None:
         "kraken_admin.presentation.qt.window._config_settings",
         lambda: QSettings(str(ini), QSettings.Format.IniFormat),
     )
-    monkeypatch.setattr("kraken_server.configuration.ServerConfig.load", lambda path: path)
     monkeypatch.setattr("kraken_admin.presentation.qt.window.connect_local_admin", lambda path: (None, None))
     chosen = tmp_path / "custom-server.toml"
-    chosen.write_text("host = '127.0.0.1'\n", encoding="utf-8")
+    chosen.write_text(
+        "[database]\nurl_secret='local.secret'\n[storage]\nblob_root='blobs'\nsource_root='sources'\nderived_root='derived'\n",
+        encoding="utf-8",
+    )
     window = AdminWindow()
     window._report = lambda title, exc: None
     window.open_config(chosen)

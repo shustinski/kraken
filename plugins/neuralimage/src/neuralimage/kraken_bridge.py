@@ -14,7 +14,6 @@ import os
 import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -37,16 +36,10 @@ from kraken_core.plugin_protocol import (
     safe_relative_path,
 )
 
+from neuralimage.lib.version import APP_VERSION
+
 if TYPE_CHECKING:
     from neuralimage.infrastructure.dataset_source import DatasetStreamSource
-
-
-try:
-    APP_VERSION = version("neuralimage")
-except PackageNotFoundError:
-    # Source checkout fallback; the installed package metadata is authoritative
-    # in production builds.
-    APP_VERSION = "6.3.0"
 
 
 JOB_ENV = "KRAKEN_JOB_MANIFEST"

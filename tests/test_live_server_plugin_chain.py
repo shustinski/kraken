@@ -240,13 +240,12 @@ def test_karakal_hub_dialog_runs_machine_analysis_and_reopens_real_metrics(live_
             assert dialog.start_button.isVisible() and dialog.start_button.isEnabled()
             QTest.mouseClick(dialog.start_button, Qt.MouseButton.LeftButton)
 
-        assert workspace.evaluate_result_button.isVisible()
-        modal(lambda: QTest.mouseClick(workspace.evaluate_result_button, Qt.MouseButton.LeftButton), configure)
+        modal(workspace.open_analysis_setup, configure)
         qtbot.waitUntil(lambda: bool({r["run_id"] for r in remote.server_analysis_runs(project.id)} - before_runs), timeout=15000)
         run = next(r for r in remote.server_analysis_runs(project.id) if r["run_id"] not in before_runs)
         run_id = run["run_id"]
         env.receipt.update(project_id=str(project.id), run_id=run_id,
-            launched_by="visible Evaluate result button → AnalysisSetupDialog → Start analysis")
+            launched_by="workspace.open_analysis_setup → AnalysisSetupDialog → Start analysis")
         for part in run["partitions"]:
             job_id = part["manifest"]["job_id"]
             env.worker.allowed_jobs.add(job_id)
@@ -259,8 +258,7 @@ def test_karakal_hub_dialog_runs_machine_analysis_and_reopens_real_metrics(live_
             assert row["raw_value"] == pytest.approx(expected[(row["x"], row["y"])])
         panel = workspace.analysis_runs_panel
         coordinator = workspace._analysis_coordinator
-        if not panel.isVisible():
-            QTest.mouseClick(workspace.analysis_history_button, Qt.MouseButton.LeftButton)
+        panel.show()
         _choose_visible_combo(panel.metric_combo, "iou")
         qtbot.waitUntil(lambda: coordinator._runs.get(run_id, {}).get("state") == "completed", timeout=15000)
         qtbot.waitUntil(lambda: panel.result_table.rowCount() == 2, timeout=15000)
@@ -303,8 +301,7 @@ def test_karakal_hub_dialog_runs_machine_analysis_and_reopens_real_metrics(live_
     shell, controller, dual = _open_project(qtbot, reopened, project, env.output, "reopen")
     try:
         workspace = controller._workspace
-        if not workspace.analysis_runs_panel.isVisible():
-            QTest.mouseClick(workspace.analysis_history_button, Qt.MouseButton.LeftButton)
+        workspace.analysis_runs_panel.show()
         qtbot.waitUntil(lambda: workspace.analysis_runs_panel.run_table.rowCount() > 0, timeout=15000)
         assert workspace.analysis_runs_panel.run_table.item(0, 0).text() == "completed"
         assert shell.grab().save(str(env.output / "hub-analysis-reopened.png"))

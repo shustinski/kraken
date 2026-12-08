@@ -502,6 +502,7 @@ class SQLiteProjectionStore:
         scopes: tuple[str, ...] | None = None,
         series_ids: tuple[str, ...] | None = None,
         assignee_ids: tuple[str, ...] | None = None,
+        created_by_ids: tuple[str, ...] | None = None,
         review_frame_ids: tuple[str, ...] | None = None,
         idempotency_key: str | None = None,
         excluded_states: tuple[str, ...] = (),
@@ -542,9 +543,13 @@ class SQLiteProjectionStore:
             latest_filters.append("AND EXISTS (SELECT 1 FROM json_each(value_json, '$.items') AS item "
                                   "WHERE json_extract(item.value, '$.frame_id') IN (SELECT value FROM json_each(?)))")
             parameters.append(json.dumps(review_frame_ids))
-        if assignee_ids is not None:
-            latest_filters.append("AND json_extract(value_json, '$.assignee_id') IN (SELECT value FROM json_each(?))")
-            parameters.append(json.dumps(assignee_ids))
+        participants = []
+        for field_name, identifiers in (("assignee_id", assignee_ids), ("created_by", created_by_ids)):
+            if identifiers is not None:
+                participants.append(f"json_extract(value_json, '$.{field_name}') IN (SELECT value FROM json_each(?))")
+                parameters.append(json.dumps(identifiers))
+        if participants:
+            latest_filters.append("AND (" + " OR ".join(participants) + ")")
         if idempotency_key is not None:
             latest_filters.append("AND json_extract(value_json, '$.idempotency_key') = ?")
             parameters.append(idempotency_key)
@@ -952,10 +957,11 @@ class SQLiteProjectionStore:
     def list_work_orders(
         self, project_id: Any, *, as_of: datetime | None = None,
         assignee_ids: tuple[str, ...] | None = None, idempotency_key: str | None = None,
+        created_by_ids: tuple[str, ...] | None = None,
     ) -> tuple[Any, ...]:
         return self._list_typed(
             "work_order", "project_id", project_id, include_archived=True, as_of=as_of,
-            assignee_ids=assignee_ids, idempotency_key=idempotency_key,
+            assignee_ids=assignee_ids, created_by_ids=created_by_ids, idempotency_key=idempotency_key,
         )
 
     def get_note(self, note_id: str, *, as_of: datetime | None = None) -> Any | None:

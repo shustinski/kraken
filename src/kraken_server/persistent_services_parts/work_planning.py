@@ -112,7 +112,7 @@ class WorkPlanningMixin:
                 raise ConflictError("Expected plan revision is required")
             with self.uow_factory() as unit:
                 project = self._planning_project(unit.projections, project_id, mutate=True)
-                service = WorkPlanningService(unit.event_store, projections=unit.projections)
+                service = WorkPlanningService(unit.event_store, projections=unit.projections, performers=self.performer_store)
                 plan = service.load(str(plan_id))
                 if plan.project_id != str(project.id):
                     raise NotFoundError("Plan does not belong to the project")

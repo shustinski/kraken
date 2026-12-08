@@ -46,6 +46,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose logging.")
         parser.add_argument("--log-file", default=None, help="Path to the log file.")
         parser.add_argument("--kraken-job-manifest", help="Kraken Agent job manifest (managed mode).")
+        parser.add_argument("--kraken-review-manifest", help="Kraken review package with an immutable frame selection.")
         parser.add_argument("--kraken-result-manifest", help="Kraken Agent result manifest (managed mode).")
         parser.add_argument("--kraken-staging-root", help="Kraken Agent staging workspace (managed mode).")
         parser.add_argument(

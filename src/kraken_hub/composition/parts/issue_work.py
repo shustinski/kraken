@@ -64,16 +64,20 @@ class IssueWorkMixin:
         return self._projection(project_id).file_work_job_ids(project_id, job_ids)
 
     def work_orders(
-        self, *, projects: Iterable[object] | None = None, assignee_ids: Iterable[object] | None = None
+        self, *, projects: Iterable[object] | None = None, assignee_ids: Iterable[object] | None = None,
+        created_by_ids: Iterable[object] | None = None,
     ) -> tuple[WorkOrder, ...]:
         orders: dict[str, WorkOrder] = {}
         allowed = None if assignee_ids is None else {str(item) for item in assignee_ids}
-        if allowed is not None and not allowed:
+        creators = None if created_by_ids is None else tuple(str(item) for item in created_by_ids)
+        if (allowed is not None or creators is not None) and not allowed and not creators:
             return ()
         selected = self.list_projects(include_archived=True) if projects is None else projects
         identifiers = None if allowed is None else tuple(allowed)
         for project in selected:
-            for order in self._projection(project.id).list_work_orders(project.id, assignee_ids=identifiers):
+            for order in self._projection(project.id).list_work_orders(
+                project.id, assignee_ids=identifiers, created_by_ids=creators,
+            ):
                 orders[str(order.id)] = order
         return tuple(sorted(orders.values(), key=lambda item: (item.updated_at, item.id), reverse=True))
 
@@ -304,6 +308,26 @@ class IssueWorkMixin:
         )
 
     def cancel_work_order(self, order: WorkOrder, *, idempotency_key: str, principal=None) -> WorkOrder:
+        if order.related_batch_id:
+            from kraken_manager.application.errors import ConcurrencyError
+
+            projection = self._projection(order.project_id)
+            current = projection.get_work_order(order.id)
+            if current is None:
+                raise ValueError("Задание не найдено")
+            if current.revision != order.revision and current.state is not WorkOrderState.CANCELLED:
+                raise ConcurrencyError("Work order revision changed")
+            batch = projection.get_review_batch(current.related_batch_id)
+            if batch is None:
+                raise ValueError("Пакет проверки не найден")
+            actor = principal or self.identities.get(current.created_by)
+            if actor is None:
+                raise ValueError("Учётная запись не найдена")
+            self.cancel_review_batch(principal=actor, batch=batch, idempotency_key=idempotency_key)
+            cancelled = projection.get_work_order(order.id)
+            if cancelled is None:
+                raise ValueError("Задание не найдено после отмены")
+            return cancelled
         return self._mutate_work_order(
             order, principal, idempotency_key, "cancel", lambda current: current.cancel(at=self.clock.now()),
         )
@@ -362,7 +386,14 @@ class IssueWorkMixin:
             change=lambda _projections: order, encode=encode_model, decode=decode_model,
         )
 
-    def _mutate_work_order(self, order, principal, key, operation, change):
+    def report_work_progress(self, order: WorkOrder, *, checked_frame_count: int, principal, idempotency_key: str):
+        return self._mutate_work_order(
+            order, principal, idempotency_key, "progress",
+            lambda current: current.report_checked_frames(checked_frame_count, at=self.clock.now()),
+            details={"checked_frame_count": checked_frame_count},
+        )
+
+    def _mutate_work_order(self, order, principal, key, operation, change, *, details=None):
         from kraken_manager.application.errors import ConcurrencyError
         # Preserve the local Python API used before principals were explicit.
         # Hub always passes the actual signed-in principal.
@@ -381,8 +412,8 @@ class IssueWorkMixin:
         return record_work_order(
             uow_factory=self._uow(str(order.project_id)), profiles=self.profiles, principal=principal,
             project_id=order.project_id, idempotency_key=key, operation=f"{operation}:{order.id}",
-            command={"order_id": order.id, "revision": order.revision},
-            change=checked, encode=encode_model, decode=decode_model,
+            command={"order_id": order.id, "revision": order.revision, **(details or {})},
+            change=checked, encode=encode_model, decode=decode_model, performers=self.performers,
         )
 
     def _issue_vector_review(self, **kwargs) -> WorkOrder:

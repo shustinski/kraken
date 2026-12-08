@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from PyQt6.QtWidgets import QPushButton
 
 from kraken_manager.presentation.qt.analysis_ui import (
     SCENARIO_DIRECT,
@@ -74,11 +75,10 @@ def test_analysis_runs_panel_accepts_progressive_rows_and_emits_actions(qtbot) -
     assert panel.result_table.rowCount() == 1
 
 
-def test_project_workspace_exposes_operator_analysis_actions(qtbot) -> None:
+def test_project_workspace_omits_analysis_buttons(qtbot) -> None:
     page = ProjectWorkspacePage()
     qtbot.addWidget(page)
 
-    assert page.evaluate_result_button.text() == "Оценить результат"
-    assert not page.analysis_runs_panel.isVisible()
-    page.analysis_history_button.click()
-    assert not page.analysis_runs_panel.isHidden()
+    labels = {button.text() for button in page.findChildren(QPushButton)}
+    assert labels.isdisjoint({"Оценить результат", "История анализа"})
+    assert page.analysis_runs_panel.isHidden()

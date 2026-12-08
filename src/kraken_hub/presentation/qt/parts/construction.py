@@ -100,6 +100,11 @@ class ConstructionMixin:
         )
         self._quality_dialog.show()
 
+    def open_work_frames(self, project_id, scope) -> bool:
+        from kraken_hub.presentation.qt.work_frame_viewer import open_work_frames
+
+        return open_work_frames(self, project_id, scope)
+
     def open_work_planning(self, *, matrix_scope=None, reference=None) -> None:
         from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
 
@@ -122,6 +127,8 @@ class ConstructionMixin:
             background_workers=self._background_workers,
             initial_work=(reference.plan_id, reference.item_id) if reference else None,
             matrix_scope=matrix_scope, issue_planned_frames=self.issue_planned_frames,
+            open_work_frames=self.open_work_frames,
+            open_issued_work=self.open_issued_work, cancel_issued_work=self.cancel_issued_work,
         )
         self._work_planning_dialog.show()
 

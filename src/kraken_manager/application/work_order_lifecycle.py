@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from kraken_manager.application.authorization import AuthorizationPolicy
-from kraken_manager.application.errors import ConcurrencyError, NotFoundError
+from kraken_manager.application.errors import AuthorizationError, ConcurrencyError, NotFoundError
 from kraken_manager.application.planned_work_issue import (
     PlannedWorkIssue, authorize_planned_issue, link_issued_order, require_planned_batch,
 )
@@ -32,9 +32,20 @@ def record_work_order(
             raise NotFoundError("Project was not found")
         storage = profiles.get(project.storage_profile)
         if planned_issue is None:
+            cancelled_order = (
+                unit.projections.get_work_order(operation.removeprefix("cancel:"))
+                if operation.startswith("cancel:") else None
+            )
+            own_cancellation = cancelled_order is not None and cancelled_order.created_by == principal.id
+            if operation.startswith("progress:"):
+                progress_order = unit.projections.get_work_order(operation.removeprefix("progress:"))
+                performer = performers.get(progress_order.assignee_id) if performers and progress_order else None
+                if performer is None or performer.principal_id != principal.id:
+                    raise AuthorizationError("Only the assigned performer can report checked frames")
             AuthorizationPolicy().require(
                 principal=principal, storage=storage,
-                permission=Permission.ASSIGN_WORK,
+                permission=(Permission.VIEW_PROJECT
+                            if own_cancellation or operation.startswith("progress:") else Permission.ASSIGN_WORK),
                 roles=unit.acl.roles_for(project.id, principal.id),
                 gitlab_identity_verified=gitlab_identity_verified,
             )

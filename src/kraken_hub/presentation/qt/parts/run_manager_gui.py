@@ -127,12 +127,15 @@ def run_manager_gui(
             from kraken_hub.presentation.qt.department_panel import install_personal_department
 
             install_personal_department(
-                my_work_page, _my_work_panel(service, session, controller), service, controller._background_workers
+                my_work_page, _my_work_panel(service, session, controller), service, controller._background_workers,
+                open_work_planning=controller.open_work_planning,
             )
         from kraken_hub.presentation.qt.work_plan_board import install_works_page
 
         install_works_page(
             shell, service, session.principal, controller._background_workers, issue_planned_frames=controller.issue_planned_frames,
+            open_work_frames=controller.open_work_frames,
+            open_issued_work=controller.open_issued_work, cancel_issued_work=controller.cancel_issued_work,
         )
         statistics_page = shell.page("statistics")
         if statistics_page is not None:

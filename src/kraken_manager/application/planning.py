@@ -13,11 +13,11 @@ from enum import Enum
 from uuid import UUID, uuid5
 
 from kraken_manager.application.authorization import AuthorizationPolicy
-from kraken_manager.application.errors import ConcurrencyError, ConflictError, NotFoundError
+from kraken_manager.application.errors import AuthorizationError, ConcurrencyError, ConflictError, NotFoundError
 from kraken_manager.application.ports import EventStore, StorageProfile
 from kraken_manager.domain.events import ActorSnapshot, EventEnvelope
 from kraken_manager.domain.identity import Permission, Principal, ProjectRole
-from kraken_manager.domain.planning import PlanRevisionConflict, WorkEstimate, WorkItem, WorkItemKind, WorkPlan, WorkScope
+from kraken_manager.domain.planning import AcceptanceCriterion, PlanRevisionConflict, WorkEstimate, WorkItem, WorkItemKind, WorkPlan, WorkScope
 from kraken_manager.domain.work_orders import WorkOrder
 from kraken_manager.domain.workflows import PluginJob, PluginJobState
 from kraken_manager.domain.common import DomainValidationError, validate_uuid
@@ -42,6 +42,7 @@ PLAN_COMMAND_PERMISSIONS = {
     "record_progress": Permission.ASSIGN_WORK,
     "move_item": Permission.ASSIGN_WORK,
     "satisfy_criterion": Permission.ACCEPT_REVIEW,
+    "confirm_viewed": Permission.ASSIGN_WORK,
 }
 PLAN_EVENT_TYPES = (
     "work_plan.created",
@@ -56,11 +57,12 @@ PLAN_EVENT_TYPES = (
 
 class WorkPlanningService:
     def __init__(
-        self, events: EventStore, authorization: AuthorizationPolicy | None = None, *, projections=None
+        self, events: EventStore, authorization: AuthorizationPolicy | None = None, *, projections=None, performers=None
     ) -> None:
         self.events = events
         self.authorization = authorization or AuthorizationPolicy()
         self.projections = projections
+        self.performers = performers
 
     @staticmethod
     def stream_id(plan_id: str) -> str:
@@ -136,6 +138,8 @@ class WorkPlanningService:
                         del data["responsible"]
                 if isinstance(value, WorkEstimate) and value.response_due_at is None:
                     del data["response_due_at"]
+                if isinstance(value, AcceptanceCriterion) and value.requires_evidence:
+                    del data["requires_evidence"]
                 return data
             if isinstance(value, Mapping):
                 return {k: encode(v) for k, v in value.items()}
@@ -204,14 +208,25 @@ class WorkPlanningService:
 
             if args.get("state") == WorkItemState.ACCEPTED:
                 permission = Permission.ACCEPT_REVIEW
-        self.authorization.require(
-            principal=principal,
-            storage=storage,
-            permission=permission,
-            roles=roles,
-            gitlab_identity_verified=gitlab_identity_verified,
-        )
-        plan = self.load(plan_id)
+        authorization = dict(principal=principal, storage=storage, permission=permission,
+                             roles=roles, gitlab_identity_verified=gitlab_identity_verified)
+        if operation == "confirm_viewed":
+            decision = self.authorization.decide(**authorization)
+            if not decision.allowed and decision.code != "project_permission_missing":
+                decision.require()
+            plan = self.load(plan_id)
+            if not decision.allowed:
+                item = plan.item(args.get("item_id"))
+                assignee = item.assignment
+                if assignee and self.performers is not None:
+                    assignee = self.performers.get(assignee.performer_id)
+                    if assignee and not assignee.active:
+                        assignee = None
+                if assignee is None or assignee.principal_id != principal.id:
+                    raise AuthorizationError("Подтвердить просмотр может исполнитель задачи")
+        else:
+            self.authorization.require(**authorization)
+            plan = self.load(plan_id)
         signature = self._command(operation, args)
         replay = self._replay(plan, idempotency_key, signature)
         if replay is not None:
@@ -230,7 +245,7 @@ class WorkPlanningService:
             QualityService.require_clear_inputs(
                 self.events, plan.project_id, evidence, scope=item.scope, projections=self.projections
             )
-        if operation == "satisfy_criterion":
+        if operation in {"satisfy_criterion", "confirm_viewed"}:
             args["reviewer_id"] = principal.id
         if operation == "link_execution":
             order = args.pop("order", None)

@@ -226,6 +226,7 @@ class PostgresProjectionStore:
         scopes: tuple[str, ...] | None = None,
         series_ids: tuple[str, ...] | None = None,
         assignee_ids: tuple[str, ...] | None = None,
+        created_by_ids: tuple[str, ...] | None = None,
         review_frame_ids: tuple[str, ...] | None = None,
         idempotency_key: str | None = None,
         excluded_states: tuple[str, ...] = (),
@@ -260,8 +261,13 @@ class PostgresProjectionStore:
             statement = statement.where(table.c.payload["scope"].as_string().in_(scopes))
         if series_ids is not None:
             statement = statement.where(table.c.entity_id.in_(series_ids))
-        if assignee_ids is not None:
-            statement = statement.where(table.c.payload["assignee_id"].as_string().in_(assignee_ids))
+        participants = [
+            table.c.payload[field_name].as_string().in_(identifiers)
+            for field_name, identifiers in (("assignee_id", assignee_ids), ("created_by", created_by_ids))
+            if identifiers is not None
+        ]
+        if participants:
+            statement = statement.where(sa.or_(*participants))
         if review_frame_ids is not None:
             if self.engine.dialect.name == "postgresql":
                 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -833,10 +839,11 @@ class PostgresProjectionStore:
     def list_work_orders(
         self, project_id: Any, *, as_of: datetime | None = None,
         assignee_ids: tuple[str, ...] | None = None, idempotency_key: str | None = None,
+        created_by_ids: tuple[str, ...] | None = None,
     ) -> tuple[Any, ...]:
         return self._list(
             "work_order", "project_id", project_id, include_archived=True, as_of=as_of,
-            assignee_ids=assignee_ids, idempotency_key=idempotency_key,
+            assignee_ids=assignee_ids, created_by_ids=created_by_ids, idempotency_key=idempotency_key,
         )
 
     def get_note(self, note_id: str, *, as_of: datetime | None = None) -> Any | None:

@@ -86,15 +86,19 @@ class IssueWorkMixin:
         return frozenset(found)
 
     def work_orders(
-        self, *, projects: Iterable[object] | None = None, assignee_ids: Iterable[object] | None = None
+        self, *, projects: Iterable[object] | None = None, assignee_ids: Iterable[object] | None = None,
+        created_by_ids: Iterable[object] | None = None,
     ) -> tuple[WorkOrder, ...]:
         orders: list[WorkOrder] = []
         assignees = None if assignee_ids is None else tuple(str(item) for item in assignee_ids)
-        if assignees is not None and not assignees:
+        creators = None if created_by_ids is None else tuple(str(item) for item in created_by_ids)
+        if (assignees is not None or creators is not None) and not assignees and not creators:
             return ()
         selected = self.list_projects(include_archived=True) if projects is None else projects
         for project in selected:
-            query = "" if not assignees else "?" + urllib.parse.urlencode([("assignee_id", item) for item in assignees])
+            filters = [("assignee_id", item) for item in assignees or ()]
+            filters.extend(("created_by_id", item) for item in creators or ())
+            query = "?" + urllib.parse.urlencode(filters) if filters else ""
             payload = self._call("GET", f"/api/v1/projects/{project.id}/work-orders{query}")
             items = payload.get("items", ()) if isinstance(payload, Mapping) else ()
             orders.extend(decode_model(WorkOrder, item) for item in items if isinstance(item, Mapping))
@@ -377,6 +381,14 @@ class IssueWorkMixin:
             f"/api/v1/projects/{order.project_id}/work-orders/{order.id}/cancel",
             idempotency_key=idempotency_key,
             if_match=order.revision,
+        )
+        return decode_model(WorkOrder, payload)
+
+    def report_work_progress(self, order: WorkOrder, *, checked_frame_count: int, principal, idempotency_key: str):
+        payload = self._call(
+            "POST", f"/api/v1/projects/{order.project_id}/work-orders/{order.id}/progress",
+            payload={"checked_frame_count": checked_frame_count},
+            idempotency_key=idempotency_key, if_match=order.revision,
         )
         return decode_model(WorkOrder, payload)
 

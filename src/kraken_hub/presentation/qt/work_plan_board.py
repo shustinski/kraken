@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -74,10 +75,12 @@ class WorkPlanBoardWidget(QWidget):
         settings=None,
         refresh_on_init: bool = True,
         issue_planned_frames: IssuePlannedFrames | None = None,
+        open_work_frames=None,
     ):
         super().__init__(parent)
         self.service, self.principal = service, principal
         self._issue_planned_frames = issue_planned_frames
+        self._open_work_frames = open_work_frames
         self._issue_recipients = frozenset()
         self._issued_participants = {}
         self.language, self._fixed_project = language, str(project_id) if project_id else None
@@ -417,6 +420,16 @@ class WorkPlanBoardWidget(QWidget):
         self.issue_button.setVisible(issue_planned_frames is not None)
         self.issue_button.setEnabled(False)
         details_layout.addWidget(self.issue_button)
+        self.view_frames = QPushButton(self._t("Открыть кадры", "Open frames"))
+        self.view_frames.clicked.connect(self._view_selected_frames)
+        details_layout.addWidget(self.view_frames)
+        self.confirm_view = QPushButton(self._t("Подтвердить просмотр", "Confirm viewed"))
+        self.confirm_view.clicked.connect(lambda: self._change_selected_task("confirm_viewed"))
+        details_layout.addWidget(self.confirm_view)
+        self.cancel_task = QPushButton(self._t("Отменить задачу", "Cancel task"))
+        self.cancel_task.clicked.connect(lambda: self._change_selected_task("move_item"))
+        details_layout.addWidget(self.cancel_task)
+        self._viewed_reference = None
         self.live_snapshot.toggled.connect(self._close_details)
         for button in (
             self.filters_button, self.refresh_button, export_button, self.open_view, self.save_view,
@@ -1144,11 +1157,22 @@ class WorkPlanBoardWidget(QWidget):
         if not row:
             return
         self._selected_task = row
+        self.view_frames.setVisible(bool(self._open_work_frames and self.live_snapshot.isChecked()
+                                         and len(row["layer_ids"]) == 1
+                                         and (row["frame_ids"] or row.get("is_frame_viewing"))))
+        can_confirm = (self.live_snapshot.isChecked() and row.get("is_frame_viewing")
+                       and row.get("plan_state") == "active" and row["state"] in {"planned", "running", "in_review"})
+        self.confirm_view.setVisible(bool(can_confirm))
+        self.confirm_view.setEnabled(self._viewed_reference == (self._reference(row), row.get("plan_revision")))
+        self.cancel_task.setVisible(bool(self.live_snapshot.isChecked() and not row.get("work_order_ids")
+                                         and "cancelled" in row.get("allowed_transitions", ())))
         responsible = row.get("responsible_performer_id")
         self._update_issue_action(row)
         performer = self._performer_names.get(row["performer_id"], self._t("Не назначен", "Unassigned"))
         values = (
             (self._t("Состояние", "State"), self._state(row["state"])),
+            (self._t("Выполнено", "Progress"),
+             f'{row["progress_fraction"]:.0%}' if row.get("progress_fraction") is not None else None),
             (self._t("Исполнитель", "Performer"), performer),
             (self._t("Ответственный", "Responsible person"), self._performer_names.get(responsible, responsible)),
             (self._t("Срок", "Due"), self._local_time(row["planned_finish"]) if row["planned_finish"] else self._t("Не задан", "No due date")),
@@ -1232,6 +1256,39 @@ class WorkPlanBoardWidget(QWidget):
             self.issue_button, self.service, self._reference(row) if self._issue_planned_frames and self.live_snapshot.isChecked() else None,
             can_issue=can_issue, translate=self._t,
         )
+
+    def _view_selected_frames(self):
+        from kraken_manager.domain.planning import WorkScope
+
+        row = self._selected_task
+        if (row and self._open_work_frames and self.live_snapshot.isChecked() and self.report
+                and self.report["project_id"] == self.project.currentData()):
+            scope = WorkScope(layer_ids=tuple(row["layer_ids"]), frame_ids=tuple(row["frame_ids"]))
+            if self._open_work_frames(self.report["project_id"], scope):
+                self._viewed_reference = (self._reference(row), row.get("plan_revision"))
+                self._show_row(row)
+
+    def _change_selected_task(self, operation):
+        row = self._selected_task
+        if (not row or not self.live_snapshot.isChecked() or self._worker is not None
+                or self.report["project_id"] != self.project.currentData()):
+            return
+        args = {"item_id": row["item_id"]}
+        if operation == "move_item":
+            if "cancelled" in row["transitions_requiring_reason"]:
+                reason, ok = QInputDialog.getText(self, self._t("Отменить задачу", "Cancel task"),
+                                                  self._t("Причина отмены", "Cancellation reason"))
+                if not ok or not reason.strip():
+                    return
+                args["reason"] = reason.strip()
+            elif QMessageBox.question(self, self._t("Отменить задачу", "Cancel task"),
+                                      self._t("Отменить выбранную задачу?", "Cancel the selected task?")) != QMessageBox.StandardButton.Yes:
+                return
+            args["state"] = "cancelled"
+        command = partial(self.service.mutate_work_plan, project_id=self.report["project_id"], plan_id=row["plan_id"],
+                          expected_revision=row["plan_revision"], principal=self.principal, operation=operation,
+                          arguments=args, idempotency_key=str(uuid4()))
+        self._run(command, lambda _plan: self._close_details(), after_success=self.refresh)
 
     def _issue_selected(self):
         row = self._selected_task
@@ -1423,6 +1480,7 @@ class WorkPlanBoardWidget(QWidget):
 
 def install_works_page(
     shell, service, principal, background_workers, *, issue_planned_frames: IssuePlannedFrames | None = None,
+    open_work_frames=None, open_issued_work=None, cancel_issued_work=None,
 ):
     from kraken_hub.presentation.qt.parts.my_work_panel import _load_on_first_show
     from kraken_hub.presentation.qt.work_planning_dialog import WorkPlanningDialog
@@ -1433,6 +1491,7 @@ def install_works_page(
     board = WorkPlanBoardWidget(
         service, principal, background_workers=background_workers, refresh_on_init=False,
         issue_planned_frames=issue_planned_frames,
+        open_work_frames=open_work_frames,
     )
     sections = QTabWidget()
     sections.setObjectName("worksSections")
@@ -1449,6 +1508,8 @@ def install_works_page(
             shell,
             background_workers=background_workers,
             initial_work=initial_work, issue_planned_frames=issue_planned_frames,
+            open_work_frames=open_work_frames,
+            open_issued_work=open_issued_work, cancel_issued_work=cancel_issued_work,
         )
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -1495,6 +1556,7 @@ class WorkPlanBoardDialog(QDialog):
     def __init__(
         self, service, principal, project_id, parent=None, *, language="Русский", background_workers=None,
         issue_planned_frames: IssuePlannedFrames | None = None,
+        open_work_frames=None,
     ):
         super().__init__(parent)
         self.setWindowTitle("Work board" if language == "English" else "Доска инженерных работ")
@@ -1503,6 +1565,7 @@ class WorkPlanBoardDialog(QDialog):
         self.board = WorkPlanBoardWidget(
             service, principal, project_id, self, language=language, background_workers=background_workers,
             issue_planned_frames=issue_planned_frames,
+            open_work_frames=open_work_frames,
         )
         layout.addWidget(self.board)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)

@@ -68,6 +68,7 @@ _EVENTS = {
     "revise_item": "Изменены параметры",
     "move_item": "Изменено состояние",
     "satisfy_criterion": "Подтверждён критерий",
+    "confirm_viewed": "Подтверждён просмотр",
     "link_execution": "Добавлена связь с заданием",
     "manual_completed": "Выполнение внесено вручную",
     "schedule": "Изменены сроки или исполнитель",
@@ -261,7 +262,7 @@ class DepartmentPanel(QWidget):
         self.action.setObjectName("departmentAction")
         self.action_button = QPushButton("Выполнить")
         self.action_button.clicked.connect(self.run_action)
-        self.project_button = _secondary_button("Открыть план проекта")
+        self.project_button = _secondary_button("Открыть карточку работы")
         self.project_button.clicked.connect(self._open_project_task)
         self.project_button.hide()
         actions = QHBoxLayout()
@@ -864,7 +865,7 @@ class DepartmentPanel(QWidget):
             self._sync_buttons()
             return
         task = item.data(Qt.ItemDataRole.UserRole)
-        self.project_button.setVisible(bool(task["project_id"]) and not self.personal)
+        self.project_button.setVisible(bool(task["project_id"]))
         self.copy_project_link.show()
         self.follow_button.setVisible(not self.personal)
         self.follow_button.setText("Не следить за задачей" if self._identity(task) in self._followed else "Следить за задачей")
@@ -1357,10 +1358,13 @@ def _linked_state(value: str) -> str:
     }.get(value, "Состояние уточняется")
 
 
-def install_personal_department(page, project_work, service, workers):
+def install_personal_department(page, project_work, service, workers, *, open_work_planning):
     tabs = QTabWidget()
     tabs.setObjectName("myWorkSections")
     tabs.setTabBarAutoHide(True)
+    tabs.open_project_task = lambda project_id, plan_id, item_id: open_work_planning(
+        reference=WorkReference(project_id, plan_id, item_id)
+    )
     tabs.addTab(project_work, "Задания Kraken")
     page.set_content(tabs)
     refresh_personal_department(page, service, workers)
@@ -1382,5 +1386,6 @@ def refresh_personal_department(page, service, workers):
         previous.retire()
     if callable(getattr(remote, "department_my_tasks", None)):
         panel = DepartmentPanel(remote, workers, personal=True)
+        panel.projectWorkRequested.connect(tabs.open_project_task)
         _load_on_first_show(panel, panel.refresh)
         tabs.addTab(panel, "Задачи отдела")

@@ -1,11 +1,20 @@
 """Availability of frame issuance on the planning screens."""
 
 from collections.abc import Callable, Collection, Iterable
+from dataclasses import dataclass
 
 from kraken_manager.domain.identity import Permission, Performer, Principal
 from kraken_manager.domain.work_reference import WorkReference
+from kraken_manager.domain.work_orders import WorkKind, WorkOrder, WorkOrderState
 
 IssuePlannedFrames = Callable[[WorkReference], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedFrameDetails:
+    issuer: str
+    recipient: str
+    order: WorkOrder
 
 
 def update_issue_button(button, service, reference: WorkReference | None, *, can_issue: bool, translate):
@@ -50,7 +59,7 @@ def issue_recipients(
 
 def issued_frame_participants(
     service, project, order_ids: set[str], performer_names: dict[str, str],
-) -> dict[str, tuple[str, str]]:
+) -> dict[str, IssuedFrameDetails]:
     """Resolve linked orders once for the project, including recipients outside the plan's assignees."""
     if not order_ids or project is None:
         return {}
@@ -65,8 +74,8 @@ def issued_frame_participants(
             performers = service.list_performers(include_archived=True)
         performer_names = {str(person.id): person.name for person in performers}
     return {
-        order.id: (issuers.get(order.created_by, str(order.created_by)),
-                   performer_names.get(order.assignee_id, str(order.assignee_id)))
+        order.id: IssuedFrameDetails(issuers.get(order.created_by, str(order.created_by)),
+                                    performer_names.get(order.assignee_id, str(order.assignee_id)), order)
         for order in orders
     }
 
@@ -75,8 +84,23 @@ def issue_participant_text(order_ids, participants, translate) -> str:
     lines = []
     for order_id in order_ids:
         if order_id in participants:
-            issuer, recipient = participants[order_id]
+            details = participants[order_id]
+            issuer, recipient = details.issuer, details.recipient
             lines.append(translate(
                 f"Выдал: {issuer} · Получатель: {recipient}", f"Issued by: {issuer} · Recipient: {recipient}",
             ))
+            if details.order.kind is WorkKind.VECTOR_REVIEW:
+                state = {
+                    "issued": translate("Выдана", "Issued"),
+                    "running": translate("В работе", "In progress"),
+                    "completed": translate("Завершена", "Completed"),
+                    "cancelled": translate("Отменена", "Cancelled"),
+                }[details.order.state.value]
+                checked, total = details.order.checked_frame_count, details.order.frame_count
+                if details.order.state is WorkOrderState.COMPLETED:
+                    checked = total
+                lines.append(translate(
+                    f"Выданная проверка CIF: {state} · Проверено: {checked}/{total}",
+                    f"Issued CIF review: {state} · Checked: {checked}/{total}",
+                ))
     return "\n".join(lines)

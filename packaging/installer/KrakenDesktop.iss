@@ -13,6 +13,7 @@ AppId={#AuditAppId}
 AppId={{37BAF0D8-1958-4926-A447-E7CE42D8E4A5}
 #endif
 AppName=Kraken Desktop
+SetupIconFile={#RepoRoot}\src\kraken_core\resources\icons\kraken.ico
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\Kraken Desktop

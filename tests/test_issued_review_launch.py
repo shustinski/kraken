@@ -13,9 +13,11 @@ def test_review_package_opens_images_and_vectors_in_contour(tmp_path):
             self.launch = (plugin, arguments)
 
     controller = Controller()
+    controller.service = SimpleNamespace(get_project=lambda _pid: SimpleNamespace(width=4))
     controller.open_issued_work(
         SimpleNamespace(
             destination=str(package),
+            project_id="project",
             launch_mode="review-package",
             transport="files",
             placement=SimpleNamespace(value="external"),
@@ -31,6 +33,10 @@ def test_review_package_opens_images_and_vectors_in_contour(tmp_path):
             str(package / "vectors"),
             "--output-dir",
             str(package / "vectors"),
+            "--kraken-review-manifest",
+            str(package / "kraken-review.json"),
+            "--frames-per-row",
+            "4",
         ),
     )
 
@@ -65,3 +71,21 @@ def test_server_review_return_uses_local_cache(tmp_path):
     reopened.return_issued_work(order)
     assert reopened.returned_source == (str(package), True)
     assert (package / "edited.cif").read_text() == "edited"
+
+
+def test_review_launch_reports_project_read_failure(tmp_path):
+    from kraken_hub.application.remote_error import RemoteServerError
+
+    package = tmp_path / "review"
+    (package / "images").mkdir(parents=True)
+    (package / "vectors").mkdir()
+    controller = SendSelectionReviewMixin()
+    errors = []
+    controller._error = errors.append
+
+    def unavailable(_project_id):
+        raise RemoteServerError("offline")
+
+    controller.service = SimpleNamespace(get_project=unavailable)
+    controller._launch_review_package(package, project_id="project")
+    assert errors == ["offline"]

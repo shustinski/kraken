@@ -1,0 +1,113 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kraken — первый запуск на Windows</title><style>body{font:17px/1.55 system-ui,sans-serif;color:#172635;max-width:55rem;margin:3rem auto;padding:0 1rem}h1,h2{line-height:1.2}h2{margin-top:2em}li{margin:.55em 0}table{border-collapse:collapse;width:100%}td,th{border:1px solid #b2bec8;padding:.45em;text-align:left}th{background:#edf2f5}a{color:#115d8a}@media print{body{margin:0}tr{break-inside:avoid}}</style></head><body><main><h1>Первый запуск Kraken на Windows</h1>
+<p>Для теста на одном компьютере понадобятся отдельный PostgreSQL, Kraken Admin и Kraken Desktop. Настройка ниже выполняется через установщики, меню Windows и pgAdmin. Рабочий PostgreSQL 18 продолжает использовать собственную папку данных.</p>
+<h2>1. Установите тестовый PostgreSQL</h2>
+<ol>
+<li>Скачайте <a href="https://www.postgresql.org/download/windows/">PostgreSQL 17 для Windows x64</a>, если эта версия ещё не установлена. Запустите установщик. Если он предлагает обновить существующую установку, отмените её.</li>
+<li>В <strong>Select Components</strong> выберите <strong>PostgreSQL Server</strong>. Для просмотра базы можно использовать уже установленный pgAdmin 4.</li>
+<li>В <strong>Data Directory</strong> выберите новую пустую папку <strong>C:\KrakenPilot\pgdata</strong>.</li>
+<li>В <strong>Password</strong> задайте и сохраните пароль пользователя <strong>postgres</strong> для тестового экземпляра. В поле <strong>Port</strong> укажите <strong>5433</strong>. Если порт занят, выберите свободный и используйте его также в шагах 2 и 3.</li>
+<li>Оставьте предложенную локаль. Проверьте папку и порт на итоговом экране и завершите установку. Stack Builder можно пропустить.</li>
+</ol>
+<h2>2. Добавьте подключение в pgAdmin</h2>
+<p>Откройте <strong>pgAdmin 4</strong>. Слева нажмите правой кнопкой на <strong>Servers → Register → Server…</strong>. Заполните поля и нажмите <strong>Save</strong>.</p>
+<table>
+<thead>
+<tr>
+<th>Вкладка</th>
+<th>Поле</th>
+<th>Значение</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>General</td>
+<td>Name</td>
+<td>Kraken TEST</td>
+</tr>
+<tr>
+<td>Connection</td>
+<td>Host name/address</td>
+<td>127.0.0.1</td>
+</tr>
+<tr>
+<td>Connection</td>
+<td>Port</td>
+<td><strong>5433</strong></td>
+</tr>
+<tr>
+<td>Connection</td>
+<td>Maintenance database</td>
+<td>postgres</td>
+</tr>
+<tr>
+<td>Connection</td>
+<td>Username</td>
+<td>postgres</td>
+</tr>
+<tr>
+<td>Connection</td>
+<td>Password</td>
+<td>Пароль из шага 1</td>
+</tr>
+</tbody>
+</table>
+<p>Раскройте <strong>Kraken TEST → Databases</strong>. Если видите базу <strong>postgres</strong>, подключение установлено. База Kraken появится после следующего шага.</p>
+<h2>3. Настройте Kraken Server</h2>
+<p>Запустите <strong>KrakenAdminSetup-0.1.1.exe</strong> на серверном компьютере. В конце установки выберите <strong>«Создать базу, настроить сервер и первого администратора»</strong>. Если Kraken Admin уже установлен, откройте <strong>Пуск → Kraken → Настроить Kraken Server</strong>. Если на компьютере уже работает служба KrakenServer для другого стенда, для этой установки используйте отдельную тестовую Windows.</p>
+<p>Откроется текстовый мастер. Вводите ответы по одному и нажимайте <strong>Enter</strong>. Пароли при вводе скрыты.</p>
+<table>
+<thead>
+<tr>
+<th>Поле</th>
+<th>Что ввести</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Адрес и порт PostgreSQL</td>
+<td><strong>127.0.0.1</strong> и <strong>5433</strong>. Порт введите явно, по умолчанию мастер предлагает 5432</td>
+</tr>
+<tr>
+<td>Администратор PostgreSQL</td>
+<td><strong>postgres</strong> и пароль из шага 1</td>
+</tr>
+<tr>
+<td>Имя базы данных Kraken</td>
+<td><strong>kraken_pilot</strong></td>
+</tr>
+<tr>
+<td>Служебный пользователь БД</td>
+<td><strong>kraken_pilot_app</strong> и новый пароль</td>
+</tr>
+<tr>
+<td>Первый администратор Kraken</td>
+<td>Логин <strong>admin</strong>, отображаемое имя <strong>Администратор теста</strong> и новый пароль для входа в Hub</td>
+</tr>
+<tr>
+<td>Каталог исходных данных (source-root)</td>
+<td>C:\KrakenPilot\source</td>
+</tr>
+<tr>
+<td>Каталог результатов (derived-root)</td>
+<td>C:\KrakenPilot\derived</td>
+</tr>
+</tbody>
+</table>
+<p>Дождитесь сообщения <strong>«Windows-служба KrakenServer установлена и запущена»</strong>. Мастер создаст базу, таблицы и файл <strong>C:\ProgramData\Kraken\Server\server.toml</strong>.</p>
+<h2>4. Откройте графический Kraken Admin</h2>
+<ol>
+<li>Нажмите <strong>Пуск → Kraken → Kraken Admin</strong>.</li>
+<li>Нажмите <strong>«Открыть server.toml…»</strong>. В поле имени файла вставьте <strong>C:\ProgramData\Kraken\Server\server.toml</strong> и нажмите <strong>«Открыть»</strong>.</li>
+<li>На вкладке <strong>«Учётные записи»</strong> проверьте, что появился пользователь <strong>admin</strong>. Если мастер уже запустил службу, повторный запуск из Admin не требуется.</li>
+</ol>
+<h2>5. Посмотрите базу в pgAdmin</h2>
+<ol>
+<li>Вернитесь в <strong>pgAdmin 4 → Kraken TEST</strong>.</li>
+<li>Нажмите правой кнопкой на <strong>Databases</strong> и выберите <strong>Refresh</strong>.</li>
+<li>Раскройте <strong>kraken_pilot → Schemas → public → Tables</strong>.</li>
+<li>Чтобы открыть данные таблицы, нажмите на неё правой кнопкой и выберите <strong>View/Edit Data → First 100 Rows</strong>.</li>
+</ol>
+<h2>6. Откройте Hub и установите плагины</h2>
+<p>На рабочем месте запустите <strong>KrakenDesktopSetup-0.1.1.exe</strong>, <strong>Contour-setup-0.9.11.exe</strong> и <strong>NeuralImage-6.3.1.exe</strong>. После установки откройте <strong>Kraken Desktop</strong> из меню «Пуск». На том же компьютере введите адрес <strong>http://127.0.0.1:8080</strong>, выберите <strong>«Учётная запись Kraken»</strong> и войдите под именем <strong>admin</strong> с паролем Kraken из шага 3. В списке плагинов проверьте Contour 0.9.11 и NeuralImage 6.3.1.</p>
+<p>В комплекте также есть исходники всех семи плагинов в <strong>Kraken-plugin-workspace.zip</strong>. Отдельные установщики в этой поставке предусмотрены для Contour и NeuralImage.</p>
+<h2>Подключение с другого компьютера по HTTP</h2><p>На сервере откройте созданный <strong>server.toml</strong> в текстовом редакторе. В разделе <code>[server]</code> задайте <code>host</code> равным IP-адресу сетевого интерфейса сервера. В разделе <code>[blob_gateway]</code> укажите тот же адрес в <code>bind</code> и <code>public_url</code>. Например, для сервера с адресом <code>192.168.1.50</code> значения будут <code>bind = "192.168.1.50:8081"</code> и <code>public_url = "http://192.168.1.50:8081"</code>. Для HTTP оставьте параметры сертификатов и ключей обоих компонентов незаданными.</p><p>Сохраните файл и перезапустите службу KrakenServer через окно «Службы» Windows. На рабочем месте в Hub укажите <code>http://192.168.1.50:8080</code>, подставив адрес своего сервера. Для клиента должны быть доступны оба порта. Соединение HTTP передаёт пароли, токены и файлы без шифрования.</p></main></body></html>

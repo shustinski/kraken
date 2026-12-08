@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from contextvars import copy_context
 from datetime import UTC, datetime
 from functools import partial
@@ -47,8 +48,10 @@ from kraken_manager.domain.planning import (
     WorkItemState,
     WorkPlan,
     WorkPlanState,
+    WorkScope,
 )
 from kraken_manager.domain.work_reference import WorkReference
+from kraken_manager.domain.work_orders import WorkKind, WorkOrder, WorkOrderState
 
 
 class WorkPlanningDialog(QDialog):
@@ -64,6 +67,9 @@ class WorkPlanningDialog(QDialog):
         initial_work: tuple[str, str] | None = None,
         issue_planned_frames: IssuePlannedFrames | None = None,
         matrix_scope: tuple[str, tuple[tuple[int, int], ...]] | None = None,
+        open_work_frames: Callable[[str, WorkScope], bool] | None = None,
+        open_issued_work: Callable[[WorkOrder], None] | None = None,
+        cancel_issued_work: Callable[[WorkOrder], None] | None = None,
     ):
         super().__init__(parent)
         self.service, self.principal, self.project_id = service, principal, str(project_id)
@@ -82,6 +88,12 @@ class WorkPlanningDialog(QDialog):
         self._issue_recipients = frozenset()
         self._issued_participants = {}
         self._matrix_scope = matrix_scope
+        self._open_work_frames = open_work_frames
+        self._open_issued_work = open_issued_work
+        self._cancel_issued_work = cancel_issued_work
+        self._project_actor_id = principal.id
+        self._recipient_performer_ids = set()
+        self._viewed_scope = None
         self.setWindowTitle(self._t("Планы восстановления", "Recovery plans"))
         self.resize(1050, 750)
         root = QVBoxLayout(self)
@@ -195,6 +207,12 @@ class WorkPlanningDialog(QDialog):
         self.issue_button = self._button(reference_row, "Выдать работу…", "Issue work…", self._issue_selected)
         self.issue_button.setVisible(issue_planned_frames is not None)
         self.issue_button.setEnabled(False)
+        self.view_frames_button = self._button(reference_row, "Просмотреть кадры", "View frames", self._view_frames)
+        self.view_frames_button.setVisible(open_work_frames is not None)
+        self.confirm_viewed_button = self._button(
+            reference_row, "Подтвердить просмотр", "Confirm viewed", self._confirm_viewed,
+        )
+        self.confirm_viewed_button.setEnabled(False)
         self.copy_work_link = self._button(reference_row, "Копировать ссылку", "Copy work link", self._copy_work_link)
         self.duplicate_work = self._button(reference_row, "Дублировать задачу", "Duplicate work", self._duplicate_work)
         self.edit_work = self._button(reference_row, "Редактировать…", "Edit…", self._edit_work)
@@ -208,6 +226,21 @@ class WorkPlanningDialog(QDialog):
         self.issue_participants = QLabel()
         self.issue_participants.setWordWrap(True)
         tasks_layout.addWidget(self.issue_participants)
+        self.issued_actions = QWidget()
+        issued_row = QHBoxLayout(self.issued_actions)
+        issued_row.setContentsMargins(0, 0, 0, 0)
+        self.issued_reviews = QComboBox()
+        self.issued_reviews.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.issued_reviews.currentIndexChanged.connect(self._update_issued_actions)
+        issued_row.addWidget(self.issued_reviews)
+        self.open_issued_button = self._button(
+            issued_row, "Открыть в Contour", "Open in Contour", self._open_linked_review,
+        )
+        self.cancel_issued_button = self._button(
+            issued_row, "Отменить выданную проверку", "Cancel issued review", self._cancel_linked_review,
+        )
+        issued_row.addStretch()
+        tasks_layout.addWidget(self.issued_actions)
         form = QFormLayout()
         self.item_title = QLineEdit()
         self.item_type = work_kind_selector(self._t)
@@ -222,6 +255,8 @@ class WorkPlanningDialog(QDialog):
         self.layer_ids.setMaximumHeight(70)
         self.layer_ids.setToolTip(self._t("Без выбранных слоёв — весь проект", "No layers selected means the whole project"))
         self.criterion_description = QLineEdit()
+        self.viewing_only = QCheckBox(self._t("Только просмотр — без файла результата", "Viewing only — no result file"))
+        self.viewing_only.setChecked(matrix_scope is not None)
         self.matrix_scope_hint = QLabel()
         self.matrix_scope_hint.setWordWrap(True)
         if matrix_scope:
@@ -230,8 +265,8 @@ class WorkPlanningDialog(QDialog):
                 f"Frames selected in the matrix: {len(matrix_scope[1])}",
             ))
             self.criterion_description.setText(self._t(
-                "Проверены выбранные кадры, результат прикреплён к задаче.",
-                "Selected frames have been checked and the result attached to the work item.",
+                "Выбранные кадры просмотрены.",
+                "Selected frames have been viewed.",
             ))
         self.matrix_scope_hint.setVisible(matrix_scope is not None)
         self.template_frames = QLineEdit()
@@ -243,6 +278,7 @@ class WorkPlanningDialog(QDialog):
         form.addRow(self._t("Ответственный", "Responsible person"), self.responsible)
         form.addRow(self._t("Слои (без выбора — весь проект)", "Layers (none means whole project)"), self.layer_ids)
         form.addRow(self.matrix_scope_hint)
+        form.addRow(self.viewing_only)
         form.addRow(
             self._t("Обязательный критерий приёмки", "Required acceptance criterion"), self.criterion_description
         )
@@ -297,6 +333,8 @@ class WorkPlanningDialog(QDialog):
         self.reason.textChanged.connect(self._update_move_button)
         self.criteria.currentIndexChanged.connect(self._criterion_selected)
         self.performer.currentIndexChanged.connect(self._assignment_changed)
+        self.item_type.currentIndexChanged.connect(self._viewing_kind_changed)
+        self.layer_ids.itemChanged.connect(self._viewing_kind_changed)
         self.refresh(initial_work)
 
     def _t(self, ru, en):
@@ -363,7 +401,8 @@ class WorkPlanningDialog(QDialog):
             return plans, chosen
 
         def loaded(result):
-            (plans, chosen), templates, performers, layers, project, self._issue_recipients, self._issued_participants = result
+            ((plans, chosen), templates, performers, layers, project, self._issue_recipients,
+             self._issued_participants, self._project_actor_id) = result
             self._show_catalog(performers, layers, project)
             self._show_templates(templates)
             self.plans.blockSignals(True)
@@ -393,6 +432,8 @@ class WorkPlanningDialog(QDialog):
                 self.service.list_performers(include_archived=True) if hasattr(self.service, "list_performers") else ()
             )
             project = self.service.get_project(self.project_id) if hasattr(self.service, "get_project") else None
+            actor = (self.service.project_session_principal(self.project_id, self.principal)
+                     if hasattr(self.service, "project_session_principal") else self.principal)
             allowed = (
                 issue_recipients(self.service, self.principal, self.project_id, performers)
                 if self._issue_planned_frames else ()
@@ -401,7 +442,7 @@ class WorkPlanningDialog(QDialog):
             participants = issued_frame_participants(self.service, project, linked, {str(p.id): p.name for p in performers})
             templates = self.service.list_work_templates(self.project_id) if hasattr(self.service, "list_work_templates") else ()
             layers = self.service.list_layers(self.project_id, include_archived=True) if hasattr(self.service, "list_layers") else ()
-            return (plans, chosen), templates, performers, layers, project, allowed, participants
+            return (plans, chosen), templates, performers, layers, project, allowed, participants, actor.id
 
         self._run(read, loaded)
 
@@ -412,6 +453,9 @@ class WorkPlanningDialog(QDialog):
             chosen_layers = {self._matrix_scope[0]}
         self._project = project
         self._performer_names = {str(p.id): p.name for p in performers}
+        self._recipient_performer_ids = {
+            str(p.id) for p in performers if p.active and getattr(p, "principal_id", None) == self._project_actor_id
+        }
         self._layer_names = {str(layer.id): layer.name for layer in layers}
         for combo, previous in ((self.performer, selected), (self.responsible, self.responsible.currentData())):
             combo.clear()
@@ -429,6 +473,7 @@ class WorkPlanningDialog(QDialog):
             item.setCheckState(Qt.CheckState.Checked if str(layer.id) in chosen_layers else Qt.CheckState.Unchecked)
             self.layer_ids.addItem(item)
         self.layer_ids.setEnabled(self._matrix_scope is None)
+        self._viewing_kind_changed()
 
     def _selected_layers(self):
         return [self.layer_ids.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.layer_ids.count())
@@ -449,6 +494,7 @@ class WorkPlanningDialog(QDialog):
         self._board_dialog = WorkPlanBoardDialog(
             self.service, self.principal, self.project_id, self, language=self.language,
             background_workers=self._background_workers, issue_planned_frames=self._issue_planned_frames,
+            open_work_frames=self._open_work_frames,
         )
         self._board_dialog.board.framesIssued.connect(lambda: self.refresh())
         self._board_dialog.board.workItemActivated.connect(self.open_work_item)
@@ -717,7 +763,20 @@ class WorkPlanningDialog(QDialog):
             participants = "\n".join(filter(None, (self._t(f"Ответственный: {name}", f"Responsible person: {name}"), participants)))
         self.issue_participants.setText(participants)
         self.issue_participants.setVisible(bool(participants))
+        self.issued_reviews.blockSignals(True)
+        self.issued_reviews.clear()
+        for order_id in item.work_order_ids if item else ():
+            details = self._issued_participants.get(order_id)
+            if details and details.order.kind is WorkKind.VECTOR_REVIEW:
+                self.issued_reviews.addItem(self._t(f"Проверка CIF · {details.recipient}",
+                                                  f"CIF review · {details.recipient}"), details.order)
+        self.issued_reviews.blockSignals(False)
+        self._update_issued_actions()
         self._update_issue_action(item, reference)
+        self.view_frames_button.setEnabled(bool(
+            self._open_work_frames and item and (item.scope.frame_ids or item.is_frame_viewing)
+        ))
+        self._update_view_confirmation()
         plan_open = bool(self.plan and self.plan.state in {WorkPlanState.DRAFT, WorkPlanState.ACTIVE})
         self.duplicate_work.setEnabled(plan_open and item is not None)
         self.transfer_work.setEnabled(bool(
@@ -823,6 +882,59 @@ class WorkPlanningDialog(QDialog):
             self.refresh((reference.plan_id, reference.item_id))
         else:
             self._update_issue_action(self.selected_item(), reference)
+
+    def _update_issued_actions(self):
+        order = self.issued_reviews.currentData()
+        self.issued_actions.setVisible(order is not None)
+        active = bool(order and order.state in {WorkOrderState.ISSUED, WorkOrderState.RUNNING})
+        self.open_issued_button.setEnabled(bool(
+            self._open_issued_work and active and order.assignee_id in self._recipient_performer_ids
+        ))
+        self.cancel_issued_button.setEnabled(bool(
+            self._cancel_issued_work and active and order.created_by == self._project_actor_id
+        ))
+
+    def _open_linked_review(self):
+        if self.open_issued_button.isEnabled():
+            self._open_issued_work(self.issued_reviews.currentData())
+            self.refresh()
+
+    def _cancel_linked_review(self):
+        if self.cancel_issued_button.isEnabled():
+            self._cancel_issued_work(self.issued_reviews.currentData())
+            self.refresh()
+
+    def _viewing_kind_changed(self):
+        ordinary = self.item_type.currentData() == "task" and len(self._selected_layers()) == 1
+        self.viewing_only.setEnabled(ordinary)
+        if not ordinary:
+            self.viewing_only.setChecked(False)
+
+    def _update_view_confirmation(self):
+        item = self.selected_item()
+        viewing = bool(item and item.is_frame_viewing)
+        self.confirm_viewed_button.setVisible(viewing)
+        self.confirm_viewed_button.setEnabled(bool(
+            viewing and self.plan.state is WorkPlanState.ACTIVE
+            and item.state in {WorkItemState.PLANNED, WorkItemState.RUNNING, WorkItemState.IN_REVIEW}
+            and self._viewed_scope == (self.plan.id, item.id, item.scope, item.attempt)
+        ))
+
+    def _view_frames(self):
+        item = self.selected_item()
+        if not item or not (item.scope.frame_ids or item.is_frame_viewing) or self._open_work_frames is None:
+            return
+        try:
+            if self._open_work_frames(self.project_id, item.scope):
+                self._viewed_scope = (self.plan.id, item.id, item.scope, item.attempt)
+                self._update_view_confirmation()
+        except Exception as exc:
+            self.status.setText(self._t("Ошибка: ", "Error: ") + str(exc))
+
+    def _confirm_viewed(self):
+        item = self.selected_item()
+        if item and self.confirm_viewed_button.isEnabled():
+            self._mutate("confirm_viewed", {"item_id": item.id})
 
     def _copy_work_link(self):
         reference = self._work_reference()
@@ -1054,6 +1166,9 @@ class WorkPlanningDialog(QDialog):
         layers = self._selected_layers()
         scope = {"layer_ids": layers}
         description = self.criterion_description.text().strip()
+        viewing_only = len(layers) == 1 and self.viewing_only.isChecked() and self.item_type.currentData() == "task"
+        if viewing_only and not description:
+            description = self._t("Просмотр слоя подтверждён", "Layer viewing confirmed")
         if self._matrix_scope is not None:
             layer_id, coordinates = self._matrix_scope
             if layers != [layer_id] or not coordinates or not description:
@@ -1075,6 +1190,8 @@ class WorkPlanningDialog(QDialog):
             item["responsible"] = {"performer_id": self.responsible.currentData()}
         if description:
             item["criteria"] = [{"description": description, "required": True}]
+            if viewing_only:
+                item["criteria"][0]["requires_evidence"] = False
         existing_ids = {work.id for work in self.plan.items}
 
         def added(plan):
@@ -1087,6 +1204,7 @@ class WorkPlanningDialog(QDialog):
             if self._matrix_scope is not None:
                 self._matrix_scope = None
                 self.matrix_scope_hint.hide()
+                self.viewing_only.setChecked(False)
                 self.layer_ids.setEnabled(True)
                 self.item_title.clear()
                 self.item_description.clear()

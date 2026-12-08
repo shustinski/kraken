@@ -213,15 +213,6 @@ class ProjectWorkspacePage(_TitledPage):
             self.add_vector_representation_button,
         ):
             compatibility_control.hide()
-        analysis_row = QHBoxLayout()
-        analysis_row.addStretch(1)
-        self.evaluate_result_button = QPushButton("Оценить результат")
-        self.evaluate_result_button.setObjectName("evaluateResultButton")
-        analysis_row.addWidget(self.evaluate_result_button)
-        self.analysis_history_button = QPushButton("История анализа")
-        self.analysis_history_button.setObjectName("analysisHistoryButton")
-        analysis_row.addWidget(self.analysis_history_button)
-        self.root_layout.addLayout(analysis_row)
 
         self.layer_model = layer_model or LayerListModel(parent=self)
         self.matrix_view = matrix_view or FrameMatrixWidget()
@@ -283,10 +274,6 @@ class ProjectWorkspacePage(_TitledPage):
         self.add_layer_button.clicked.connect(self.addLayerRequested)
         self.add_image_representation_button.clicked.connect(self.addImageRepresentationRequested)
         self.add_vector_representation_button.clicked.connect(self.addVectorRepresentationRequested)
-        self.evaluate_result_button.clicked.connect(self.open_analysis_setup)
-        self.analysis_history_button.clicked.connect(
-            lambda: self.analysis_runs_panel.setVisible(not self.analysis_runs_panel.isVisible())
-        )
         self.image_representation_combo.currentIndexChanged.connect(
             lambda: self.imageRepresentationChanged.emit(
                 str(self.image_representation_combo.currentData() or "")

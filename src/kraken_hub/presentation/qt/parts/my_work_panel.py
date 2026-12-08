@@ -107,6 +107,7 @@ def _my_work_panel(
     from PyQt6.QtCore import Qt, QTimer
     from PyQt6.QtWidgets import (
         QAbstractItemView,
+        QCheckBox,
         QFileDialog,
         QHBoxLayout,
         QHeaderView,
@@ -128,6 +129,8 @@ def _my_work_panel(
     launch_button = QPushButton("Запустить плагин")
     actions.addWidget(refresh_button)
     actions.addWidget(launch_button)
+    issued_only = QCheckBox("Выданные мной")
+    actions.addWidget(issued_only)
     actions.addStretch(1)
     layout.addLayout(actions)
     load_error = QLabel(host)
@@ -164,6 +167,16 @@ def _my_work_panel(
             item.setToolTip(label)
     layout.addWidget(table, 1)
     row_work: list[tuple[str, object]] = []
+
+    def filter_issued() -> None:
+        principals = _principal_ids_for_work(service, session)
+        for row, (_kind, work) in enumerate(row_work):
+            hidden = issued_only.isChecked() and str(getattr(work, "created_by", "")) not in principals
+            table.setRowHidden(row, hidden)
+        if table.currentRow() >= 0 and table.isRowHidden(table.currentRow()):
+            table.setCurrentCell(-1, -1)
+
+    issued_only.toggled.connect(filter_issued)
 
     review_states = {
         "draft": "Черновик",
@@ -370,10 +383,29 @@ def _my_work_panel(
             QMessageBox.information(host, "Задание не выбрано", "Выберите строку в списке работы.")
             return
         kind, work = row_work[row]
+        if kind == "order" and str(work.assignee_id) not in (assigned_ids() or ()):
+            QMessageBox.information(host, "Задание выдано", "Запустить задание может назначенный исполнитель.")
+            return
         try:
             controller.launch_selected_work(kind, work)
         except Exception as exc:
             QMessageBox.warning(host, "Не удалось запустить плагин", str(exc))
+
+    def report_progress(order) -> None:
+        count, accepted = QInputDialog.getInt(
+            host, "Ход проверки", f"Сколько кадров проверено из {order.frame_count}:",
+            order.checked_frame_count, 0, order.frame_count,
+        )
+        if not accepted:
+            return
+        try:
+            service.report_work_progress(
+                order, checked_frame_count=count, principal=session.principal, idempotency_key=str(uuid4()),
+            )
+        except Exception as exc:
+            QMessageBox.warning(host, "Не удалось сохранить ход проверки", str(exc))
+            return
+        refresh()
 
     project_cache: dict[str, object] = {}
     permissions_cache: dict[str, object] = {}
@@ -409,9 +441,13 @@ def _my_work_panel(
         if not hasattr(service, "work_orders"):
             return ()
         assignees = assigned_ids()
-        if assignees == ():
+        creators = tuple(sorted(_principal_ids_for_work(service, session)))
+        if projects == ():
             return ()
-        return service.work_orders(projects=projects, assignee_ids=assignees)
+        filters = {"assignee_ids": assignees}
+        if creators:
+            filters["created_by_ids"] = creators
+        return service.work_orders(projects=projects, **filters)
 
     def populate(project_ids: tuple[str, ...] | None = None) -> None:
         nonlocal performer_cache
@@ -480,7 +516,10 @@ def _my_work_panel(
                 for performer in performer_rows
                 if str(getattr(performer, "principal_id", "") or "") in principal_ids
             }
-            orders = tuple(order for order in orders if str(order.assignee_id) in assigned)
+            orders = tuple(
+                order for order in orders
+                if str(order.assignee_id) in assigned or str(order.created_by) in principal_ids
+            )
         performers = {str(performer.id): performer.name for performer in performer_rows}
         missing = {str(item.assignee_id) for item in (*batches, *orders)}.difference(performers)
         if missing:
@@ -488,6 +527,8 @@ def _my_work_panel(
             performer_cache = (*performer_cache, *named)
             performers.update((str(performer.id), performer.name) for performer in named)
         file_jobs = _file_work_job_ids(orders)
+        linked_jobs = {str(job.id): job for job in jobs}
+        linked_batches = {str(batch.id): batch for batch in batches}
         jobs = tuple(job for job in jobs if str(job.id) not in file_jobs)
         work_states = {
             "issued": "Выдано",
@@ -613,14 +654,46 @@ def _my_work_panel(
                 action_layout.addWidget(delete_button)
             table.setCellWidget(offset, 7, action_host)
         for offset, order in enumerate(orders, start=len(batches) + len(jobs)):
+            batch = linked_batches.get(str(order.related_batch_id))
+            job = linked_jobs.get(str(order.related_job_id))
+            state = work_states.get(order.state.value, order.state.value)
+            progress_text = f"Кадров: {order.frame_count}"
+            if order.state.value == "completed":
+                progress_text += " · завершено"
+            elif order.state.value == "cancelled":
+                progress_text += " · отменено"
+            elif batch is not None:
+                state = review_states.get(batch.state.value, batch.state.value)
+                progress_text += " · " + {
+                    "issued": "результат ещё не возвращён",
+                    "partially_returned": "результат возвращён частично",
+                    "awaiting_acceptance": "результат возвращён, ожидает принятия",
+                    "changes_requested": "ожидается доработка",
+                    "completed": "принято",
+                    "cancelled": "отменено",
+                }.get(batch.state.value, "ход выполнения неизвестен")
+            elif order.transport == "files" and order.placement.value == "external":
+                progress_text += " · ход выполнения неизвестен до возврата"
+            elif job is not None:
+                state = job_states.get(job.state.value, job.state.value)
+                progress_text += f" · {job.progress * 100:.0f} %"
+            else:
+                progress_text += " · ход выполнения неизвестен"
+            if order.kind.value == "vector_review":
+                if batch is not None and batch.state.value == "completed":
+                    progress_text = f"Принято {order.frame_count} из {order.frame_count} · результат проверки"
+                elif order.state.value == "completed":
+                    progress_text = "Проверка завершена"
+                else:
+                    progress_text = f"Проверено {order.checked_frame_count} из {order.frame_count} · по отчёту исполнителя"
             values = (
                 order.kind.title,
                 projects.get(str(order.project_id), str(order.project_id)),
                 layers.get(str(order.layer_id), str(order.layer_id)),
                 performers.get(str(order.assignee_id), str(order.assignee_id)),
-                work_states.get(order.state.value, order.state.value),
+                state,
                 "" if order.due_at is None else order.due_at.astimezone().strftime("%d.%m.%Y %H:%M"),
-                str(order.frame_count),
+                progress_text,
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -630,10 +703,16 @@ def _my_work_panel(
             action_layout = QHBoxLayout(action_host)
             action_layout.setContentsMargins(0, 0, 0, 0)
             if order.state.value in {"issued", "running"}:
-                open_button = QPushButton("Открыть", action_host)
-                open_button.clicked.connect(lambda _checked=False, value=order: controller.open_issued_work(value))
-                action_layout.addWidget(open_button)
-                if order.launch_mode == "review-package" and order.placement.value == "server":
+                can_execute = str(order.assignee_id) in (assigned_ids() or ())
+                if order.kind.value == "vector_review" and can_execute:
+                    progress_button = QPushButton("Указать прогресс", action_host)
+                    progress_button.clicked.connect(lambda _checked=False, value=order: report_progress(value))
+                    action_layout.addWidget(progress_button)
+                if can_execute:
+                    open_button = QPushButton("Открыть", action_host)
+                    open_button.clicked.connect(lambda _checked=False, value=order: controller.open_issued_work(value))
+                    action_layout.addWidget(open_button)
+                if can_execute and order.launch_mode == "review-package" and order.placement.value == "server":
                     return_button = QPushButton("Вернуть", action_host)
                     return_button.clicked.connect(lambda _checked=False, value=order: controller.return_issued_work(value))
                     action_layout.addWidget(return_button)
@@ -643,10 +722,14 @@ def _my_work_panel(
                         lambda _checked=False, value=order: controller.complete_issued_work(value)
                     )
                     action_layout.addWidget(finish_button)
-                cancel_button = QPushButton("Отменить", action_host)
-                cancel_button.clicked.connect(lambda _checked=False, value=order: controller.cancel_issued_work(value))
-                action_layout.addWidget(cancel_button)
+                permissions = project_permissions.get(str(order.project_id), frozenset())
+                cancel_permission = Permission.MANAGE_REVIEW if order.related_batch_id else Permission.ASSIGN_WORK
+                if str(order.created_by) in principal_ids or cancel_permission in permissions:
+                    cancel_button = QPushButton("Отменить", action_host)
+                    cancel_button.clicked.connect(lambda _checked=False, value=order: controller.cancel_issued_work(value))
+                    action_layout.addWidget(cancel_button)
             table.setCellWidget(offset, 7, action_host)
+        filter_issued()
         _fit_my_work_table(table)
 
     refresh_button.clicked.connect(lambda: refresh())

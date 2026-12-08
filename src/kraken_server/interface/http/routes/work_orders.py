@@ -33,22 +33,28 @@ def register(ctx: HttpContext) -> None:
     def list_work_orders(
         project_id: str,
         assignee_id: list[str] | None = Query(default=None),
+        created_by_id: list[str] | None = Query(default=None),
         file_job_id: list[str] | None = Query(default=None, max_length=80),
         order_id: str | None = None,
         _: SessionPrincipal = Depends(project_reader),
     ) -> dict[str, Any]:
         if file_job_id is not None:
-            if order_id is not None or assignee_id is not None:
+            if order_id is not None or assignee_id is not None or created_by_id is not None:
                 raise ValidationError("File job lookup cannot be combined with work-order filters")
             return {"job_ids": backend.file_work_job_ids(project_id, file_job_id)}
         if order_id is not None:
             order = backend.get_work_order(project_id, order_id)
-            if order is None or (assignee_id and order["assignee_id"] not in assignee_id):
+            if order is None or (
+                (assignee_id or created_by_id)
+                and order["assignee_id"] not in (assignee_id or ())
+                and order["created_by"] not in (created_by_id or ())
+            ):
                 return {"items": []}
             return {"items": [order]}
         return {
             "items": backend.list_work_orders(
-                project_id, assignee_ids=None if not assignee_id else tuple(assignee_id)
+                project_id, assignee_ids=None if not assignee_id else tuple(assignee_id),
+                created_by_ids=None if not created_by_id else tuple(created_by_id),
             )
         }
 
@@ -182,6 +188,20 @@ def register(ctx: HttpContext) -> None:
             project_id,
             order_id,
             command_context(actor, idempotency_key, if_match, revision_required=False),
+        )
+
+    @app.post(f"{API_PREFIX}/projects/{{project_id}}/work-orders/{{order_id}}/progress")
+    def report_work_progress(
+        project_id: str,
+        order_id: str,
+        payload: dict[str, Any],
+        actor: SessionPrincipal = Depends(shared_mutation_actor),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        if_match: str | None = Header(default=None, alias="If-Match"),
+    ) -> dict[str, Any]:
+        return backend.report_work_progress(
+            project_id, order_id, payload,
+            command_context(actor, idempotency_key, if_match, revision_required=True),
         )
 
     @app.post(f"{API_PREFIX}/projects/{{project_id}}/work-orders/{{order_id}}/complete")

@@ -68,6 +68,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Path to pipeline JSON config.",
     )
     parser.add_argument("--topology", action="store_true", help="Open the topology inspection workspace.")
+    parser.add_argument("--kraken-review-manifest", help="Kraken review package with an immutable frame selection.")
     parser.add_argument(
         "--frames-per-row",
         dest="frames_per_row",
@@ -202,7 +203,19 @@ def assemble_application(argv: Sequence[str] | None = None) -> ContourApplicatio
 
     appearance_settings_store = WidgetAppearanceSettingsStore()
     model = _build_model(args, appearance_settings_store)
+    review_numbers = None
+    if args.kraken_review_manifest:
+        from ..kraken_review import review_image_selection
+
+        if args.paths:
+            raise ValueError("Review launch cannot override the manifest image selection")
+        model.startup.file_paths, review_numbers = review_image_selection(
+            args.kraken_review_manifest, input_dir=args.input_dir, cif_dir=args.cif_dir,
+            output_dir=args.output_dir, frames_per_row=model.startup.frames_per_row,
+        )
     view = ContourStandaloneWindow(appearance_settings_store=appearance_settings_store)
+    if review_numbers is not None:
+        view.widget._source_frame_numbers = review_numbers
     presenter = ContourPresenter(model=model, view=view)
     view.set_presenter(presenter)
     presenter.initialize()

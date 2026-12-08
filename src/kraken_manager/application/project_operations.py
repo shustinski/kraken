@@ -457,6 +457,10 @@ class ReviewsOperations(Protocol):
 
 
 class WorkOperations(Protocol):
+    def report_work_progress(
+        self, order: WorkOrder, *, checked_frame_count: int, principal: Principal, idempotency_key: str,
+    ) -> WorkOrder: ...
+
     def cancel_work_order(self, order: WorkOrder, *, idempotency_key: str, principal: object = ...) -> WorkOrder: ...
 
     def complete_work_order(self, order: WorkOrder, *, idempotency_key: str, principal: object = ...) -> WorkOrder: ...

@@ -235,6 +235,13 @@ class ProjectApplication:
             order, idempotency_key=idempotency_key, principal=principal
         )
 
+    def report_work_progress(
+        self, order: WorkOrder, *, checked_frame_count: int, principal: Principal, idempotency_key: str,
+    ) -> WorkOrder:
+        return self._project_operations(order.project_id).report_work_progress(
+            order, checked_frame_count=checked_frame_count, principal=principal, idempotency_key=idempotency_key,
+        )
+
     def command_layer_pipeline(
         self,
         *,

@@ -72,12 +72,14 @@ class RequestReviewChangesHandler(_ReviewHandler):
 class CancelReviewBatchHandler(_ReviewHandler):
     def __call__(self, command: CancelReviewBatchCommand) -> ReviewBatch:
         with self._uow_factory() as uow:
+            current = uow.projections.get_review_batch(command.batch_id)
+            own_batch = current is not None and current.created_by == command.context.actor.id
             batch = self._load_batch(
                 uow,
                 project_id=command.project_id,
                 batch_id=command.batch_id,
                 context=command.context,
-                permission=Permission.MANAGE_REVIEW,
+                permission=Permission.VIEW_PROJECT if own_batch else Permission.MANAGE_REVIEW,
             )
             if _prior_command_event(
                 uow,

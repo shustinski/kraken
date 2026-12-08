@@ -80,6 +80,7 @@ class WorkOrder:
     capability: str = ""
     launch_mode: str = ""
     idempotency_key: str = ""
+    checked_frame_count: int = 0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", validate_uuid(str(self.id), field="work_order.id"))
@@ -118,6 +119,11 @@ class WorkOrder:
             raise DomainValidationError("work_order.frame_count must not be negative")
         if self.kind is not WorkKind.TRAIN and self.frame_count < 1:
             raise DomainValidationError("work order requires at least one frame")
+        if (
+            isinstance(self.checked_frame_count, bool) or not isinstance(self.checked_frame_count, int)
+            or not 0 <= self.checked_frame_count <= self.frame_count
+        ):
+            raise DomainValidationError("checked frame count must be an integer between zero and frame count")
         if self.due_at is not None:
             due_at = as_utc(self.due_at, field="work_order.due_at")
             if due_at < self.created_at:
@@ -208,3 +214,16 @@ class WorkOrder:
 
     def cancel(self, *, at: datetime | None = None) -> WorkOrder:
         return self._move(WorkOrderState.CANCELLED, at=at)
+
+    def report_checked_frames(self, count: int, *, at: datetime | None = None) -> WorkOrder:
+        if self.kind is not WorkKind.VECTOR_REVIEW:
+            raise DomainValidationError("Checked frames can only be reported for vector review")
+        if self.state in {WorkOrderState.COMPLETED, WorkOrderState.CANCELLED}:
+            raise InvalidStateTransition("Cannot report progress for closed work")
+        changed_at = as_utc(at or utc_now(), field="work_order.progress_at")
+        if changed_at < self.updated_at:
+            raise DomainValidationError("work order progress time cannot move backwards")
+        return replace(
+            self, checked_frame_count=count, revision=self.revision + 1, updated_at=changed_at,
+            state=WorkOrderState.RUNNING if count else self.state,
+        )

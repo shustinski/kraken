@@ -39,6 +39,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="KrakenDesktop",
+    icon="../src/kraken_core/resources/icons/kraken.ico",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

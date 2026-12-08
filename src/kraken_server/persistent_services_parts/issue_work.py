@@ -129,11 +129,14 @@ class IssueWorkMixin:
     def file_work_job_ids(self, project_id, job_ids):
         return sorted(self.projections.file_work_job_ids(_project_id(project_id), job_ids))
 
-    def list_work_orders(self, project_id: str, assignee_ids: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
+    def list_work_orders(
+        self, project_id: str, assignee_ids: tuple[str, ...] | None = None,
+        created_by_ids: tuple[str, ...] | None = None,
+    ) -> list[dict[str, Any]]:
         project = self.projections.get_project(_project_id(project_id))
         if project is None:
             raise NotFoundError("Project was not found")
-        orders = self.projections.list_work_orders(project.id, assignee_ids=assignee_ids)
+        orders = self.projections.list_work_orders(project.id, assignee_ids=assignee_ids, created_by_ids=created_by_ids)
         return [encode_model(order) for order in orders]
 
     @guarded_storage
@@ -305,12 +308,38 @@ class IssueWorkMixin:
 
     def cancel_work_order(self, project_id: str, order_id: str, context: CommandContext) -> dict[str, Any]:
         order = self._stored_work_order(project_id, order_id)
+        if order.related_batch_id:
+            if order.state is not WorkOrderState.CANCELLED:
+                self._check_work_revision(order, context)
+            batch = self.projections.get_review_batch(order.related_batch_id)
+            if batch is None:
+                raise NotFoundError("Пакет проверки не найден")
+            self.mutate_review_batch(
+                project_id, str(batch.id), {"action": "cancel"},
+                replace(context, expected_revision=batch.revision),
+            )
+            return encode_model(self._stored_work_order(project_id, order_id))
         project = self.projections.get_project(order.project_id)
         def change(projections):
             current = projections.get_work_order(order.id)
             self._check_work_revision(current, context)
             return current.cancel(at=SystemClock().now())
         return encode_model(self._record_work(project, context, f"cancel:{order.id}", change))
+
+    def report_work_progress(
+        self, project_id: str, order_id: str, payload: Mapping[str, Any], context: CommandContext,
+    ) -> dict[str, Any]:
+        order = self._stored_work_order(project_id, order_id)
+        project = self.projections.get_project(order.project_id)
+
+        def change(projections):
+            current = projections.get_work_order(order.id)
+            self._check_work_revision(current, context)
+            return current.report_checked_frames(payload.get("checked_frame_count"), at=SystemClock().now())
+
+        return encode_model(self._record_work(
+            project, context, f"progress:{order.id}", change, command=dict(payload),
+        ))
 
     def complete_work_order(self, project_id: str, order_id: str, context: CommandContext) -> dict[str, Any]:
         order = self._stored_work_order(project_id, order_id)
@@ -353,7 +382,8 @@ class IssueWorkMixin:
                 command={"project_id": str(project.id), "operation": operation,
                          "request": command, "expected_revision": context.expected_revision},
                 gitlab_identity_verified=True,
-                **({"planned_issue": planned_issue, "performers": self.performer_store} if planned_issue else {}),
+                performers=self.performer_store,
+                **({"planned_issue": planned_issue} if planned_issue else {}),
             )
         except Exception as exc:
             from kraken_manager.domain.common import InvalidStateTransition

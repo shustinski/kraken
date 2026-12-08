@@ -223,7 +223,7 @@ def test_s12_two_users_issue_work_mywork_accept_reissue(stand, qtbot, monkeypatc
     modal(owner_ui.issue_work_dialog, issue)
     qtbot.waitUntil(lambda: len(stand.messages) > seen, timeout=15000)
     assert any("Работа выдана" in text or "Папка на сервере" in text for text in stand.messages[seen:]), stand.messages[seen:]
-    assert "Исправление векторов" not in _work_rows(owner_ui, name)
+    assert "Исправление векторов" in _work_rows(owner_ui, name)
     assert "Исправление векторов" in _work_rows(performer_ui, name)
     click_refresh = next(
         button for button in performer_ui.shell.page("my_work").findChildren(QPushButton) if button.text() == "Обновить"

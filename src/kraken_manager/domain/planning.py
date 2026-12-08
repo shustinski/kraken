@@ -213,13 +213,14 @@ class AcceptanceCriterion:
     satisfied: bool = False
     evidence_version_ids: tuple[str, ...] = ()
     reviewed_by: str | None = None
+    requires_evidence: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _uuid(self.id))
         object.__setattr__(
             self, "description", require_non_empty(self.description, field="criterion.description", maximum=4000)
         )
-        if not isinstance(self.required, bool) or not isinstance(self.satisfied, bool):
+        if any(type(flag) is not bool for flag in (self.required, self.satisfied, self.requires_evidence)):
             raise DomainValidationError("criterion flags must be boolean")
         versions = tuple(_uuid(v) for v in self.evidence_version_ids)
         if len(versions) != len(set(versions)):
@@ -227,7 +228,7 @@ class AcceptanceCriterion:
         object.__setattr__(self, "evidence_version_ids", versions)
         if self.reviewed_by is not None:
             object.__setattr__(self, "reviewed_by", _uuid(self.reviewed_by))
-        if self.satisfied and (not self.evidence_version_ids or self.reviewed_by is None):
+        if self.satisfied and ((self.requires_evidence and not self.evidence_version_ids) or self.reviewed_by is None):
             raise DomainValidationError("satisfied criterion requires versioned evidence and a reviewer")
         if not self.satisfied and (self.evidence_version_ids or self.reviewed_by):
             raise DomainValidationError("unsatisfied criterion cannot carry acceptance evidence")
@@ -298,6 +299,10 @@ class WorkItem:
         ):
             raise DomainValidationError("item criteria must have unique identities")
         object.__setattr__(self, "criteria", criteria)
+        if any(not c.requires_evidence for c in criteria) and (
+            self.kind is not WorkItemKind.TASK or len(self.scope.layer_ids) != 1
+        ):
+            raise DomainValidationError("Подтверждение без файла доступно только для задач просмотра кадров одного слоя")
         if self.state not in {WorkItemState.IN_REVIEW, WorkItemState.ACCEPTED, WorkItemState.CANCELLED} and any(
             c.satisfied for c in criteria
         ):
@@ -333,6 +338,19 @@ class WorkItem:
     @classmethod
     def create(cls, title: str, **kwargs: object) -> WorkItem:
         return cls(id=new_uuid(), title=title, **kwargs)
+
+    @property
+    def is_frame_viewing(self) -> bool:
+        """Only explicit viewing criteria or the old generated matrix task qualify."""
+        if (self.kind is not WorkItemKind.TASK or len(self.scope.layer_ids) != 1 or not self.criteria
+                or self.work_order_ids or self.plugin_job_ids):
+            return False
+        if all(not criterion.requires_evidence for criterion in self.criteria):
+            return True
+        return bool(self.scope.frame_ids) and len(self.criteria) == 1 and self.criteria[0].description in {
+            "Проверены выбранные кадры, результат прикреплён к задаче.",
+            "Selected frames have been checked and the result attached to the work item.",
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,7 +625,8 @@ class WorkPlan:
         original = self.item(item_id)
         namespace = UUID(_uuid(new_item_id))
         criteria = tuple(
-            AcceptanceCriterion(str(uuid5(namespace, criterion.id)), criterion.description, criterion.required)
+            AcceptanceCriterion(str(uuid5(namespace, criterion.id)), criterion.description, criterion.required,
+                                requires_evidence=criterion.requires_evidence)
             for criterion in original.criteria
         )
         copy = WorkItem(
@@ -852,6 +871,33 @@ class WorkPlan:
             for c in item.criteria
         )
         return self._with_item(replace(item, criteria=criteria), expected_revision, at)
+
+    def confirm_viewed(
+        self, item_id: str, *, reviewer_id: str, expected_revision: int, at: datetime | None = None,
+    ) -> WorkPlan:
+        """Complete a frame-viewing assignment in one durable revision."""
+        item = self.item(item_id)
+        if not item.is_frame_viewing:
+            raise DomainValidationError("Подтверждение просмотра доступно только для задач просмотра кадров")
+        if self.state is not WorkPlanState.ACTIVE or item.state not in {
+            WorkItemState.PLANNED, WorkItemState.RUNNING, WorkItemState.IN_REVIEW,
+        } or item.archived:
+            raise InvalidStateTransition("Просмотр можно подтвердить только для открытой задачи активного плана")
+        now = as_utc(at or utc_now())
+        pending = self
+        if item.state is WorkItemState.PLANNED:
+            pending = pending.move_item(item_id, WorkItemState.RUNNING, expected_revision=pending.revision, at=now)
+        if pending.item(item_id).state is WorkItemState.RUNNING:
+            pending = pending.record_progress(item_id, 1, item.progress.actual_effort_hours,
+                                              expected_revision=pending.revision, at=now)
+            pending = pending.move_item(item_id, WorkItemState.IN_REVIEW, expected_revision=pending.revision, at=now)
+        reviewed = pending.item(item_id)
+        reviewed = replace(reviewed, criteria=tuple(
+            replace(c, requires_evidence=False, satisfied=True, reviewed_by=reviewer_id) for c in reviewed.criteria
+        ))
+        pending = pending._with_item(reviewed, pending.revision, now)
+        pending = pending.move_item(item_id, WorkItemState.ACCEPTED, expected_revision=pending.revision, at=now)
+        return self._with_item(pending.item(item_id), expected_revision, now)
 
     def link_execution(
         self,

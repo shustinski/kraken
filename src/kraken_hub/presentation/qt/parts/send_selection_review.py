@@ -24,7 +24,7 @@ def _issued_work_message(order) -> str:
 
 
 _KIND_CHOICES = (
-    ("Исправление векторов", "vector_review"),
+    ("Проверка и исправление CIF", "vector_review"),
     ("Векторизация", "vectorize"),
     ("Обучение модели", "train"),
     ("Сшивка", "stitch"),
@@ -35,14 +35,14 @@ _PLACEMENT_CHOICES = (
 )
 
 
-def _run_issue_io(controller, label, operation):
+def _run_issue_io(controller, label, operation, *, title="Выдача работы"):
     """Keep the modal caller and its card alive while package I/O runs."""
     from PyQt6.QtCore import QEventLoop, Qt
     from PyQt6.QtWidgets import QProgressDialog
     from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 
     progress = QProgressDialog(label, "", 0, 0, controller.shell)
-    progress.setWindowTitle("Выдача работы")
+    progress.setWindowTitle(title)
     progress.setWindowModality(Qt.WindowModality.ApplicationModal)
     progress.setCancelButton(None)
     progress.setMinimumDuration(0)
@@ -88,7 +88,7 @@ class SendSelectionReviewMixin:
 
         destination = self._review_package_path(order)
         if destination.is_dir():
-            self._launch_review_package(destination)
+            self._launch_review_package(destination, project_id=order.project_id)
             return
         pending = self.__dict__.setdefault("_review_package_downloads", set())
         if destination in pending:
@@ -123,7 +123,7 @@ class SendSelectionReviewMixin:
 
         def succeeded(package: Path) -> None:
             dialog.close()
-            self._launch_review_package(package)
+            self._launch_review_package(package, project_id=order.project_id)
 
         def failed(message: str) -> None:
             dialog.close()
@@ -143,11 +143,19 @@ class SendSelectionReviewMixin:
         worker.start()
         dialog.show()
 
-    def _launch_review_package(self, destination: Path) -> None:
+    def _launch_review_package(self, destination: Path, *, project_id: str) -> None:
         images = destination / "images"
         vectors = destination / "vectors"
         if not images.is_dir() or not vectors.is_dir():
             self._error(f"Папка проверки неполная или недоступна: {destination}")
+            return
+        try:
+            project = self.service.get_project(project_id)
+        except Exception as exc:
+            self._error(str(exc))
+            return
+        if project is None:
+            self._error("Проект выданной проверки недоступен.")
             return
         self._launch_managed_plugin(
             "contour",
@@ -155,6 +163,8 @@ class SendSelectionReviewMixin:
                 "--input-dir", str(images),
                 "--cif-dir", str(vectors),
                 "--output-dir", str(vectors),
+                "--kraken-review-manifest", str(destination / "kraken-review.json"),
+                "--frames-per-row", str(project.width),
             ),
         )
 
@@ -297,13 +307,41 @@ class SendSelectionReviewMixin:
                 plan_box.currentIndexChanged.connect(show_plan_fields)
                 show_plan_fields()
         kind_box = QComboBox(dialog)
-        has_vectors = bool(vector_representation_id)
-        if coordinates is not None and work_reference is None:
-            has_vectors = has_vectors or bool(workspace.vector_representation_combo.currentData())
+        image_id = image_representation_id or str(workspace.image_representation_combo.currentData() or "")
+        vector_id = vector_representation_id or (
+            str(workspace.vector_representation_combo.currentData() or "") if not work_reference else ""
+        )
+        review_coordinates = coordinates
+        has_vectors = False
+        missing_cif = ()
+        if vector_id:
+            try:
+                if review_coordinates is None:
+                    review_coordinates = workspace.matrix_view.selected_coordinates(
+                        maximum=self.service.profile.capabilities.max_frames,
+                    )
+                    if not review_coordinates and image_id:
+                        cells = _run_issue_io(self, "Подготовка кадров…", partial(
+                            self.service.frame_cells, project_id, selected_layer, image_id,
+                        ))
+                        review_coordinates = tuple((cell.x, cell.y) for cell in cells)
+                if review_coordinates:
+                    wanted = set(review_coordinates)
+                    xs, ys = zip(*wanted)
+                    cells = _run_issue_io(self, "Проверка наличия CIF для выбранных кадров…", partial(
+                        self.service.frame_cells, project_id, selected_layer, vector_id,
+                        bounds=(min(xs), min(ys), max(xs), max(ys)),
+                    ))
+                    available = {(cell.x, cell.y) for cell in cells if cell.artifact_version_id and cell.sha256}
+                    missing_cif = tuple(position for position in review_coordinates if position not in available)
+                    has_vectors = not missing_cif
+            except Exception as exc:
+                self._error(str(exc))
+                return
         for label, value in _KIND_CHOICES:
             if coordinates is not None and value == "train":
                 continue  # Training exports a complete dataset, not selected frames.
-            if coordinates is not None and value == "vector_review" and not has_vectors:
+            if value == "vector_review" and not has_vectors:
                 continue
             kind_box.addItem(label, value)
         preset_index = kind_box.findData(preset_kind)
@@ -377,6 +415,17 @@ class SendSelectionReviewMixin:
         update_placements()
         launch_now = QCheckBox("Запустить сейчас", dialog)
         form.addRow("Работа", kind_box)
+        if missing_cif or (coordinates and not vector_id):
+            message = "В выбранном слое нет представления CIF для проверки."
+            if missing_cif:
+                positions = ", ".join(f"({x}, {y})" for x, y in missing_cif[:8])
+                remaining = len(missing_cif) - 8
+                if remaining > 0:
+                    positions += f" и ещё {remaining}"
+                message = f"Проверка недоступна. Нет CIF для кадров {positions}."
+            hint = QLabel(message, dialog)
+            hint.setWordWrap(True)
+            form.addRow(hint)
         form.addRow("Исполнитель", assignee)
         form.addRow("Инструкции", instructions)
         form.addRow(due_enabled, due)
@@ -406,8 +455,6 @@ class SendSelectionReviewMixin:
         if placement.currentData() == "external" and not destination_root.text():
             QMessageBox.warning(dialog, "Каталог не выбран", "Выберите каталог на внешнем накопителе.")
             return
-        image_id = image_representation_id or str(workspace.image_representation_combo.currentData() or "")
-        vector_id = vector_representation_id if work_reference else str(workspace.vector_representation_combo.currentData() or "")
         if kind_box.currentData() == "vector_review" and vector_representation_id:
             representation = self.service.get_representation(project_id, vector_representation_id, layer_id=selected_layer)
             if representation is None:
@@ -416,7 +463,10 @@ class SendSelectionReviewMixin:
             vector_id = vector_representation_id
             image_id = str(representation.source_image_representation_id or image_id)
         if coordinates is None:
-            coordinates = workspace.matrix_view.selected_coordinates(maximum=self.service.profile.capabilities.max_frames)
+            coordinates = (
+                review_coordinates if review_coordinates is not None and kind_box.currentData() != "train"
+                else workspace.matrix_view.selected_coordinates(maximum=self.service.profile.capabilities.max_frames)
+            )
             if not coordinates and image_id and kind_box.currentData() != "train":
                 coordinates = tuple(
                     (cell.x, cell.y)
@@ -525,7 +575,7 @@ class SendSelectionReviewMixin:
             )
             return
         if order.launch_mode == "review-package":
-            self._launch_review_package(destination)
+            self._launch_review_package(destination, project_id=order.project_id)
             return
         if order.launch_mode == "neural-dir":
             self._launch_managed_plugin("neuralimage")

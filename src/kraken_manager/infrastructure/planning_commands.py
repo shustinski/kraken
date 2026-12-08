@@ -56,6 +56,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         "move_item": {"item_id", "state", "reason"},
         "record_progress": {"item_id", "fraction", "actual_effort_hours"},
         "satisfy_criterion": {"item_id", "criterion_id", "evidence_version_ids"},
+        "confirm_viewed": {"item_id"},
         "link_execution": {"item_id", "work_order_id", "plugin_job_id"},
     }
     if operation not in allowed:
@@ -70,6 +71,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
         "capture_baseline": set(), "transition": {"state"}, "move_item": {"item_id", "state"},
         "record_progress": {"item_id", "fraction", "actual_effort_hours"},
         "satisfy_criterion": {"item_id", "criterion_id", "evidence_version_ids"}, "link_execution": {"item_id"},
+        "confirm_viewed": {"item_id"},
     }
     result = _mapping(args, allowed[operation], "planning command", required=required[operation])
 
@@ -113,7 +115,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
     def criteria(values):
         result = []
         for index, value in enumerate(values):
-            data = _mapping(value, {"description", "required"}, "criterion", required={"description"})
+            data = _mapping(value, {"description", "required", "requires_evidence"}, "criterion", required={"description"})
             result.append(AcceptanceCriterion(command_id(project.id, idempotency_key, f"criterion:{index}"), **data))
         return tuple(result)
 

@@ -120,8 +120,6 @@ class ContourMainView(QMainWindow):
         self._selection_status_label = QLabel("")
         _status_bar(self).addPermanentWidget(self._selection_status_label)
         self._widget.selectionStatusChanged.connect(self.set_selection_status)
-        self._editor_tools_toolbar = self._create_editor_tools_toolbar()
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._editor_tools_toolbar)
         menu_bar = _main_menu_bar(self)
         self._file_menu = _add_menu(menu_bar, "")
         self._new_project_action = _add_action(self._file_menu, "")
@@ -159,6 +157,9 @@ class ContourMainView(QMainWindow):
         self._refresh_file_menu()
         self._view_menu = _add_menu(menu_bar, "")
         self._files_dock = self._create_panel_dock("filesDock", self._widget._take_files_panel())
+        # Apply the initial inspection mode to the tabs remaining after Files is docked.
+        self._editor_tools_toolbar = self._create_editor_tools_toolbar()
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._editor_tools_toolbar)
         paths_panel = self._widget._take_paths_panel()
         paths_panel.setParent(self._widget)
         paths_panel.hide()

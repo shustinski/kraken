@@ -369,6 +369,7 @@ class WorkPlanAnalytics:
                         "responsible_performer_id": item.responsible.performer_id if item.responsible else None,
                         "layer_ids": list(item.scope.layer_ids),
                         "frame_ids": list(item.scope.frame_ids),
+                        "is_frame_viewing": item.is_frame_viewing,
                         "region": item.scope.region,
                         "coordinate_system": item.scope.coordinate_system,
                         "progress_fraction": item.progress.fraction,

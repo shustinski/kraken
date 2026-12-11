@@ -194,13 +194,15 @@ $ProjectPath = Join-Path $RepoRoot "plugins\contour"
 $Uv = Resolve-Uv
 $SpecFile = Join-Path $PluginRoot "packaging\Contour.spec"
 $IssFile = Join-Path $PluginRoot "packaging\Contour.iss"
-$DistDir = Join-Path $PluginRoot "dist\Contour"
-$BuildDir = Join-Path $PluginRoot "build\Contour"
 $InstallerDir = Join-Path $PluginRoot "dist\installer"
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = Get-ContourVersion -PluginRoot $PluginRoot
 }
+
+$DistDir = Join-Path $PluginRoot "dist\Contour-$Version"
+$ExeName = "Contour-$Version.exe"
+$BuildDir = Join-Path $PluginRoot "build\Contour"
 
 Write-Host "Contour Windows build"
 Write-Host "  repo root   : $RepoRoot"
@@ -253,7 +255,7 @@ try {
                 "python", "-m", "PyInstaller", "--noconfirm", "--clean", $SpecFile
             )
 
-            $exePath = Join-Path $DistDir "Contour.exe"
+            $exePath = Join-Path $DistDir $ExeName
             if (-not (Test-Path $exePath)) {
                 throw "PyInstaller finished but executable was not found: $exePath"
             }
@@ -262,7 +264,7 @@ try {
         }
         else {
             Write-Host "Skipping PyInstaller (-InstallerOnly)."
-            $exePath = Join-Path $DistDir "Contour.exe"
+            $exePath = Join-Path $DistDir $ExeName
             if (-not (Test-Path $exePath)) {
                 throw "Installer build requires an existing bundle at '$DistDir'. Run PyInstaller first."
             }
@@ -293,6 +295,8 @@ Install Inno Setup and either add ISCC to PATH or install under:
 
         $isccArgs = @(
             "/DMyAppVersion=$Version",
+            "/DMyAppExeName=$ExeName",
+            "/DMyAppDistDir=$DistDir",
             $IssFile
         )
 

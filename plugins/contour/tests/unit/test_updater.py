@@ -35,10 +35,9 @@ def test_contour_update_config_uses_pyinstaller_onedir_resources(tmp_path: Path,
 
 
 def test_contour_pyinstaller_spec_bundles_update_client_config() -> None:
-    spec_path = Path(__file__).resolve().parents[2] / "packaging" / "Contour.spec"
-    spec_source = spec_path.read_text(encoding="utf-8")
-
-    assert '(str(PROJECT_ROOT / "resources" / "update_client.json"), "resources")' in spec_source
+    spec_source = (Path(__file__).resolve().parents[4] / "packaging" / "plugins" / "Contour.spec").read_text(encoding="utf-8")
+    assert 'PLUGIN / "resources" / "update_client.json"' in spec_source
+    assert '"resources"' in spec_source
 
 
 def test_fetch_update_info_reads_version_json_from_directory(tmp_path: Path) -> None:

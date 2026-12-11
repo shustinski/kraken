@@ -1,71 +1,12 @@
-# -*- mode: python ; coding: utf-8 -*-
-
+# Canonical spec: packaging/plugins/Krona.spec
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files
 
-project_root = Path(SPECPATH).resolve().parent.parent
-
-block_cipher = None
-
-added_files = [
-    (str(project_root / "resources" / "icons" / "krona.ico"), "plugins/krona/resources/icons"),
-    (str(project_root / "resources" / "icons" / "krona.png"), "plugins/krona/resources/icons"),
-    (str(project_root / "resources" / "icons" / "app_icon.ico"), "plugins/krona/resources/icons"),
-    (str(project_root / "src" / "krona" / "presentation" / "qt" / "ui_strings.json"), "krona/presentation/qt"),
-    (str(project_root / "src" / "krona" / "presentation" / "qt" / "ui_strings_ru.json"), "krona/presentation/qt"),
-]
-added_files += collect_data_files(
-    "kraken_core",
-    includes=[
-        "resources/styles/*.qss",
-        "resources/styles/icons/*",
-    ],
-)
-
-a = Analysis(
-    [str(project_root / "src" / "krona" / "__main__.py")],
-    pathex=[str(project_root / "src")],
-    binaries=[],
-    datas=added_files,
-    hiddenimports=[],
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
-    noarchive=False,
-)
-
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
-
-exe = EXE(
-    pyz,
-    a.scripts,
-    [],
-    exclude_binaries=True,
-    name="Krona",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=True,
-    console=False,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon=str(project_root / "resources" / "icons" / "krona.ico"),
-)
-
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name="Krona",
-)
+_canonical = None
+for _candidate in (Path(SPECPATH).resolve(), *Path(SPECPATH).resolve().parents):
+    _path = _candidate / "packaging" / "plugins" / "Krona.spec"
+    if _path.is_file():
+        _canonical = _path
+        break
+if _canonical is None:
+    raise SystemExit("Canonical spec packaging/plugins/Krona.spec was not found")
+exec(compile(_canonical.read_text(encoding="utf-8"), str(_canonical), "exec"))

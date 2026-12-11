@@ -13,7 +13,7 @@
 #endif
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.10.0"
+  #define MyAppVersion "0.10.1"
 #endif
 
 #ifndef MyAppPublisher
@@ -21,11 +21,11 @@
 #endif
 
 #ifndef MyAppExeName
-  #define MyAppExeName "Contour.exe"
+  #define MyAppExeName "Contour-" + MyAppVersion + ".exe"
 #endif
 
 #ifndef MyAppDistDir
-  #define MyAppDistDir ProjectDir + "\dist\Contour"
+  #define MyAppDistDir ProjectDir + "\dist\Contour-" + MyAppVersion
 #endif
 
 #ifndef MyAppOutputDir
@@ -69,6 +69,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[InstallDelete]
+Type: files; Name: "{app}\Contour.exe"
 
 [Files]
 Source: "{#MyAppDistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

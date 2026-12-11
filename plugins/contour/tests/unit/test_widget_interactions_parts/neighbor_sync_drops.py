@@ -1,5 +1,6 @@
 """test_widget_interactions: test neighbor sync drops."""
 from __future__ import annotations
+
 import numpy as np
 
 
@@ -11,7 +12,6 @@ class NeighborSyncDropsMixin:
         self.widget._workspace._current_image_path = paths[4]
         self.widget.polygon_editor.set_image(np.zeros((12, 12), dtype=np.uint8))
         self.widget.neighbor_columns_spin.setValue(3)
-        self.widget.neighbor_max_grid_spin.setValue(3)
         self.widget.show_neighbor_frames_checkbox.setChecked(True)
         self.widget._neighbor_sync_image_path = "previous.png"
         self.widget._neighbor_queued_paths = {"previous_neighbor.png"}
@@ -43,7 +43,7 @@ class NeighborSyncDropsMixin:
         self.assertEqual(self.widget._neighbor_queued_paths, set())
         self.assertEqual(applied, [0])
 
-    def test_neighbor_grid_size_controls_displayed_neighbor_ring_count(self) -> None:
+    def test_legacy_neighbor_grid_size_does_not_limit_the_field(self) -> None:
         paths = [f"frame_{index:02d}.png" for index in range(49)]
         self.widget._set_image_list_paths(paths)
         self.widget._workspace._image_paths = paths
@@ -53,10 +53,8 @@ class NeighborSyncDropsMixin:
         self.widget.neighbor_columns_spin.setValue(7)
         self.widget.show_neighbor_frames_checkbox.setChecked(True)
 
-        self.widget.neighbor_max_grid_spin.setValue(3)
         self.widget._sync_neighbor_frames()
-        self.assertEqual(len(self.widget.polygon_editor._editor_scene._neighbor_frame_items), 8)
+        self.assertEqual(len(self.widget._neighbor_frame_specs), 48)
 
-        self.widget.neighbor_max_grid_spin.setValue(5)
         self.widget._sync_neighbor_frames()
-        self.assertEqual(len(self.widget.polygon_editor._editor_scene._neighbor_frame_items), 24)
+        self.assertEqual(len(self.widget._neighbor_frame_specs), 48)

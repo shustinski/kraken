@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from uuid import uuid4
 from kraken_core.frame_matrix import profiling
 from kraken_manager.domain.layer_board import next_cif_representation_name
-from kraken_manager.domain.project import RepresentationKind, RepresentationPurpose
+from kraken_manager.domain.project import RepresentationKind, RepresentationPurpose, primary_cif
 
 
 class SubmitAgentActionMixin:
@@ -16,6 +16,7 @@ class SubmitAgentActionMixin:
         capability: str,
         parameters: Mapping[str, object],
         coordinates: tuple[tuple[int, int], ...] | None = None,
+        project_id: str | None = None,
     ):
         profile = profiling.begin_region("plugin_launch", label=capability)
         submitted = False
@@ -27,6 +28,7 @@ class SubmitAgentActionMixin:
                 parameters=parameters,
                 coordinates=coordinates,
                 profile=profile,
+                project_id=project_id,
             )
             submitted = True
             return result
@@ -43,11 +45,11 @@ class SubmitAgentActionMixin:
         parameters: Mapping[str, object],
         coordinates: tuple[tuple[int, int], ...] | None,
         profile: profiling.ProfileSession | None,
+        project_id: str | None = None,
     ):
         from kraken_hub.presentation.qt.manager_app import AgentPluginGateway
-        workspace = self._workspace
-        project = self.service.get_project(self._project_id)
-        if workspace is None or project is None or not source_representation_id:
+        project = self.service.get_project(project_id or self._project_id)
+        if project is None or not source_representation_id:
             raise ValueError("Не выбраны исходные изображения")
         is_remote = bool(
             getattr(self.service, "is_remote_project", lambda _value: False)(project.id)
@@ -69,18 +71,10 @@ class SubmitAgentActionMixin:
             if capability not in capabilities:
                 raise ValueError(f"Установленные плагины не поддерживают {capability}")
         if coordinates is None:
-            coordinates = workspace.matrix_view.selected_coordinates(
-                maximum=self.service.profile.capabilities.max_frames
+            coordinates = tuple(
+                (cell.x, cell.y)
+                for cell in self.service.frame_cells(project.id, layer_id, source_representation_id)
             )
-            if not coordinates:
-                coordinates = tuple(
-                    (cell.x, cell.y)
-                    for cell in self.service.frame_cells(
-                        project.id,
-                        layer_id,
-                        source_representation_id,
-                    )
-                )
         if not coordinates:
             raise ValueError("В выбранном слое нет изображений для запуска задания")
         if profile is not None:
@@ -90,12 +84,13 @@ class SubmitAgentActionMixin:
                 project.id, layer_id, kind=RepresentationKind.VECTOR,
                 source_image_representation_id=source_representation_id,
             )
-            selected_id = str(workspace.vector_representation_combo.currentData() or "")
-            selected = next((item for item in vectors if str(item.id) == selected_id), None)
-            if selected is None and len(vectors) == 1:
-                selected = vectors[0]
-            if selected is None and vectors:
-                raise ValueError("Выберите векторное представление для подготовки выборки")
+            selected_id = str(parameters.get("vector_representation_id") or "")
+            if selected_id:
+                selected = next((item for item in vectors if str(item.id) == selected_id), None)
+                if selected is None:
+                    raise ValueError("Выбранное векторное представление больше не доступно")
+            else:
+                selected = primary_cif(vectors)
             if selected is not None:
                 parameters = {**parameters, "vector_representation_id": str(selected.id)}
         coordinate_by_frame = {

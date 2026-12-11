@@ -1,7 +1,11 @@
 """test_widget_interactions: test paste refreshes emits."""
 from __future__ import annotations
+
 from unittest.mock import patch
+
 from PyQt6.QtCore import QPointF
+from test_widget_interactions_parts.oversampled_rectangle_polygon import _rectangle_polygon
+
 from contour.application.processing import (
     DisplaySettings,
 )
@@ -10,8 +14,6 @@ from contour.graphics_items import EditablePolygonItem
 from contour.graphics_view import (
     PolygonEditorScene,
 )
-
-from test_widget_interactions_parts.oversampled_rectangle_polygon import _rectangle_polygon
 
 
 class PasteRefreshesEmitsMixin:
@@ -88,11 +90,12 @@ class PasteRefreshesEmitsMixin:
         self.assertTrue(scene.delete_via_at(QPointF(15.0, 15.0)))
         self.assertEqual([polygon.id for polygon in scene.get_polygons()], [2])
 
-    def test_manual_via_uses_configured_color_and_recognized_via_keeps_score_color(self) -> None:
+    def test_manual_and_recognized_vias_use_configured_contact_color(self) -> None:
         scene = PolygonEditorScene()
         scene.set_display_settings(
             DisplaySettings(
-                external_color="#7C3AED",
+                external_color="#28C76F",
+                via_color="#7C3AED",
                 via_selection_color="#FACC15",
             )
         )
@@ -107,7 +110,7 @@ class PasteRefreshesEmitsMixin:
         scene.set_polygons([manual, automatic])
 
         self.assertEqual(scene._polygon_items[1].pen().color().name().lower(), "#7c3aed")
-        self.assertNotEqual(scene._polygon_items[2].pen().color().name().lower(), "#7c3aed")
+        self.assertEqual(scene._polygon_items[2].pen().color().name().lower(), "#7c3aed")
         scene.select_polygon(1)
         self.assertEqual(scene._polygon_items[1].pen().color().name().lower(), "#facc15")
 

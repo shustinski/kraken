@@ -199,5 +199,6 @@ class CreateReviewBatchMixin:
             },
             idempotency_key=idempotency_key,
             if_match=layer.revision,
+            timeout=600,
         )
         return decode_model(ReviewBatch, payload)

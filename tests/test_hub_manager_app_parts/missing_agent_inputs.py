@@ -22,8 +22,8 @@ def test_missing_agent_inputs_are_prepared_in_background_and_retried(qapp) -> No
             return project
 
         @staticmethod
-        def frame_cells(*_args):
-            return tuple(prepared_cells)
+        def source_frame_counts(*_args):
+            return len(prepared_cells), None
 
         @staticmethod
         def get_layer(_project_id, _layer_id, **_kwargs):
@@ -93,8 +93,8 @@ def test_image_preparation_dialog_writes_a_client_profile(qapp, tmp_path, monkey
             return project
 
         @staticmethod
-        def frame_cells(*_args):
-            return tuple(prepared_cells)
+        def source_frame_counts(*_args):
+            return len(prepared_cells), None
 
         @staticmethod
         def get_layer(_project_id, _layer_id, **_kwargs):
@@ -154,10 +154,10 @@ def test_partial_binary_result_is_ready_without_directory_import(qapp) -> None:
     controller.session = SimpleNamespace(principal=object())
     controller.service = SimpleNamespace(
         get_project=lambda _: project,
-        frame_cells=lambda *_: (SimpleNamespace(x=1, y=1),),
+        source_frame_counts=lambda *_: (1, 2),
         layer_file_binding=lambda *_: SimpleNamespace(frame_positions=((1, 1), (1, 2))),
-        list_layers=lambda *_: (layer,),
-        list_representations=lambda *_: (binary,),
+        get_layer=lambda *_: layer,
+        get_representation=lambda *_, **kw: binary,
         materialize_representation_inputs=lambda **_: pytest.fail("Binary result was imported as a source directory"),
     )
     controller._error = pytest.fail
@@ -180,9 +180,9 @@ def test_unpublished_binary_result_reports_missing_frames(qapp) -> None:
     controller.session = SimpleNamespace(principal=object())
     controller.service = SimpleNamespace(
         get_project=lambda _: project,
-        frame_cells=lambda *_: (),
-        list_layers=lambda *_: (layer,),
-        list_representations=lambda *_: (binary,),
+        source_frame_counts=lambda *_: (0, 2),
+        get_layer=lambda *_: layer,
+        get_representation=lambda *_, **kw: binary,
         materialize_representation_inputs=lambda **_: pytest.fail("Binary result was imported as a source directory"),
     )
     controller._error = errors.append

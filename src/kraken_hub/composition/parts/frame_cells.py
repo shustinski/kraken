@@ -22,6 +22,11 @@ class FrameCellsMixin:
             return None, {}
         return representation, projection.selected_frame_versions(project_id, layer_id, representation_id, coordinates)
 
+    def source_frame_counts(self, project_id, layer_id, representation_id) -> tuple[int, int | None]:
+        count = self.representation_frame_count(project_id, layer_id, representation_id)
+        binding = self.layer_file_binding(project_id, layer_id)
+        return count, None if binding is None else len(binding.frame_positions)
+
     def representation_frame_count(self, project_id, layer_id, representation_id):
         return self._projection(project_id).representation_frame_count(project_id, layer_id, representation_id)
 

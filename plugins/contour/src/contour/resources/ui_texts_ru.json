@@ -461,7 +461,6 @@
     "manual_save_transition_blocked_text": "Сохранение не выполнено; переход отменён, данные не потеряны.",
     "manual_save_transition_blocked_title": "Не удалось сохранить",
     "neighbor_columns_label": "Кадров в строке",
-    "neighbor_max_grid_label": "Макс. сетка",
     "neighbor_opacity_label": "Прозрачность соседей",
     "neighbor_overlap_label": "Пересечение кадров",
     "noisy_traces_via_preset_button": "Пресет: яркие контакты на дорожках",

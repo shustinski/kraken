@@ -1,9 +1,11 @@
 """test_widget_interactions: test extra layer row."""
 from __future__ import annotations
+
 import os
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+
 import cv2
 import numpy as np
 from PyQt6.QtWidgets import (
@@ -12,12 +14,12 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSpinBox,
 )
+from test_widget_interactions_parts.oversampled_rectangle_polygon import _rectangle_polygon
+
 import contour.widget as widget_module
 from contour.application.processing import (
     ImageProcessingState,
 )
-
-from test_widget_interactions_parts.oversampled_rectangle_polygon import _rectangle_polygon
 
 
 class ExtraLayerRowMixin:
@@ -156,17 +158,7 @@ class ExtraLayerRowMixin:
             self.widget._center_editor_on_current_main_image(force=False)
         center_mock.assert_not_called()
 
-        self.widget.neighbor_max_grid_spin.setValue(7)
-        self.widget.polygon_editor.resetTransform()
-        self.widget.polygon_editor.scale(1.0, 1.0)
-
-        self.assertEqual(self.widget._neighbor_grid_size(), 7)
-
-        self.widget.polygon_editor.resetTransform()
-        self.widget.polygon_editor.scale(0.2, 0.2)
-        self.widget.neighbor_max_grid_spin.setValue(5)
-
-        self.assertEqual(self.widget._neighbor_grid_size(), 5)
+        self.assertFalse(hasattr(self.widget, "neighbor_max_grid_spin"))
 
     def test_frame_matrix_load_suppresses_deferred_editor_centering(self) -> None:
         path = str(Path(r"d:\frames\frame_002.png"))

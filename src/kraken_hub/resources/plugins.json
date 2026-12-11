@@ -57,7 +57,7 @@
       "id": "contour",
       "display_name": "Contour",
       "description": "Polygon extraction and editing.",
-      "version": "0.9.11",
+      "version": "0.10.0",
       "protocol_version": "1.0",
       "enabled": true,
       "platforms": ["windows", "linux"],

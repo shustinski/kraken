@@ -1,15 +1,8 @@
 """retranslate_ui section 3."""
 from __future__ import annotations
-from PyQt6.QtCore import QSignalBlocker
-from .....vision.metal_recovery.strategy_registry import strategy_spec
+
 from contour.ui.bright_via_i18n import retranslate_bright_via_panel
-from contour.ui.i18n_content import PIPELINE_CONTROL_TOOLTIPS, _localized_text
-from contour.ui.metal_debug_i18n import retranslate_metal_debug_visual_combo
-from contour.ui.metal_strategy_i18n import strategy_name
-from contour.ui.retranslate_parts.retranslate_strategy_parameter_pages import (
-    _retranslate_strategy_parameter_pages,
-    _set_form_label,
-)
+
 
 def _retranslate_ui_section_3(self, tooltip_key, widget):
     if getattr(self, "via_min_edge_coverage_label_widget", None) is not None:
@@ -240,10 +233,6 @@ def _retranslate_ui_section_3(self, tooltip_key, widget):
     if self.neighbor_columns_label_widget is not None:
         self.neighbor_columns_label_widget.setText(
             self._tr("neighbor_columns_label", "Кадров в строке" if self._ui_language == "ru" else "Frames per row")
-        )
-    if self.neighbor_max_grid_label_widget is not None:
-        self.neighbor_max_grid_label_widget.setText(
-            self._tr("neighbor_max_grid_label", "Макс. сетка" if self._ui_language == "ru" else "Grid size")
         )
     if self.neighbor_opacity_label_widget is not None:
         self.neighbor_opacity_label_widget.setText(

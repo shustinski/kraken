@@ -82,7 +82,7 @@ class MutateReviewBatchMixin:
         batch_id: str,
         destination: str,
         context: CommandContext,
-        *, work_reference=None,
+        *, work_reference=None, progress=None,
     ) -> dict[str, Any]:
         if self._export_review_package is None:
             raise ConflictError("Server review-package signing is not configured")
@@ -110,6 +110,7 @@ class MutateReviewBatchMixin:
                     include_images=True,
                 ),
                 **scoped_kwargs,
+                **({"progress": progress} if progress else {}),
             )
             from kraken_server.review_archive import sync_review_archive
 

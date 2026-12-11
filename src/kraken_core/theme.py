@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QAction, QActionGroup
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QPalette
 from PyQt6.QtWidgets import QApplication, QMainWindow, QMenu
 
 from .styles import load_shared_stylesheet
@@ -76,6 +76,33 @@ def shared_theme_stylesheet(theme: str | None) -> str:
     return load_shared_stylesheet(THEME_STYLESHEETS[active_theme(theme)])
 
 
+def theme_palette(theme: str | None) -> QPalette:
+    """Keep palette-based controls consistent with the shared stylesheets."""
+    dark = active_theme(theme) == THEME_DARK
+    palette = QPalette()
+    colors = {
+        QPalette.ColorRole.Window: ("#10161d", "#ffffff"),
+        QPalette.ColorRole.Base: ("#0f151c", "#ffffff"),
+        QPalette.ColorRole.AlternateBase: ("#18222d", "#f3f6fb"),
+        QPalette.ColorRole.Button: ("#18222d", "#f3f6fb"),
+        QPalette.ColorRole.WindowText: ("#e8edf3", "#212121"),
+        QPalette.ColorRole.Text: ("#e8edf3", "#212121"),
+        QPalette.ColorRole.ButtonText: ("#e8edf3", "#212121"),
+        QPalette.ColorRole.PlaceholderText: ("#91a3b8", "#65758b"),
+        QPalette.ColorRole.Mid: ("#2a3a4d", "#d7e0eb"),
+        QPalette.ColorRole.Midlight: ("#243142", "#e8edf3"),
+        QPalette.ColorRole.Highlight: ("#2374e8", "#2374e8"),
+        QPalette.ColorRole.HighlightedText: ("#ffffff", "#ffffff"),
+        QPalette.ColorRole.ToolTipBase: ("#18222d", "#ffffff"),
+        QPalette.ColorRole.ToolTipText: ("#e8edf3", "#212121"),
+    }
+    for role, values in colors.items():
+        palette.setColor(role, QColor(values[0 if dark else 1]))
+    for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#6f7f91" if dark else "#7c8a99"))
+    return palette
+
+
 def apply_app_theme(theme: str | None, app: QApplication | None = None) -> str:
     normalized = normalize_theme(theme)
     target = app or QApplication.instance()
@@ -83,10 +110,12 @@ def apply_app_theme(theme: str | None, app: QApplication | None = None) -> str:
         target.setProperty("krakenTheme", normalized)
         if not target.property("krakenThemeListener"):
             target.styleHints().colorSchemeChanged.connect(
-                lambda _scheme: apply_app_theme(THEME_SYSTEM, target)
-                if target.property("krakenTheme") == THEME_SYSTEM else None
+                lambda _scheme: (
+                    apply_app_theme(THEME_SYSTEM, target) if target.property("krakenTheme") == THEME_SYSTEM else None
+                )
             )
             target.setProperty("krakenThemeListener", True)
+        target.setPalette(theme_palette(normalized))
         target.setStyleSheet(shared_theme_stylesheet(normalized))
         for widget in target.allWidgets():
             refresh = getattr(widget, "apply_kraken_scene_theme", None)

@@ -434,11 +434,14 @@ class WorkPlan:
     template_applications: tuple[AppliedPlanTemplate, ...] = ()
     workflow: WorkTransitionPolicy = WorkTransitionPolicy()
     item_redirects: tuple[WorkItemRedirect, ...] = ()
+    deleted: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _uuid(self.id))
         object.__setattr__(self, "project_id", _uuid(self.project_id))
         object.__setattr__(self, "title", require_non_empty(self.title, field="plan.title"))
+        if type(self.deleted) is not bool:
+            raise DomainValidationError("plan.deleted must be a boolean")
         object.__setattr__(self, "state", WorkPlanState(self.state))
         if not isinstance(self.workflow, WorkTransitionPolicy):
             raise DomainValidationError("Некорректные правила переходов плана")
@@ -546,12 +549,21 @@ class WorkPlan:
         _integer(expected_revision, "expected_revision")
         if expected_revision != self.revision:
             raise PlanRevisionConflict(f"expected revision {expected_revision}, found {self.revision}")
+        if self.deleted:
+            raise InvalidStateTransition("deleted plans cannot be changed")
         if not allow_terminal and self.state in {WorkPlanState.COMPLETED, WorkPlanState.CANCELLED}:
             raise InvalidStateTransition("terminal plans cannot be changed")
         now = as_utc(at or utc_now())
         if now < self.updated_at:
             raise DomainValidationError("plan time cannot move backwards")
         return replace(self, revision=self.revision + 1, updated_at=now, **changes)
+
+    def delete(self, *, expected_revision: int, at: datetime | None = None) -> WorkPlan:
+        if any(item.work_order_ids or item.plugin_job_ids for item in self.items) and self.state not in {
+            WorkPlanState.COMPLETED, WorkPlanState.CANCELLED,
+        }:
+            raise DomainValidationError("Сначала завершите или отмените план с выданными заданиями")
+        return self._change(expected_revision, at, allow_terminal=True, deleted=True)
 
     def add_item(self, item: WorkItem, *, expected_revision: int, at: datetime | None = None) -> WorkPlan:
         if item.state is not WorkItemState.PLANNED:

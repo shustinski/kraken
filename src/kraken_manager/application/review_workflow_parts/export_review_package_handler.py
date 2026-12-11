@@ -48,18 +48,18 @@ class ExportReviewPackageHandler(_ReviewPackagePlanner):
         self._prepare_readers = prepare_readers
 
     def __call__(self, command: ExportReviewPackageCommand, *, planned_issue: PlannedWorkIssue | None = None,
-                 performers=None) -> ReviewBatch:
+                 performers=None, progress=None) -> ReviewBatch:
         with self._uow_factory() as uow:
-            batch, plan, readers = self._load_export(uow, command, planned_issue, performers)
+            batch, plan, readers = self._load_export(uow, command, planned_issue, performers, progress)
             if plan is None or readers is None:
                 return batch
         if self._before_write is not None and batch.state is ReviewBatchState.DRAFT:
             self._before_write(batch)
         if self._prepare_readers is not None and batch.state is ReviewBatchState.DRAFT:
             readers = self._prepare_readers(batch, plan, readers)
-        self._writer.write(command.destination, plan.manifest, readers)
+        self._writer.write(command.destination, plan.manifest, readers, **({"progress": progress} if progress else {}))
         with self._uow_factory() as uow:
-            batch, current, _readers = self._load_export(uow, command, planned_issue, performers)
+            batch, current, _readers = self._load_export(uow, command, planned_issue, performers, progress)
             if current is None:
                 return batch
             now = plan.manifest.issued_at
@@ -106,7 +106,7 @@ class ExportReviewPackageHandler(_ReviewPackagePlanner):
             return issued
 
     def _load_export(
-        self, uow: UnitOfWork, command: ExportReviewPackageCommand, planned_issue=None, performers=None
+        self, uow: UnitOfWork, command: ExportReviewPackageCommand, planned_issue=None, performers=None, progress=None
     ) -> tuple[ReviewBatch, ReviewPackagePlan | None, dict[str, Callable[[], Iterator[bytes]]] | None]:
         batch = self._load_batch(
             uow,
@@ -142,7 +142,7 @@ class ExportReviewPackageHandler(_ReviewPackagePlanner):
             package_id=command.package_id,
             issued_by=command.context.actor.id,
             include_images=command.include_images,
-            issued_at=self._clock.now(),
+            issued_at=self._clock.now(), progress=progress,
         )
         if not plan.can_export:
             raise ConflictError("Review package preflight failed: " + "; ".join(plan.issues))

@@ -1,12 +1,19 @@
 """test_widget_interactions: via candidate overlay tests."""
 from __future__ import annotations
+
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QCheckBox,
 )
+from test_widget_interactions_parts.oversampled_rectangle_polygon import (
+    _app,
+    _rectangle_polygon,
+)
+
 import contour.widget_parts.processing_mixin as processing_mixin_module
 from contour.application.processing import (
     ContourDebugCandidate,
@@ -15,10 +22,6 @@ from contour.graphics_view import (
     PolygonEditorScene,
 )
 
-from test_widget_interactions_parts.oversampled_rectangle_polygon import (
-    _app,
-    _rectangle_polygon,
-)
 
 class ViaCandidateOverlayTests(unittest.TestCase):
     @classmethod
@@ -53,7 +56,7 @@ class ViaCandidateOverlayTests(unittest.TestCase):
         self.assertIs(scene._debug_candidate_items[0], original_item)
         self.assertEqual(scene._recycled_debug_candidate_items, [])
 
-    def test_via_color_changes_from_red_to_green_with_score(self) -> None:
+    def test_via_color_preference_is_independent_of_recognition_score(self) -> None:
         scene = PolygonEditorScene()
         low = _rectangle_polygon(2, 2, 10, 10)
         low.id = 1
@@ -68,8 +71,8 @@ class ViaCandidateOverlayTests(unittest.TestCase):
 
         low_color = scene._polygon_items[1].pen().color()
         high_color = scene._polygon_items[2].pen().color()
-        self.assertGreater(low_color.red(), low_color.green())
-        self.assertGreater(high_color.green(), high_color.red())
+        self.assertEqual(low_color.name(), "#facc15")
+        self.assertEqual(high_color.name(), "#facc15")
 
     def test_show_rejected_checkbox_controls_candidate_overlay(self) -> None:
         editor = MagicMock()

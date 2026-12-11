@@ -90,7 +90,8 @@ def authorize_planned_issue(
         ):
             raise ConflictError("Кадры из этой карточки уже выданы")
     if (
-        item.archived
+        plan.deleted
+        or item.archived
         or item.state not in {WorkItemState.PLANNED, WorkItemState.RUNNING}
         or plan.state in {WorkPlanState.COMPLETED, WorkPlanState.CANCELLED}
     ):

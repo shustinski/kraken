@@ -11,7 +11,7 @@ from kraken_hub.presentation.qt.parts.layer_board_actions import LayerBoardActio
 from kraken_manager.domain.project import RepresentationKind
 
 
-def test_board_vector_issue_selects_its_source_image_before_vector():
+def test_board_vector_issue_passes_source_without_changing_main_selection():
     class Combo:
         def __init__(self, ids, selected):
             self.ids = ids
@@ -48,9 +48,12 @@ def test_board_vector_issue_selects_its_source_image_before_vector():
     controller._issue_selected_board_work(
         "layer", (SimpleNamespace(kind="vector", representation_id="source-cif"),)
     )
-    assert workspace.image_representation_combo.currentData() == "source"
-    assert workspace.vector_representation_combo.currentData() == "source-cif"
-    assert controller.issued == {"preset_kind": "vector_review", "layer_id": "layer"}
+    assert workspace.image_representation_combo.currentData() == "binary"
+    assert workspace.vector_representation_combo.currentData() == "binary-cif"
+    assert controller.issued == {
+        "preset_kind": "vector_review", "layer_id": "layer",
+        "image_representation_id": "source", "vector_representation_id": "source-cif",
+    }
 
 
 @pytest.mark.parametrize("workspace_mode", [False, True])

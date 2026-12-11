@@ -132,9 +132,10 @@ def test_server_publication_is_imported_after_restart_without_rerunning_plugin(p
     monkeypatch.setattr(worker, "_heartbeat", lambda *args: None)
     calls = []
 
-    def request(method, path, payload):
+    def request(method, path, payload, *, timeout=30):
         calls.append(path)
         assert path.endswith("/complete")
+        assert timeout == 600
         return {"state": "completed"}
 
     monkeypatch.setattr(worker, "_request", request)
@@ -225,15 +226,16 @@ def test_executor_crash_report_preserves_final_publication_under_current_claim(p
     assert queue.finish(job_id, identity, failed=False, import_result=lambda: "imported") == "imported"
 
 
-def test_pool_import_transport_outage_leaves_result_reclaimable(persisted_queue, tmp_path, monkeypatch):
+@pytest.mark.parametrize("compute_host_id", [None, "host"])
+def test_pool_import_transport_outage_leaves_result_reclaimable(persisted_queue, tmp_path, monkeypatch, compute_host_id):
     import urllib.error
 
     _, _, job_id, _ = persisted_queue
     worker = ServerAgentWorker(server_url="http://127.0.0.1", token="test", data_dir=tmp_path / "agent",
-                               registry=PluginRegistry(), compute_host_id="host")
+                               registry=PluginRegistry(), compute_host_id=compute_host_id)
     monkeypatch.setattr(worker, "_heartbeat", lambda *args: None)
     calls = []
-    def unavailable(method, path, payload):
+    def unavailable(method, path, payload, *, timeout=30):
         calls.append(path)
         raise urllib.error.URLError("link down")
     monkeypatch.setattr(worker, "_request", unavailable)

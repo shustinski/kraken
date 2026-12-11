@@ -101,6 +101,7 @@ class IssueWorkMixin:
         transport: str | None = None,
         companion_representations: tuple[tuple[str, str], ...] | None = None,
         work_reference: WorkReference | None = None,
+        progress=None,
     ) -> WorkOrder:
         project = self.get_project(project_id)
         if project is None:
@@ -156,7 +157,7 @@ class IssueWorkMixin:
                 destination_parent=None if destination_parent is None else Path(destination_parent),
                 idempotency_key=idempotency_key,
                 companion_representations=companion_representations,
-                planned_issue=planned, issue_command=issue_command,
+                planned_issue=planned, issue_command=issue_command, progress=progress,
             )
         if work_kind is not WorkKind.TRAIN:
             image = self.get_representation(project.id, image_representation_id, layer_id=layer.id)
@@ -463,6 +464,7 @@ class IssueWorkMixin:
                 if manifest.batch_id != batch.id or manifest.package_id != batch.id:
                     raise ValueError("В каталоге находится другой пакет проверки")
         issued = self.export_review_batch(
+            progress=kwargs.get("progress"),
             principal=kwargs["principal"],
             batch=batch,
             destination=destination,
@@ -493,7 +495,7 @@ class IssueWorkMixin:
                 selection=selection,
                 active_version=active_version,
                 read_bytes=read_bytes,
-                resume=planned is not None,
+                resume=planned is not None, progress=kwargs.get("progress"),
             )
         order = WorkOrder.create(
             project_id=project.id,

@@ -6,6 +6,7 @@ from dataclasses import asdict, is_dataclass
 from enum import Enum
 from pathlib import Path
 from PyQt6.QtCore import QObject, pyqtSignal
+from kraken_manager.infrastructure.workspace_files import count_regular_files as _count_regular_files
 from kraken_manager.domain.file_change_history import events_for_file_change_history
 from kraken_manager.presentation.qt import (
     ObjectHistoryEntry,
@@ -176,27 +177,3 @@ def _creator(events) -> tuple[str, str]:
     recorded_at = getattr(event, "recorded_at", None)
     return actor, "—" if recorded_at is None else recorded_at.isoformat()
 
-def _count_regular_files(paths) -> int | None:
-    candidates = [Path(str(value)) for value in paths if str(value or "").strip()]
-    if not candidates:
-        return None
-    seen: set[str] = set()
-    accessible = False
-    for candidate in candidates:
-        try:
-            if candidate.is_file():
-                accessible = True
-                seen.add(str(candidate.resolve()).casefold())
-                continue
-            if not candidate.is_dir():
-                continue
-            accessible = True
-            for path in candidate.rglob("*"):
-                try:
-                    if path.is_file():
-                        seen.add(str(path.resolve()).casefold())
-                except OSError:
-                    continue
-        except OSError:
-            continue
-    return len(seen) if accessible else None

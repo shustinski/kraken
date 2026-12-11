@@ -351,6 +351,7 @@ class ContourKrakenSession:
     def attach_return_action(self, window: object) -> None:
         """Install an explicit UI callback without coupling to project storage."""
 
+        from PyQt6.QtCore import QTimer
         from PyQt6.QtGui import QAction, QKeySequence
         from PyQt6.QtWidgets import QMainWindow, QMenu, QMessageBox
 
@@ -362,22 +363,45 @@ class ContourKrakenSession:
         if self.manifest.operation == PluginOperation.VECTORIZE_FRAMES.value and batch_progress is not None:
             progress_path = self.staging_root / "progress.json"
             last_progress_write = 0.0
+            pending_progress: tuple[int, int] | None = None
+            retry_progress = QTimer(window)
+            retry_progress.setSingleShot(True)
+
+            def write_progress() -> None:
+                nonlocal pending_progress
+                if pending_progress is None:
+                    return
+                completed, total = pending_progress
+                try:
+                    _atomic_write(
+                        progress_path,
+                        json.dumps({
+                            "job_id": self.manifest.job_id,
+                            "completed": completed,
+                            "total": total,
+                            "fraction": completed / total if total else 0.0,
+                        }),
+                    )
+                except PermissionError:
+                    # The Agent can briefly hold the old file open on Windows.
+                    # Retry the latest snapshot without sleeping in the Qt slot.
+                    if not retry_progress.isActive():
+                        _LOGGER.warning("Progress file is busy; retrying publication: %s", progress_path)
+                    retry_progress.start(500)
+                    return
+                pending_progress = None
+                retry_progress.stop()
+
+            retry_progress.timeout.connect(write_progress)
 
             def publish_batch_progress(completed: int, total: int) -> None:
-                nonlocal last_progress_write
+                nonlocal last_progress_write, pending_progress
+                pending_progress = completed, total
                 now = monotonic()
                 if completed < total and now - last_progress_write < 0.5:
                     return
                 last_progress_write = now
-                _atomic_write(
-                    progress_path,
-                    json.dumps({
-                        "job_id": self.manifest.job_id,
-                        "completed": completed,
-                        "total": total,
-                        "fraction": completed / total if total else 0.0,
-                    }),
-                )
+                write_progress()
 
             batch_progress.connect(publish_batch_progress)
             batch_finished = getattr(window._widget, "batchFinished", None)
@@ -500,11 +524,6 @@ class ContourKrakenSession:
                 _LOGGER.exception("Failed to return the interactive result to Kraken")
                 QMessageBox.critical(window, "Kraken", f"Не удалось вернуть результат:\n{exc}")
                 return
-            QMessageBox.information(
-                window,
-                "Kraken",
-                "Результат записан. Contour можно закрыть.",
-            )
             window.close()
 
         action.triggered.connect(return_results)

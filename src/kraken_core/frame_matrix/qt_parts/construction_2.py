@@ -114,10 +114,10 @@ class Construction2Mixin:
         if self._viewport_cancellation is not None:
             self._viewport_cancellation.cancel()
         if data_source is not self._data_source:
+            self._abandon_background_work()
             self._clear_decoded_thumbnails()
             self._cell_thumbnail_keys.clear()
             self._mosaic_images.clear()
-            self._mosaic_futures.clear()
             self.clear_cells()
         self._pending_assets.clear()
         self._mosaic_requested.clear()
@@ -186,12 +186,12 @@ class Construction2Mixin:
         ):
             self.set_matrix_size(session.width, session.height, session.orientation)
         if not same_content:
+            self._abandon_background_work()
             self._zoom_raster = None
             self._raster_pages.reset()
             self.clear_cells()
             self._cell_thumbnail_keys.clear()
             self._mosaic_images.clear()
-            self._mosaic_futures.clear()
         if self._thumbnail_cache is not None and not same_project:
             self._thumbnail_cache.close()
             self._thumbnail_cache = None
@@ -215,6 +215,19 @@ class Construction2Mixin:
 
     def session(self) -> MatrixSession | None:
         return self._matrix_session
+
+    def _abandon_background_work(self) -> None:
+        """Drop queued tile work of the previous content.
+
+        Sources resolve their layer when a request runs, so a request queued for
+        the previous content would otherwise fetch the new content and cache it
+        under the previous content's key.
+        """
+
+        if self._thumbnail_cache is not None:
+            self._thumbnail_cache.change_generation()
+        self._mosaic_futures.clear()
+        self._reset_mosaic_retry()
 
     def register_layer_renderer(self, renderer: MatrixLayerRenderer) -> None:
         if renderer not in self._renderers:

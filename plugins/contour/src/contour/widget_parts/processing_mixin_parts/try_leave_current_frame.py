@@ -1,7 +1,9 @@
 """processing_mixin: try leave current frame."""
 from __future__ import annotations
+
 import json
 from typing import Any
+
 from contour.widget_parts._imports import (
     Path,
     QMessageBox,
@@ -178,6 +180,7 @@ class TryLeaveCurrentFrameMixin:
             defer_object_colors=True,
         )
         self._editor_polygons_signature = signature
+        QTimer.singleShot(0, self._review_mixed_frame)
         if self._frame_switch_profile_for_path(image_path) is None and hasattr(
             self.polygon_editor, "flush_deferred_object_colors"
         ):

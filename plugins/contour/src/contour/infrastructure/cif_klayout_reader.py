@@ -38,8 +38,9 @@ def klayout_cif_reader_enabled() -> bool:
     }
 
 
-def load_cif_primitives_klayout(path: str | Path) -> CifKLayoutLoadResult:
-    text = _read_cif_text(path)
+def load_cif_primitives_klayout(path: str | Path, *, text: str | None = None) -> CifKLayoutLoadResult:
+    if text is None:
+        text = _read_cif_text(path)
     stream = _CifTextStream(text)
     reader = _KLayoutCifReader(stream)
     return CifKLayoutLoadResult(

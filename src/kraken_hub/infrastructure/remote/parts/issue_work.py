@@ -123,6 +123,7 @@ class IssueWorkMixin:
         transport: str | None = None,
         companion_representations: tuple[tuple[str, str], ...] | None = None,
         work_reference: WorkReference | None = None,
+        progress=None,
     ) -> WorkOrder:
         prefix = (planned_work_path(work_reference, project_id, principal, self.auth.principal)
                   if work_reference is not None else None)
@@ -157,6 +158,7 @@ class IssueWorkMixin:
                 issue_path,
                 payload=body,
                 idempotency_key=idempotency_key,
+                **({"timeout": 600} if kind == "vector_review" else {}),
             )
             return decode_model(WorkOrder, payload)
 
@@ -165,7 +167,7 @@ class IssueWorkMixin:
             kind=kind, assignee_id=assignee_id, coordinates=coordinates, companions=companions,
             image_representation_id=image_representation_id, vector_representation_id=vector_representation_id,
             instructions=instructions, due_at=due_at, idempotency_key=idempotency_key,
-            work_reference=work_reference, transport=transport,
+            work_reference=work_reference, transport=transport, progress=progress,
         )
         if work_reference is None:
             return prepare(destination_parent)
@@ -206,7 +208,7 @@ class IssueWorkMixin:
     def _external_work(
         self, destination_parent, *, principal, project_id, layer_id, kind, assignee_id, coordinates,
         companions, image_representation_id, vector_representation_id, instructions, due_at, idempotency_key,
-        work_reference, transport,
+        work_reference, transport, progress=None,
     ):
         issue_path = f"/api/v1/projects/{project_id}/work-orders"
         project = self.get_project(project_id)
@@ -237,6 +239,7 @@ class IssueWorkMixin:
                 destination.rmdir()  # The signed-package exporter owns destination creation.
                 issued = self.export_review_batch(
                     principal=principal, batch=batch, destination=destination,
+                    **({"progress": progress} if progress is not None else {}),
                     idempotency_key=str(uuid4()) if work_reference else f"{idempotency_key}:export",
                     **({"work_reference": work_reference} if work_reference else {}),
                 )
@@ -252,7 +255,7 @@ class IssueWorkMixin:
                         companions=companions,
                         selection=issued.selection,
                         active_version=lambda series_id: self.active_artifact_version(project.id, series_id),
-                        read_bytes=read_bytes,
+                        read_bytes=read_bytes, progress=progress,
                     )
                 order = WorkOrder.create(
                     order_id=str(issued.id), project_id=project.id, layer_id=layer.id,

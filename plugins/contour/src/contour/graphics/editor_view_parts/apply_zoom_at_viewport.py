@@ -1,6 +1,8 @@
 """editor_view: apply zoom at viewport."""
 from __future__ import annotations
+
 from math import hypot
+
 from PyQt6.QtCore import (
     QEvent,
     QPoint,
@@ -11,23 +13,33 @@ from PyQt6.QtGui import (
     QResizeEvent,
 )
 from PyQt6.QtWidgets import QGraphicsView
+
+from contour.graphics.editor_view_parts.module_state import (
+    _MINIMAP_DRAWING_TOOLS,
+    _ZOOM_VECTOR_BATCH_THRESHOLD,
+)
 from contour.graphics.geometry import (
     _snap_to_45,
 )
 from contour.graphics.minimap_geometry import MINIMAP_VIEWPORT_MARGIN_PX
 from contour.graphics.tools import BrushMode
 from contour.graphics.viewport_navigation import (
+    MAX_ZOOM_FACTOR,
+    MIN_ZOOM_FACTOR,
     clamp_zoom_factor,
     viewport_scroll_correction_after_scale_reanchor,
 )
 
-from contour.graphics.editor_view_parts.module_state import (
-    _MINIMAP_DRAWING_TOOLS,
-    _ZOOM_VECTOR_BATCH_THRESHOLD,
-)
-
 
 class ApplyZoomAtViewportMixin:
+    def _clamp_editor_zoom(self, zoom: float) -> float:
+        field = getattr(self._editor_scene, "_neighbor_field_bounds", None)
+        if field is None or field.isEmpty():
+            return clamp_zoom_factor(zoom)
+        viewport = self._require_viewport().rect()
+        minimum = min(MIN_ZOOM_FACTOR, 0.25 * viewport.width() / field.width(), 0.25 * viewport.height() / field.height())
+        return min(MAX_ZOOM_FACTOR, max(1e-6, minimum, float(zoom)))
+
     def _enter_zoom_render_mode(self) -> None:
         self._editor_scene.begin_zoom_vector_render_mode(
             minimum_contacts=_ZOOM_VECTOR_BATCH_THRESHOLD,
@@ -44,7 +56,7 @@ class ApplyZoomAtViewportMixin:
 
     def _clamp_current_zoom_at_viewport_pixel(self, viewport_pixel: QPoint) -> None:
         current_zoom = self.zoom_factor()
-        target_zoom = clamp_zoom_factor(current_zoom)
+        target_zoom = self._clamp_editor_zoom(current_zoom)
         if abs(target_zoom - current_zoom) <= 1e-9:
             return
         self._apply_zoom_at_viewport_pixel(viewport_pixel, target_zoom / current_zoom)

@@ -25,6 +25,13 @@ from kraken_hub.infrastructure.remote.parts.extract_review_archive import (
 
 
 class RepresentationMixin:
+    def layer_file_summary(self, project_id, layer_id) -> dict[str, object] | None:
+        payload = self._call("GET", f"/api/v1/projects/{project_id}/layers/{layer_id}/files/summary")
+        summary = payload["binding"]
+        if summary is not None and not isinstance(summary, dict):
+            raise RemoteServerError("Server returned an invalid layer file summary")
+        return summary
+
     def plan_import_directory(self, *, project, directory, mode=None, regex=None, kind=None):
         from kraken_manager.application.imports import ImportMappingMode, ImportPlan
         from kraken_manager.infrastructure.filesystem._codec import decode_model
@@ -190,9 +197,15 @@ class RepresentationMixin:
             raise RemoteServerError("Импорт слоя отменён")
         from dataclasses import asdict
 
-        total = int(getattr(scan, "total_files", 0) or 0)
         if progress is not None:
-            progress(0, max(1, total), "Копирование на сервере…")
+            progress(0, 0, "Подготовка файлов на сервере…")
+
+        def report(done, count, label):
+            if cancelled is not None and cancelled.is_set():
+                raise RemoteServerError("Запрошена отмена импорта слоя")
+            if progress is not None:
+                progress(done, count, label)
+
         payload = self._call(
             "POST",
             f"/api/v1/projects/{project.id}/layers/import",
@@ -205,9 +218,8 @@ class RepresentationMixin:
             },
             idempotency_key=idempotency_key,
             timeout=600,
+            **({"accept": "application/x-ndjson", "progress": report} if progress is not None else {}),
         )
-        if progress is not None:
-            progress(max(1, total), max(1, total), "Готово")
         return _workspace_layer_result(self, project.id, payload)
 
     def rename_layer(

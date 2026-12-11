@@ -6,6 +6,11 @@ from typing import TYPE_CHECKING, cast
 if TYPE_CHECKING:
     from ..widget import PolygonExtractionWidget
 
+from PyQt6.QtCore import QRectF, QTimer
+from PyQt6.QtWidgets import QMessageBox
+
+from contour.graphics.tool_mode_logic import is_via_polygon
+
 from ..adapters.qt.object_validity import qt_object_is_valid, safe_viewport
 from ..ui.icon_set import icon_colors
 from ..ui.styles import toolbar_button_stylesheet
@@ -62,6 +67,89 @@ from .host_contract import WidgetMixinHost
 
 
 class WidgetUiHelpersMixin(WidgetMixinHost):
+    def _review_mixed_frame(self) -> None:
+        """Review mixed geometry without blocking navigation or discarding edits."""
+        if not self._editor_polygons_are_current_frame():
+            return
+        scene = self.polygon_editor._editor_scene
+        vias = frozenset(key for key, polygon in scene._polygons.items() if is_via_polygon(polygon))
+        contours = frozenset(scene._polygons.keys() - vias)
+        path = self._workspace.current_image_path
+        signature = (path, vias, contours)
+        previous = getattr(self, "_mixed_frame_prompt", None)
+        if signature == getattr(self, "_mixed_frame_review_signature", None):
+            return
+        self._mixed_frame_review_signature = signature
+        if previous is not None:
+            previous.close()
+        self._mixed_frame_prompt = None
+        scene.set_review_highlight(set())
+        self._update_editor_selection_status()
+        if not vias or not contours:
+            return
+        minority = vias if len(vias) < len(contours) else contours if len(contours) < len(vias) else set()
+        scene.set_review_highlight(minority)
+        def focus_minority() -> None:
+            if (
+                not minority or self._mixed_frame_prompt is not prompt
+                or self._workspace.current_image_path != path
+                or self._mixed_frame_review_signature != signature
+            ):
+                return
+            bounds = QRectF()
+            for polygon_id in minority:
+                item = scene._polygon_items.get(polygon_id)
+                if item is not None:
+                    bounds = bounds.united(item.sceneBoundingRect())
+            if not bounds.isEmpty():
+                self.polygon_editor.fitInView(bounds.adjusted(-40, -40, 40, 40), Qt.AspectRatioMode.KeepAspectRatio)
+
+        # The frame swap also schedules centering on the main raster. Focus
+        # after that callback so it cannot immediately undo the review focus.
+        QTimer.singleShot(0, focus_minority)
+        ru = self._ui_language == "ru"
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle("Смешанные объекты" if ru else "Mixed objects")
+        prompt.setText(
+            f"В кадре полигонов: {len(contours)}; контактов: {len(vias)}. Какой тип удалить?"
+            if ru
+            else f"Frame polygons: {len(contours)}; contacts: {len(vias)}. Which type should be removed?"
+        )
+        prompt.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel
+        )
+        prompt.button(QMessageBox.StandardButton.Yes).setText("Удалить контакты" if ru else "Delete contacts")
+        prompt.button(QMessageBox.StandardButton.No).setText("Удалить полигоны" if ru else "Delete polygons")
+        prompt.button(QMessageBox.StandardButton.Cancel).setText("Отмена" if ru else "Cancel")
+        choice = QMessageBox.StandardButton.Cancel
+        if minority:
+            choice = QMessageBox.StandardButton.Yes if minority == vias else QMessageBox.StandardButton.No
+        prompt.setDefaultButton(choice)
+        prompt.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        prompt.setModal(False)
+
+        def finished(result: int) -> None:
+            if self._mixed_frame_prompt is not prompt:
+                return
+            self._mixed_frame_prompt = None
+            if self._workspace.current_image_path != path or not self._editor_polygons_are_current_frame():
+                return
+            scene.set_review_highlight(set())
+            if result not in (QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No):
+                return
+            remove_vias = result == QMessageBox.StandardButton.Yes
+            remove_ids = [polygon.id for polygon in scene._polygons.values() if is_via_polygon(polygon) == remove_vias]
+            scene._push_polygon_layer_replacement(
+                remove_polygon_ids=remove_ids,
+                add_polygons=[],
+                description="Удалить контакты" if remove_vias else "Удалить полигоны",
+                run_postprocess=False,
+            )
+
+        prompt.finished.connect(finished)
+        self._mixed_frame_prompt = prompt
+        prompt.show()
+
     def _build_visual_panel(self) -> QWidget:
         return build_visual_panel(self)
 
@@ -297,6 +385,8 @@ class WidgetUiHelpersMixin(WidgetMixinHost):
     def _retranslate_ui(self) -> None:
         # This mixin runs only as part of the assembled widget built by the UI builders.
         retranslate_ui(cast("PolygonExtractionWidget", self))
+        if hasattr(self, "via_color_label_widget") and self.via_color_label_widget is not None:
+            self.via_color_label_widget.setText("Цвет контактов" if self._ui_language == "ru" else "Contact color")
 
     def _update_tool_button_texts(self) -> None:
         texts = {
@@ -440,10 +530,7 @@ class WidgetUiHelpersMixin(WidgetMixinHost):
         contact_count, polygon_count = self.polygon_editor.selected_object_counts()
         if self._ui_language == "ru":
             if contact_count and polygon_count:
-                text = (
-                    f"Выделено контактов: {contact_count}; "
-                    f"полигонов: {polygon_count}"
-                )
+                text = f"Выделено контактов: {contact_count}; полигонов: {polygon_count}"
             elif contact_count:
                 text = f"Выделено контактов: {contact_count}"
             elif polygon_count:
@@ -451,16 +538,22 @@ class WidgetUiHelpersMixin(WidgetMixinHost):
             else:
                 text = ""
         elif contact_count and polygon_count:
-            text = (
-                f"Selected contacts: {contact_count}; "
-                f"polygons: {polygon_count}"
-            )
+            text = f"Selected contacts: {contact_count}; polygons: {polygon_count}"
         elif contact_count:
             text = f"Selected contacts: {contact_count}"
         elif polygon_count:
             text = f"Selected polygons: {polygon_count}"
         else:
             text = ""
+        review = getattr(self, "_mixed_frame_review_signature", None)
+        if review and review[0] == self._workspace.current_image_path and review[1] and review[2]:
+            vias, contours = len(review[1]), len(review[2])
+            totals = (
+                f"Полигонов: {contours}; контактов: {vias}"
+                if self._ui_language == "ru"
+                else f"Polygons: {contours}; contacts: {vias}"
+            )
+            text = f"{totals}. {text}" if text else totals
         self.selectionStatusChanged.emit(text)
 
     def _retranslate_editor_mode_combos(self) -> None:
@@ -682,5 +775,3 @@ class WidgetUiHelpersMixin(WidgetMixinHost):
     def _update_color_button(self, button: QPushButton, color_value: str) -> None:
         button.setText(color_value)
         button.setStyleSheet(f"background-color: {color_value}; color: #111111;")
-
-

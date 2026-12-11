@@ -876,7 +876,7 @@ def test_detail_pan_reuses_only_current_visible_image_digests():
     assert len(service.reads) == 5
     assert updated.detail_tiles[2, 1] != second.detail_tiles[2, 1]
     assert (2, 1) not in updated.reused_detail_tiles
-    assert updated.source_revision == "2"
+    assert updated.source_revision != second.source_revision
     pan(20)
     revisited = pan(2)
     assert not service.reads

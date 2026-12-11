@@ -1,13 +1,18 @@
 """processing_mixin: queue neighbor frame load."""
 from __future__ import annotations
+
+from math import ceil, log2
 from typing import Any
-from ...adapters.qt.signal_connection import connect_queued
+
+from contour.infrastructure.profiling import thumbnail_full_function_usage_enabled
 from contour.widget_parts._imports import (
     Path,
     QTimer,
     ThumbnailLoadRunnable,
     WorkspaceLoadResult,
 )
+
+from ...adapters.qt.signal_connection import connect_queued
 
 
 class QueueNeighborFrameLoadMixin:
@@ -67,11 +72,12 @@ class QueueNeighborFrameLoadMixin:
         )
 
     def _neighbor_preview_max_dimension(self: Any) -> int:
-        state = self._workspace.current_state
-        if state is not None and state.source_image is not None:
-            height, width = state.source_image.shape[:2]
-            return max(128, min(512, int(min(width, height))))
-        return 256
+        editor = self.polygon_editor
+        rect = editor._editor_scene.main_image_rect()
+        screen_size = max(rect.width(), rect.height()) * editor.zoom_factor()
+        # Quantized previews avoid reloading on every wheel step. At whole-field
+        # zoom, thousands of frames use small previews rather than 512px each.
+        return max(1, min(512, 2 ** ceil(log2(max(1.0, screen_size)))))
 
     def _load_scene_source_image_cached(self: Any, image_path: str):
         from contour.widget_parts.processing_mixin import load_image_color
@@ -115,8 +121,12 @@ class QueueNeighborFrameLoadMixin:
         return None
 
     def _queue_neighbor_frame_load(self: Any, image_path: str) -> None:
+        if getattr(self, "_closing", False):
+            return
         normalized = str(Path(image_path))
         if normalized in getattr(self, "_neighbor_queued_paths", set()):
+            return
+        if normalized in getattr(self, "_neighbor_failed_paths", set()):
             return
         self._neighbor_queued_paths.add(normalized)
         try:
@@ -126,7 +136,11 @@ class QueueNeighborFrameLoadMixin:
                 normalized,
                 max_dim,
                 max_dim,
-                source_image_loader=self._load_scene_source_image_cached,
+                # Local files use the existing scaled decoder. Capture custom
+                # stream loaders directly; background work must not dereference
+                # this QWidget after it has closed.
+                source_image_loader=getattr(self, "_source_image_loader", None),
+                profile_functions=thumbnail_full_function_usage_enabled(),
             )
             connect_queued(
                 runnable.signals.result,
@@ -158,14 +172,21 @@ class QueueNeighborFrameLoadMixin:
         self._neighbor_queued_paths.discard(normalized)
         if not self._neighbor_sync_is_current():
             return
-        if not any(str(Path(path)) == normalized for *_offsets, path in getattr(self, "_neighbor_frame_specs", [])):
+        paths = getattr(self, "_neighbor_spec_paths", None)
+        if (normalized not in paths if paths is not None else not any(
+            path == normalized for *_offsets, path in getattr(self, "_neighbor_frame_specs", [])
+        )):
             return
         if qimage is None:
+            self.__dict__.setdefault("_neighbor_failed_paths", set()).add(normalized)
             return
         self._neighbor_image_cache[normalized] = qimage
         if hasattr(self._neighbor_image_cache, "move_to_end"):
             self._neighbor_image_cache.move_to_end(normalized)
-        cache_limit = max(1, int(getattr(self, "_neighbor_image_cache_limit", 96)))
+        cache_limit = max(
+            1, int(getattr(self, "_neighbor_image_cache_limit", 96)),
+            int(getattr(self, "_neighbor_visible_count", 0)),
+        )
         while len(self._neighbor_image_cache) > cache_limit:
             if hasattr(self._neighbor_image_cache, "move_to_end"):
                 evicted_path, _evicted_image = self._neighbor_image_cache.popitem(last=False)
@@ -181,6 +202,9 @@ class QueueNeighborFrameLoadMixin:
             self._schedule_neighbor_frame_apply(delay_ms=0)
 
     def _schedule_neighbor_frame_apply(self: Any, *, delay_ms: int = 0) -> None:
+        if getattr(self, "_closing", False):
+            return
+        self._neighbor_content_revision = getattr(self, "_neighbor_content_revision", 0) + 1
         if not self._neighbor_sync_is_current():
             return
         timer = getattr(self, "_neighbor_apply_timer", None)

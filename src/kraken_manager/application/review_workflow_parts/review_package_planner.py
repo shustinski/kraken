@@ -29,6 +29,7 @@ class _ReviewPackagePlanner(_ReviewHandler):
         issued_by,
         include_images: bool,
         issued_at,
+        progress=None,
     ) -> tuple[ReviewPackagePlan, dict[str, Callable[[], Iterator[bytes]]]]:
         package_files: list[ReviewPackageFileV1] = []
         readers: dict[str, Callable[[], Iterator[bytes]]] = {}
@@ -39,7 +40,7 @@ class _ReviewPackagePlanner(_ReviewHandler):
             coordinate.frame_id(batch.project_id): coordinate
             for coordinate in batch.selection.iter_coordinates()
         }
-        for item in batch.items:
+        for index, item in enumerate(batch.items, 1):
             coordinate = coordinates[item.frame_id]
             roles = (("vector", item.vector_version_id),)
             if include_images and item.image_version_id is not None:
@@ -85,6 +86,8 @@ class _ReviewPackagePlanner(_ReviewHandler):
                 )
                 readers[relative_path] = lambda blob=version.blob, store=uow.blobs: store.iter_bytes(blob)
                 total_size += version.size_bytes
+            if progress:
+                progress(index, len(batch.items), "Проверка файлов пакета")
         if not package_files:
             raise ConflictError("Review package has no exportable files")
         manifest = ReviewPackageManifestV1(

@@ -250,6 +250,7 @@ class ReviewPackageWriter:
         destination: str,
         manifest: ReviewPackageManifestV1,
         files: Mapping[str, Callable[[], Iterator[bytes]]],
+        *, progress: Callable[[int, int, str], None] | None = None,
     ) -> None:
         """Implement the application ReviewPackageWriter port with streaming inputs."""
 
@@ -273,7 +274,7 @@ class ReviewPackageWriter:
                 stream.write(raw)
             with open_exclusive_write(staging / SIGNATURE_NAME) as stream:
                 stream.write(sign(raw, self.private_key).encode("ascii"))
-            for relative, open_chunks in files.items():
+            for completed, (relative, open_chunks) in enumerate(files.items(), start=1):
                 parts = tuple(safe_relative_path(relative).split("/"))
                 make_contained_directories(staging, parts[:-1])
                 output = contained_path(staging, parts)
@@ -288,6 +289,8 @@ class ReviewPackageWriter:
                     os.fsync(stream.fileno())
                 if digest.hexdigest() != expected[relative]:
                     raise ValueError(f"Review package stream hash mismatch: {relative}")
+                if progress is not None:
+                    progress(completed, len(files), f"Запись пакета · {relative}")
             os.replace(staging, target)
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)

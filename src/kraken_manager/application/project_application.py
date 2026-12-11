@@ -561,10 +561,12 @@ class ProjectApplication:
         return self._project_operations(project_id).export_managed_artifact(project_id, version, destination)
 
     def export_review_batch(
-        self, *, principal: Principal, batch: ReviewBatch, destination: PathLike[str] | str, idempotency_key: str
+        self, *, principal: Principal, batch: ReviewBatch, destination: PathLike[str] | str, idempotency_key: str,
+        progress: Callable[[int, int, str], None] | None = None,
     ) -> ReviewBatch:
         return self._project_operations(batch.project_id).export_review_batch(
-            principal=principal, batch=batch, destination=destination, idempotency_key=idempotency_key
+            principal=principal, batch=batch, destination=destination, idempotency_key=idempotency_key,
+            **({"progress": progress} if progress is not None else {}),
         )
 
     def export_stitch_vectors(
@@ -573,6 +575,9 @@ class ProjectApplication:
         return self._project_operations(project_id).export_stitch_vectors(
             project_id=project_id, job_id=job_id, destination=destination, cancelled=cancelled
         )
+
+    def source_frame_counts(self, project_id, layer_id, representation_id) -> tuple[int, int | None]:
+        return self._project_operations(project_id).source_frame_counts(project_id, layer_id, representation_id)
 
     def representation_frame_count(self, project_id, layer_id, representation_id):
         return self._project_operations(project_id).representation_frame_count(project_id, layer_id, representation_id)
@@ -674,6 +679,7 @@ class ProjectApplication:
         transport: str | None = None,
         companion_representations: tuple[tuple[str, str], ...] | None = None,
         work_reference: WorkReference | None = None,
+        progress: Callable[[int, int, str], None] | None = None,
     ) -> WorkOrder:
         return self._project_operations(project_id).issue_work(
             principal=principal,
@@ -691,6 +697,7 @@ class ProjectApplication:
             idempotency_key=idempotency_key,
             transport=transport,
             companion_representations=companion_representations,
+            **({"progress": progress} if progress is not None else {}),
             **({"work_reference": work_reference} if work_reference else {}),
         )
 
@@ -701,6 +708,9 @@ class ProjectApplication:
 
     def layer_file_binding(self, project_id: ProjectId | str, layer_id: LayerId | str) -> LayerFileBinding | None:
         return self._project_operations(project_id).layer_file_binding(project_id, layer_id)
+
+    def layer_file_summary(self, project_id: ProjectId | str, layer_id: LayerId | str) -> dict[str, object] | None:
+        return self._project_operations(project_id).layer_file_summary(project_id, layer_id)
 
     def artifact_version_catalog(self, project_id, category, *, layer_id=None):
         return self._project_operations(project_id).artifact_version_catalog(project_id, category, layer_id=layer_id)

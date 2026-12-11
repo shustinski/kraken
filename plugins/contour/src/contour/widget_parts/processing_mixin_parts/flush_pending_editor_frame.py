@@ -1,7 +1,9 @@
 """processing_mixin: flush pending editor frame."""
 from __future__ import annotations
+
 from time import perf_counter
 from typing import Any
+
 from contour.widget_parts._imports import (
     Path,
     PolygonData,
@@ -51,7 +53,7 @@ class FlushPendingEditorFrameMixin:
                 session.complete_pending("editor_vectors", suffix="_none_pending")
             self._schedule_neighbor_frames_after_main_image_ready()
             return
-        pending_path, polygons, defer_heavy_overlays = pending
+        pending_path, _queued_polygons, defer_heavy_overlays = pending
         self._pending_editor_frame_apply = None
         if str(Path(pending_path)) != str(Path(image_path)):
             return
@@ -64,7 +66,9 @@ class FlushPendingEditorFrameMixin:
         self._apply_editor_vectors_for_frame(
             pending_path,
             current_state,
-            polygons,
+            # Recognition can finish while image conversion is still queued.
+            # Commit the current state, never the pre-recognition snapshot.
+            list(current_state.polygons),
             defer_heavy_overlays=defer_heavy_overlays,
         )
         if not defer_heavy_overlays:

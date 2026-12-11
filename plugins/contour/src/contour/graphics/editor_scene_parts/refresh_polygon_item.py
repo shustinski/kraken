@@ -1,5 +1,6 @@
 """editor_scene: refresh polygon item."""
 from __future__ import annotations
+
 from contour.graphics_items import (
     EditablePolygonItem,
     _hole_display_hidden,
@@ -28,7 +29,7 @@ class RefreshPolygonItemMixin:
         item.update_selection_appearance(
             self._display_settings,
             selected=polygon_id in self._selected_polygon_ids,
-            custom_color=self._via_score_color(polygon) or self._object_color_for(polygon_id),
+            custom_color=self._polygon_display_color(polygon),
             needs_repair=self.polygon_needs_repair(polygon_id),
         )
         item.update_move_target_highlight(
@@ -66,7 +67,7 @@ class RefreshPolygonItemMixin:
             self._display_settings,
             selected=polygon_id in self._selected_polygon_ids,
             cutout_polygons=self._cutout_polygons_for(polygon_id),
-            custom_color=self._via_score_color(polygon) or self._object_color_for(polygon_id),
+            custom_color=self._polygon_display_color(polygon),
             conductor_hover_highlight=conductor_hover_highlight,
             preview_vertices=polygon_id
             in (

@@ -18,5 +18,8 @@ class CloseProjectTabMixin:
                 self._layer_dialog.deleteLater()
                 self._layer_dialog = None
         if workspace is not None:
+            worker = getattr(workspace, "_layer_selection_worker", None)
+            if worker is not None:
+                worker.requestInterruption()
             workspace.matrix_view.close()
         self.shell.close_project_tab(project_id)

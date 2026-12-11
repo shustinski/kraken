@@ -203,6 +203,7 @@ def write_companion_images(
     active_version,
     read_bytes,
     resume: bool = False,
+    progress=None,
 ) -> None:
     """Export the images assigned to a CIF into the same work folder."""
 
@@ -229,10 +230,12 @@ def write_companion_images(
                         if hashlib.file_digest(stream, "sha256").hexdigest() != frame.sha256:
                             raise ValueError(f"Контрольная сумма не совпала: {frame.relative_path}")
                 frames = remaining
-            materialize_files(destination, frames, read_bytes)
+            materialize_files(destination, frames, read_bytes, progress=progress)
 
 
-def materialize_files(root: Path, frames: tuple[WorkFrameFile, ...], read_bytes) -> tuple[WorkFrameFile, ...]:
+def materialize_files(
+    root: Path, frames: tuple[WorkFrameFile, ...], read_bytes, *, progress=None,
+) -> tuple[WorkFrameFile, ...]:
     written: list[WorkFrameFile] = []
     for frame in frames:
         content = read_bytes(frame.version_id)
@@ -240,6 +243,8 @@ def materialize_files(root: Path, frames: tuple[WorkFrameFile, ...], read_bytes)
         if digest != frame.sha256:
             raise ValueError(f"Контрольная сумма не совпала: {frame.relative_path}")
         written.append(frame)
+        if progress:
+            progress(len(written), len(frames), f"Запись на диск · {frame.relative_path}")
     return tuple(written)
 
 

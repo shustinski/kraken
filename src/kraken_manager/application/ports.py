@@ -369,6 +369,7 @@ class ReviewPackageWriter(Protocol):
         destination: str,
         manifest: ReviewPackageManifestV1,
         files: Mapping[str, Callable[[], Iterator[bytes]]],
+        *, progress: Callable[[int, int, str], None] | None = None,
     ) -> None: ...
 
 

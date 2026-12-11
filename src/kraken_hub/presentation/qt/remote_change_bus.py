@@ -14,6 +14,7 @@ _PREFIX_TOPICS = (
     ("work_order", "work"),
     ("pipeline", "pipeline"),
     ("artifact", "artifacts"),
+    ("externalartifact", "artifacts"),
     ("stitch", "stitch"),
     ("multilayer", "stitch"),
     ("tiles.", "tiles"),
@@ -23,6 +24,8 @@ _PREFIX_TOPICS = (
 
 def topics_for_event(event_type: str) -> frozenset[str]:
     name = event_type.lower()
+    if name.startswith("representation"):
+        return frozenset({"representations", "artifacts"})
     for prefix, topic in _PREFIX_TOPICS:
         if name.startswith(prefix):
             return frozenset({topic})

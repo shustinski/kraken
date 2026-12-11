@@ -15,25 +15,15 @@ class EnsureAgentSourceReadyMixin:
         source_representation_id: str,
         retry: Callable[[], None],
     ) -> bool:
-        from PyQt6.QtCore import Qt
-        from PyQt6.QtWidgets import QMessageBox, QProgressDialog
-
         project = self.service.get_project(self._project_id)
         if project is None:
             self._error("Проект больше не доступен")
             return False
-        existing = self.service.frame_cells(
-            project.id,
-            layer_id,
-            source_representation_id,
-        )
-        if existing:
-            binding = getattr(self.service, "layer_file_binding", lambda *_args: None)(project.id, layer_id)
-            if binding is None or len(existing) >= len(binding.frame_positions):
-                return True
+        existing, expected = self.service.source_frame_counts(project.id, layer_id, source_representation_id)
+        if existing and (expected is None or existing >= expected):
+            return True
         layer = self.service.get_layer(project.id, layer_id)
         representation = self.service.get_representation(project.id, source_representation_id, layer_id=layer_id)
-        prepare = getattr(self.service, "materialize_representation_inputs", None)
         if layer is None or representation is None:
             self._error("Не удалось подготовить изображения для задания")
             return False
@@ -45,6 +35,13 @@ class EnsureAgentSourceReadyMixin:
                 return True
             self._error("Бинарные изображения ещё не опубликованы. Дождитесь завершения бинаризации.")
             return False
+        return self._prepare_agent_source(project, layer, representation, retry)
+
+    def _prepare_agent_source(self, project, layer, representation, retry: Callable[[], None]) -> bool:
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QMessageBox, QProgressDialog
+
+        prepare = getattr(self.service, "materialize_representation_inputs", None)
         if not callable(prepare):
             self._error("Не удалось подготовить изображения для задания")
             return False

@@ -97,7 +97,10 @@ class VectorPolygonDisplayItem(QGraphicsPathItem):
         outline_path = _vector_display_path_for_polygon(polygon, display_settings, cutout_polygons)
         self.setPath(outline_path)
         if color_name is None:
-            color_name = display_settings.hole_color if polygon.is_hole else display_settings.external_color
+            if polygon.category == "via" or polygon.shape_hint == "box":
+                color_name = display_settings.via_color
+            else:
+                color_name = display_settings.hole_color if polygon.is_hole else display_settings.external_color
         if polygon.description_is_invalid():
             color_name = INVALID_POLYGON_DESCRIPTION_COLOR
         outline = QColor(color_name)
@@ -459,6 +462,8 @@ class EditablePolygonItem(QGraphicsPathItem):
             color_name = "#2563EB"
         elif custom_color:
             color_name = custom_color
+        elif cat == "via" or polygon.shape_hint == "box":
+            color_name = display_settings.via_color
         elif polygon.is_hole:
             color_name = display_settings.hole_color
         else:

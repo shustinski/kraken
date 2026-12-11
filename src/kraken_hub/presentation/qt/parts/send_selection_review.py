@@ -8,6 +8,8 @@ from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
+from PyQt6.QtCore import Qt
+
 from kraken_manager.domain.project import RepresentationKind, primary_cif
 from kraken_manager.domain.work_orders import WorkOrder
 from kraken_manager.domain.work_reference import WorkReference
@@ -35,19 +37,39 @@ _PLACEMENT_CHOICES = (
 )
 
 
-def _run_issue_io(controller, label, operation, *, title="Выдача работы"):
+def _run_issue_io(
+    controller, label, operation, *, title="Выдача работы", report_progress=False,
+    modality=Qt.WindowModality.ApplicationModal,
+):
     """Keep the modal caller and its card alive while package I/O runs."""
-    from PyQt6.QtCore import QEventLoop, Qt
+    from threading import Event
+
+    from PyQt6.QtCore import QEventLoop
     from PyQt6.QtWidgets import QProgressDialog
-    from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+    from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread, _LayerCreateThread
 
     progress = QProgressDialog(label, "", 0, 0, controller.shell)
     progress.setWindowTitle(title)
-    progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+    progress.setWindowModality(modality)
     progress.setCancelButton(None)
     progress.setMinimumDuration(0)
     loop = QEventLoop()
-    worker = _BackgroundCallThread(partial(copy_context().run, operation), parent=controller.shell)
+    context = copy_context()
+    if report_progress:
+        def perform(*, progress, cancelled):
+            return context.run(operation, progress=progress)
+
+        def update(done: int, total: int, detail: str):
+            progress.setRange(0, max(0, total))
+            progress.setValue(done)
+            progress.setLabelText(f"{label}\n{detail}")
+
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        worker = _LayerCreateThread(perform, cancelled=Event(), parent=controller.shell)
+        worker.progress.connect(update)
+    else:
+        worker = _BackgroundCallThread(partial(context.run, operation), parent=controller.shell)
     results, failures = [], []
     worker.succeeded.connect(results.append)
     worker.failed.connect(failures.append)
@@ -169,7 +191,16 @@ class SendSelectionReviewMixin:
         )
 
     def send_selection_for_review(self) -> None:
-        self.issue_work_dialog(preset_kind="vector_review")
+        workspace = self._workspace
+        if workspace is None:
+            self.issue_work_dialog(preset_kind="vector_review")
+            return
+        selection = workspace.matrix_view.selected_coordinates(maximum=self.service.profile.capabilities.max_frames)
+        self.issue_work_dialog(
+            preset_kind="vector_review",
+            image_representation_id=str(workspace.image_representation_combo.currentData() or ""),
+            coordinates=selection or None,
+        )
 
     def issue_planned_frames(self, reference: WorkReference) -> bool:
         """Open the card's own layer even when another project is on screen."""
@@ -307,20 +338,35 @@ class SendSelectionReviewMixin:
                 plan_box.currentIndexChanged.connect(show_plan_fields)
                 show_plan_fields()
         kind_box = QComboBox(dialog)
-        image_id = image_representation_id or str(workspace.image_representation_combo.currentData() or "")
-        vector_id = vector_representation_id or (
-            str(workspace.vector_representation_combo.currentData() or "") if not work_reference else ""
-        )
+        image_id = image_representation_id
+        vector_id = vector_representation_id
+        if vector_representation_id and not image_id:
+            vector = self.service.get_representation(project_id, vector_representation_id, layer_id=selected_layer)
+            if vector is not None:
+                image_id = str(vector.source_image_representation_id or "")
+        if not vector_representation_id or not image_id:
+            try:
+                representations = _run_issue_io(self, "Обновление списка CIF…", partial(
+                    self.service.list_representations, project_id, selected_layer,
+                ))
+                if not image_id:
+                    images = [r for r in representations if r.kind is RepresentationKind.IMAGE]
+                    image = next((r for r in images if r.active), next(iter(images), None))
+                    image_id = str(image.id) if image is not None else ""
+                if not vector_representation_id:
+                    vector = primary_cif(r for r in representations if r.kind is RepresentationKind.VECTOR)
+                    vector_id = str(vector.id) if vector and str(vector.source_image_representation_id) == image_id else ""
+            except Exception as exc:
+                self._error(str(exc))
+                return
         review_coordinates = coordinates
         has_vectors = False
         missing_cif = ()
         if vector_id:
             try:
                 if review_coordinates is None:
-                    review_coordinates = workspace.matrix_view.selected_coordinates(
-                        maximum=self.service.profile.capabilities.max_frames,
-                    )
-                    if not review_coordinates and image_id:
+                    review_coordinates = ()
+                    if image_id:
                         cells = _run_issue_io(self, "Подготовка кадров…", partial(
                             self.service.frame_cells, project_id, selected_layer, image_id,
                         ))
@@ -464,8 +510,7 @@ class SendSelectionReviewMixin:
             image_id = str(representation.source_image_representation_id or image_id)
         if coordinates is None:
             coordinates = (
-                review_coordinates if review_coordinates is not None and kind_box.currentData() != "train"
-                else workspace.matrix_view.selected_coordinates(maximum=self.service.profile.capabilities.max_frames)
+                review_coordinates if review_coordinates is not None and kind_box.currentData() != "train" else ()
             )
             if not coordinates and image_id and kind_box.currentData() != "train":
                 coordinates = tuple(
@@ -512,7 +557,7 @@ class SendSelectionReviewMixin:
                 f"Запись пакета на накопитель · {destination_root.text()}\nКадров: {len(coordinates)}"
                 if placement.currentData() == "external" else f"Выдача работы на сервере · кадров: {len(coordinates)}"
             )
-            order = _run_issue_io(self, label, issue)
+            order = _run_issue_io(self, label, issue, report_progress=kind_box.currentData() == "vector_review")
         except Exception as exc:
             message = str(exc)
             if work_reference:
@@ -535,14 +580,12 @@ class SendSelectionReviewMixin:
             return
         destination = Path(order.destination)
         if order.transport == "http" and order.kind.value in {"vectorize", "train"}:
-            if str(self._project_id) != str(order.project_id):
-                self._error("Откройте проект этого задания, чтобы запустить его по HTTP.")
-                return
             parameters = {}
             if order.dataset_version_id:
                 parameters["dataset_version_id"] = order.dataset_version_id
             try:
                 job = self._submit_agent_action(
+                    project_id=str(order.project_id),
                     layer_id=str(order.layer_id),
                     source_representation_id=order.image_representation_id or order.vector_representation_id,
                     capability=order.capability,

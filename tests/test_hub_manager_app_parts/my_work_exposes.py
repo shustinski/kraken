@@ -12,7 +12,7 @@ from kraken_hub.presentation.qt.manager_app import (
 )
 from kraken_manager.domain.identity import Permission
 
-def test_my_work_exposes_review_and_agent_recovery_actions(qapp, monkeypatch) -> None:
+def test_my_work_exposes_review_and_agent_recovery_actions(qapp, monkeypatch, tmp_path) -> None:
     now = datetime.now(UTC)
     batch = SimpleNamespace(
         id="batch-1",
@@ -43,6 +43,9 @@ def test_my_work_exposes_review_and_agent_recovery_actions(qapp, monkeypatch) ->
     )
 
     decisions = []
+    exports = []
+    from threading import Event
+    export_started, gui_active = Event(), Event()
 
     class Service:
         @staticmethod
@@ -74,6 +77,16 @@ def test_my_work_exposes_review_and_agent_recovery_actions(qapp, monkeypatch) ->
         @staticmethod
         def review_candidate_version_ids(_batch):
             return ()
+
+        @staticmethod
+        def export_review_batch(*, progress, **request):
+            from threading import current_thread, main_thread
+
+            assert current_thread() is not main_thread()
+            export_started.set()
+            progress(1, 2, "frame_0.cif")
+            assert gui_active.wait(3), "Main window remained blocked by the export"
+            exports.append(request)
 
         @staticmethod
         def accept_review(**decision):
@@ -124,3 +137,24 @@ def test_my_work_exposes_review_and_agent_recovery_actions(qapp, monkeypatch) ->
     accept.click()
     assert decisions[0]["batch"] is batch
     assert decisions[0]["candidate_version_ids"] == ()
+    from PyQt6.QtWidgets import QFileDialog
+
+    controller.shell = panel
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args: str(tmp_path))
+    monkeypatch.setattr(QMessageBox, "information", lambda *_args: None)
+    errors = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: errors.append(args[-1]))
+    repeat = next(button for button in table.cellWidget(0, 7).findChildren(QPushButton)
+                  if button.text() == "Повторно выгрузить")
+    from PyQt6.QtCore import QTimer
+
+    heartbeat = QTimer(panel)
+    def observe():
+        if export_started.is_set() and qapp.activeModalWidget() is None:
+            gui_active.set()
+    heartbeat.timeout.connect(observe)
+    heartbeat.start(5)
+    repeat.click()
+    heartbeat.stop()
+    assert not errors
+    assert exports[0]["batch"] is batch

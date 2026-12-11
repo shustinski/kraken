@@ -146,6 +146,19 @@ def test_thumbnail_worker_profiles_gap_between_load_starts() -> None:
         assert "cache=hit" in output
 
 
+def test_bulk_preview_records_timings_without_global_function_profiler(tmp_path, monkeypatch):
+    path = tmp_path / "frame.png"
+    cv2.imwrite(str(path), np.full((512, 512, 3), 255, dtype=np.uint8))
+    reports = []
+    monkeypatch.setattr(thumbnails_module, "thumbnail_profiling_enabled", lambda: True)
+    monkeypatch.setattr(thumbnails_module, "write_profile_report", lambda *messages: reports.extend(messages))
+    with patch.object(thumbnails_module, "SharedProfile", side_effect=AssertionError("bulk cProfile")):
+        worker = ThumbnailLoadRunnable(1, str(path), 8, 8, profile_functions=False)
+        worker.run()
+    assert any("output=8x8" in message for message in reports)
+    assert any("cprofile_skipped=yes" in message for message in reports)
+
+
 def test_widget_clears_thumbnail_cache_when_base_folder_changes() -> None:
     _app()
     widget = PolygonExtractionWidget()

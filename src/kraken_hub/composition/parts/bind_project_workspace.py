@@ -24,6 +24,9 @@ from kraken_manager.domain.project import (
 
 
 class BindProjectWorkspaceMixin:
+    def layer_file_summary(self, project_id, layer_id) -> dict[str, object] | None:
+        return self.workspace_files.layer_file_summary(str(project_id), str(layer_id))
+
     def list_storage_profiles(self) -> tuple[StorageProfile, ...]:
         return (self.profile,)
 

@@ -1,8 +1,10 @@
 """editor_scene: polygons."""
 from __future__ import annotations
+
 from PyQt6.QtWidgets import (
     QGraphicsScene,
 )
+
 from contour.domain import PolygonData
 from contour.graphics.tool_mode_logic import (
     is_via_polygon as _is_via_polygon,
@@ -21,6 +23,7 @@ class PolygonsMixin:
         defer_object_colors: bool = False,
     ) -> None:
         self.end_zoom_vector_render_mode()
+        self._review_highlight_ids = set()
         self.undo_stack.clear()
         self._recycle_polygon_items()
         self._polygons.clear()

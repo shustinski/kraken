@@ -1,15 +1,6 @@
 """retranslate_ui section 4."""
 from __future__ import annotations
-from PyQt6.QtCore import QSignalBlocker
-from .....vision.metal_recovery.strategy_registry import strategy_spec
-from contour.ui.bright_via_i18n import retranslate_bright_via_panel
-from contour.ui.i18n_content import PIPELINE_CONTROL_TOOLTIPS, _localized_text
-from contour.ui.metal_debug_i18n import retranslate_metal_debug_visual_combo
-from contour.ui.metal_strategy_i18n import strategy_name
-from contour.ui.retranslate_parts.retranslate_strategy_parameter_pages import (
-    _retranslate_strategy_parameter_pages,
-    _set_form_label,
-)
+
 
 def _retranslate_ui_section_4(self, selected_operation, selected_pipeline_row, tooltip, tooltip_key, widget):
     for widget, tooltip in (
@@ -38,12 +29,6 @@ def _retranslate_ui_section_4(self, selected_operation, selected_pipeline_row, t
             "Сколько кадров в одной строке исходной последовательности. Это нужно, чтобы правильно найти соседей сверху, снизу и по диагонали."
             if self._ui_language == "ru"
             else "How many frames are in one row of the source sequence. Used to locate top, bottom, and diagonal neighbors.",
-        ),
-        (
-            self.neighbor_max_grid_spin,
-            "Максимальный размер фоновой матрицы: 3, 5 или 7 кадров по стороне. При уменьшении масштаба сетка раскрывается до этого значения."
-            if self._ui_language == "ru"
-            else "Centered neighbor grid size: 3 shows one ring around the current frame, 5 shows two rings, 7 shows three rings.",
         ),
         (
             self.neighbor_opacity_spin,

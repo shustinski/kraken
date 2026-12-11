@@ -1,6 +1,9 @@
 """navigation_mixin: queue thumbnail load."""
 from __future__ import annotations
+
 from typing import Any
+
+from contour.infrastructure.profiling import thumbnail_full_function_usage_enabled
 from contour.widget_parts._imports import (
     QTimer,
     ThumbnailLoadRunnable,
@@ -31,6 +34,7 @@ class QueueThumbnailLoadMixin:
             requested_size[0],
             requested_size[1],
             str(getattr(self, "_thumbnail_disk_cache_dir", "")),
+            profile_functions=thumbnail_full_function_usage_enabled(),
         )
         runnable.signals.result.connect(self._on_thumbnail_loaded)
         if not hasattr(self, "_deferred_thumbnail_load_timers"):

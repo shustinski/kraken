@@ -57,3 +57,43 @@ def test_assigned_reviewer_downloads_server_package_without_path_access(tmp_path
     actor["id"] = "other"
     with pytest.raises(ForbiddenError):
         client.get("/api/v1/projects/project/work-orders/order/package")
+
+
+@pytest.mark.parametrize("stream_progress", [True, False])
+def test_export_transfers_complete_zip_with_optional_server_progress(stream_progress):
+    from pathlib import Path
+    import time
+
+    from kraken_core.transfer_progress import REVIEW_STREAM
+    from kraken_hub.infrastructure.remote.parts.request import read_progress_result
+    from kraken_server.app import create_app
+    from kraken_server.services import InMemoryServerServices
+
+    class Services(InMemoryServerServices):
+        def export_review_package(self, project_id, batch_id, destination, context, *, progress=None):
+            folder = Path(destination)
+            folder.mkdir()
+            if progress:
+                progress(1, 2, "frame_1.cif")
+                time.sleep(0.25)
+            (folder / "frame_1.cif").write_bytes(b"first")
+            (folder / "frame_2.cif").write_bytes(b"second")
+            return {"revision": 2}
+
+    headers = {"Authorization": "Bearer developer", "If-Match": "1", "Idempotency-Key": "export",
+               "Accept": REVIEW_STREAM if stream_progress else "application/zip"}
+    with TestClient(create_app(services=Services(), development=True)) as client:
+        response = client.post("/api/v1/projects/project/reviews/batch/package", headers=headers)
+    assert response.status_code == 200
+    body = BytesIO(response.content)
+    if stream_progress:
+        updates = []
+        length = read_progress_result(body, lambda *update: updates.append(update), line_limit=64 * 1024)
+        assert (1, 2, "frame_1.cif") in updates
+    else:
+        length = int(response.headers["content-length"])
+    archive = body.read()
+    assert len(archive) == length
+    with ZipFile(BytesIO(archive)) as package:
+        assert package.read("frame_1.cif") == b"first"
+        assert package.read("frame_2.cif") == b"second"

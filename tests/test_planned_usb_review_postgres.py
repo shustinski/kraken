@@ -33,7 +33,7 @@ class _Http:
         assert response.is_success, (method, path, response.status_code, response.text)
         return response.json()
 
-    def download(self, path, *, token, headers, destination, method):
+    def download(self, path, *, token, headers, destination, method, timeout=None):
         self.download_count += 1
         response = self.client.request(method, path, headers={"Authorization": "Bearer " + token, **headers})
         assert response.is_success, (path, response.status_code, response.text)

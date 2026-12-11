@@ -218,6 +218,54 @@ def test_closing_without_cifs_leaves_the_result_missing(tmp_path):
     assert not session.result_manifest_path.exists()
 
 
+def test_progress_retries_sharing_violation_without_blocking_qt(tmp_path, monkeypatch, qtbot):
+    import contour.kraken_bridge as bridge
+
+    session = _session(tmp_path)
+    editor = _Editor(session.output_directory / "a.cif", TransitionPromptChoice.DISCARD)
+    callbacks = []
+    editor.batchProgress = SimpleNamespace(connect=callbacks.append)
+    window = _ReturnWindow(editor)
+    qtbot.addWidget(window)
+    session.attach_return_action(window)
+    original = bridge.os.replace
+    attempts = []
+
+    def replace(source, destination):
+        if Path(destination).name == "progress.json":
+            attempts.append(destination)
+            if len(attempts) == 1:
+                raise PermissionError(13, "[WinError 5] Access is denied")
+        return original(source, destination)
+
+    monkeypatch.setattr(bridge.os, "replace", replace)
+    callbacks[0](1, 3)
+    callbacks[0](2, 3)
+    qtbot.waitUntil(lambda: (tmp_path / "progress.json").exists())
+    assert json.loads((tmp_path / "progress.json").read_text())["completed"] == 2
+    assert not list(tmp_path.glob(".progress.json.*.tmp"))
+
+
+def test_progress_survives_native_windows_open_reader(tmp_path, qtbot):
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Windows reader sharing semantics")
+    session = _session(tmp_path)
+    editor = _Editor(session.output_directory / "a.cif", TransitionPromptChoice.DISCARD)
+    callbacks = []
+    editor.batchProgress = SimpleNamespace(connect=callbacks.append)
+    window = _ReturnWindow(editor)
+    qtbot.addWidget(window)
+    session.attach_return_action(window)
+    callbacks[0](1, 3)
+    progress_path = tmp_path / "progress.json"
+    with progress_path.open("rb") as reader:
+        callbacks[0](3, 3)
+        assert json.loads(reader.read())["completed"] == 1
+    qtbot.waitUntil(lambda: json.loads(progress_path.read_text())["completed"] == 3)
+
+
 @pytest.mark.parametrize(
     "choice,expected",
     [
@@ -225,7 +273,9 @@ def test_closing_without_cifs_leaves_the_result_missing(tmp_path):
         (TransitionPromptChoice.DISCARD, OLD_CIF),
     ],
 )
-def test_cif_return_hashes_saved_or_discarded_edits(tmp_path, choice, expected):
+def test_cif_return_hashes_saved_or_discarded_edits(tmp_path, choice, expected, monkeypatch):
+    messages = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: messages.append(args))
     session = _session(tmp_path)
     cif = session.output_directory / "a.cif"
     cif.write_bytes(OLD_CIF)
@@ -236,6 +286,7 @@ def test_cif_return_hashes_saved_or_discarded_edits(tmp_path, choice, expected):
     result = PluginResultManifest.from_json(session.result_manifest_path.read_text(encoding="utf-8"))
     assert cif.read_bytes() == expected
     assert result.outputs[0].sha256 == hashlib.sha256(expected).hexdigest()
+    assert not messages, "Successful return must close Contour immediately so Kraken can upload"
     window.close()
 
 

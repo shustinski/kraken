@@ -83,7 +83,11 @@ class ShowMatrixContextMenuMixin:
         if choice.clickedButton() is plan:
             self.open_work_planning(matrix_scope=(str(layer_id), selection))
         elif choice.clickedButton() is issue:
-            self.issue_work_dialog(layer_id=str(layer_id), coordinates=selection)
+            self.issue_work_dialog(
+                layer_id=str(layer_id),
+                image_representation_id=str(workspace.image_representation_combo.currentData() or ""),
+                coordinates=selection,
+            )
 
     def _open_topology(self, context=None, *, compare_versions=False) -> None:
         from PyQt6 import sip

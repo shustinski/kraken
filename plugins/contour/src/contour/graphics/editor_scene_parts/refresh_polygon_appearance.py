@@ -1,31 +1,30 @@
 """editor_scene: refresh polygon appearance."""
 from __future__ import annotations
-from PyQt6.QtGui import (
-    QColor,
-)
+
 from contour.domain import PolygonData
-from contour.graphics_items import (
-    EditablePolygonItem,
-)
 from contour.graphics.geometry import (
     _contrasting_object_colors,
 )
 from contour.graphics.tool_mode_logic import (
     is_via_polygon as _is_via_polygon,
 )
+from contour.graphics_items import (
+    EditablePolygonItem,
+)
 
 
 class RefreshPolygonAppearanceMixin:
-    @staticmethod
-    def _via_score_color(polygon: PolygonData) -> str | None:
-        if not _is_via_polygon(polygon):
-            return None
-        score = getattr(polygon, "recognition_score", None)
-        if score is None:
-            return None
-        normalized = max(0.0, min(1.0, float(score) / 100.0))
-        # HSL hue 0° is red, 60° yellow and 120° green.
-        return QColor.fromHslF(normalized / 3.0, 0.82, 0.50).name()
+    def set_review_highlight(self, polygon_ids: set[int]) -> None:
+        previous = getattr(self, "_review_highlight_ids", set())
+        self._review_highlight_ids = set(polygon_ids)
+        self.end_zoom_vector_render_mode()
+        for polygon_id in previous | polygon_ids:
+            self._refresh_polygon_items_by_id(polygon_id)
+
+    def _polygon_display_color(self, polygon: PolygonData) -> str | None:
+        if polygon.id in getattr(self, "_review_highlight_ids", set()):
+            return "#EF4444"
+        return self._object_color_for(polygon.id)
 
     def set_polygon_category_visible(self, category: str, visible: bool) -> None:
         self._polygon_category_visible[str(category)] = bool(visible)
@@ -64,11 +63,14 @@ class RefreshPolygonAppearanceMixin:
         item.update_selection_appearance(
             self._display_settings,
             selected=polygon_id in self._selected_polygon_ids,
-            custom_color=self._via_score_color(polygon) or self._object_color_for(polygon_id),
+            custom_color=self._polygon_display_color(polygon),
             needs_repair=self.polygon_needs_repair(polygon_id),
         )
 
     def _object_color_for(self, polygon_id: int) -> str | None:
+        polygon = self._polygons.get(polygon_id)
+        if polygon is not None and _is_via_polygon(polygon):
+            return self._display_settings.via_color
         if not self._random_object_colors_enabled:
             return None
         return self._object_colors.get(polygon_id)

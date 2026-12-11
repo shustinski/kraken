@@ -102,3 +102,69 @@ def test_layer_link_dialog_defers_server_path_validation(qtbot, monkeypatch, sou
         assert calls == ["server-only-images"]
         assert dialog.result() == dialog.DialogCode.Rejected
         assert dialog.validation_label.text()
+
+
+def test_layer_import_stream_reports_processing_and_final_result():
+    import json
+    import time
+
+    class Services(InMemoryServerServices):
+        def import_workspace_layer(self, project_id, payload, context, *, progress=None, cancelled=None):
+            if progress:
+                progress(1, 2, "frame_0.bmp")
+                time.sleep(0.25)
+                progress(2, 2, "frame_1.bmp")
+            return {"layer": "imported"}
+
+    client = TestClient(create_app(services=Services(), development=True))
+    headers = {"Authorization": "Bearer developer", "Idempotency-Key": "import"}
+    url = "/api/v1/projects/project/layers/import"
+    response = client.post(url, json={}, headers={**headers, "Accept": "application/x-ndjson"})
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert {"progress": [1, 2, "frame_0.bmp"]} in events
+    assert events[-1] == {"result": {"layer": "imported"}}
+    assert client.post(url, json={}, headers=headers).json() == {"layer": "imported"}
+
+
+def test_disconnect_waits_for_import_worker_to_release_staging():
+    import asyncio
+    from threading import Event
+    import anyio
+
+    from kraken_server.interface.http.progress import progress_lines
+
+    released = Event()
+
+    def copy_files(progress, cancelled):
+        progress(1, 10, "frame_0.bmp")
+        if not cancelled.wait(3):
+            raise TimeoutError("Disconnect did not cancel the import")
+        released.set()
+
+    async def disconnect():
+        records = progress_lines(copy_files, anyio.CapacityLimiter(1), initial="Импорт")
+        assert b"progress" in await anext(records)
+        await records.aclose()
+        assert released.is_set()
+
+    asyncio.run(disconnect())
+
+
+def test_queued_import_can_disconnect_while_server_slot_is_busy():
+    import asyncio
+    import anyio
+
+    from kraken_server.interface.http.progress import progress_lines
+
+    async def disconnect():
+        limiter = anyio.CapacityLimiter(1)
+        async with limiter:
+            def unexpected(*_args):
+                pytest.fail("Disconnected operation should not start")
+
+            records = progress_lines(unexpected, limiter, initial="Импорт")
+            await anext(records)
+            await asyncio.wait_for(records.aclose(), timeout=1)
+
+    asyncio.run(disconnect())

@@ -96,12 +96,17 @@ class CreateReviewBatchMixin:
             )
             items: list[ReviewItem] = []
             missing: list[str] = []
+            versions = self.projections.list_active_artifact_versions(
+                deterministic_frame_series_id(representation_id, coordinate.frame_id(project.id))
+                for coordinate in selection.iter_coordinates()
+                for representation_id in (image.id, vector.id)
+            )
             for coordinate in selection.iter_coordinates():
                 frame_id = coordinate.frame_id(project.id)
-                image_version = self.projections.get_active_artifact_version(
+                image_version = versions.get(
                     deterministic_frame_series_id(image.id, frame_id)
                 )
-                vector_version = self.projections.get_active_artifact_version(
+                vector_version = versions.get(
                     deterministic_frame_series_id(vector.id, frame_id)
                 )
                 if image_version is None or vector_version is None:

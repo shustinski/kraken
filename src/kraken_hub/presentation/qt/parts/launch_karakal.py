@@ -85,12 +85,10 @@ class LaunchKarakalMixin:
                     idempotency_key=f"karakal:{uuid4()}",
                 )
                 workspace = controller._workspace
-                if workspace is not None:
+                if (workspace is not None and str(controller._project_id) == str(project_id)
+                        and str(getattr(workspace, "_selected_layer_id", "")) == str(layer_id)):
                     controller._refresh_matrix(workspace, project_id)
-                if controller._layer_dialog is not None:
-                    controller._layer_dialog.set_pipeline(
-                        controller._pipeline_snapshot(project_id, layer_id)
-                    )
+                controller._refresh_layer_pipeline(project_id, layer_id, background=True)
 
         plugin = KarakalPlugin()
         dialog = QDialog(self.shell)

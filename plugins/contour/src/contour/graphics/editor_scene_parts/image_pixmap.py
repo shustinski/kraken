@@ -1,10 +1,13 @@
 """editor_scene: image pixmap."""
+
 from __future__ import annotations
+
 from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import (
     QPainterPath,
     QPixmap,
 )
+
 from ...adapters.qt.image_conversion import cv_to_qimage
 
 
@@ -62,17 +65,32 @@ class ImagePixmapMixin:
 
     def navigation_base_rect(self) -> QRectF:
         rect = QRectF(self._image_rect)
+        if getattr(self, "_neighbor_field_bounds", None) is not None:
+            rect = rect.united(self._neighbor_field_bounds)
         if self._neighbor_grid_bounds is not None:
             rect = rect.united(self._neighbor_grid_bounds)
         return rect
 
     def clear_neighbor_frames(self) -> None:
+        iterator = getattr(self, "_neighbor_render_iterator", None)
+        self._neighbor_render_iterator = None
+        self._neighbor_render_pending = False
+        timer = getattr(self, "_neighbor_render_timer", None)
+        if timer is not None:
+            timer.stop()
+        if iterator is not None:
+            iterator.close()
         for item in self._neighbor_frame_items:
-            self.removeItem(item)
+            if item.scene() is self:
+                self.removeItem(item)
         self._neighbor_frame_items.clear()
         self._neighbor_frame_paths.clear()
         self._neighbor_frame_bounds.clear()
         self._neighbor_grid_bounds = None
+        self._neighbor_field_bounds = None
+        self._neighbor_render_cache = {}
+        self._neighbor_overview_tiles = {}
+        self._neighbor_overview_configuration = None
         self._main_frame_item.hide()
         self._update_scene_rect()
         self.update(self.sceneRect())

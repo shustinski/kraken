@@ -31,10 +31,10 @@ def test_partial_server_inputs_are_completed_before_launch(qtbot):
     controller._source_preparation_keys = set()
     controller.service = SimpleNamespace(
         get_project=lambda _id: SimpleNamespace(id="project"),
-        frame_cells=lambda *_args: tuple(cells),
+        source_frame_counts=lambda *_args: (len(cells), 2),
         layer_file_binding=lambda *_args: SimpleNamespace(frame_positions={"0000.jpg": 1, "0002.jpg": 3}),
-        list_layers=lambda _id: (layer,),
-        list_representations=lambda *_args: (representation,),
+        get_layer=lambda *_: layer,
+        get_representation=lambda *_, **kw: representation,
         materialize_representation_inputs=prepare,
     )
     retried = []

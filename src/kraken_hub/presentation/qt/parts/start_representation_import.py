@@ -41,6 +41,7 @@ class StartRepresentationImportMixin:
         self.shell.begin_file_import(operation_id, representation.name, len(import_plan.items))
 
         def refresh_created_representation() -> None:
+            self._refresh_layer_pipeline(project_id, layer_id, background=True)
             if (
                 self._workspace is not workspace
                 or self._project_id != str(project_id)
@@ -54,10 +55,6 @@ class StartRepresentationImportMixin:
                 else workspace.vector_representation_combo
             )
             combo.setCurrentIndex(combo.findData(str(representation.id)))
-            if self._layer_dialog is not None:
-                self._layer_dialog.set_pipeline(
-                    self._pipeline_snapshot(project_id, layer_id)
-                )
 
         def import_succeeded(result: object) -> None:
             refresh_created_representation()

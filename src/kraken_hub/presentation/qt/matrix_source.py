@@ -23,6 +23,16 @@ from kraken_core.frame_matrix import profiling
 from kraken_core.safe_files import open_regular_read
 
 
+def _content_revision(layer_id: str, representation_ids: tuple[str, ...], server_revision: object) -> str:
+    """Revision of the displayed content; mosaic cache keys are shared by every layer of a project.
+
+    The server falls back to the project revision for an empty viewport, so its value alone
+    does not tell layers apart.
+    """
+
+    return f"{layer_id}:{','.join(representation_ids)}:{server_revision or ''}"
+
+
 class KrakenMatrixDataSource:
     def __init__(
         self,
@@ -193,7 +203,7 @@ class KrakenMatrixDataSource:
             request=request,
             items=tuple(items),
             aggregates=aggregates,
-            source_revision=str(payload.get("revision") or ""),
+            source_revision=_content_revision(layer_id, representation_ids, payload.get("revision")),
             detail_tiles={coordinate: tile for coordinate, (_, tile) in detail_window.items()},
             reused_detail_tiles=frozenset(reused),
         )

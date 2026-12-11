@@ -171,7 +171,7 @@ class ContrastingObjectColorSceneTests(unittest.TestCase):
         self.scene.undo_stack.undo()
         self.assertEqual(self.scene._object_colors[first.id], self.scene._object_colors[distant.id])
 
-    def test_hole_uses_parent_color_and_via_score_keeps_precedence(self) -> None:
+    def test_hole_uses_parent_color_and_via_uses_contact_preference(self) -> None:
         parent = _rectangle(1, 100.0, 100.0, width=40.0, height=40.0)
         hole = _rectangle(2, 110.0, 110.0, is_hole=True, parent_id=parent.id)
         via = _rectangle(3, 150.0, 100.0, category="via", recognition_score=70.0)
@@ -185,7 +185,7 @@ class ContrastingObjectColorSceneTests(unittest.TestCase):
         )
         self.assertEqual(
             self.scene._polygon_items[via.id].pen().color().name(),
-            self.scene._via_score_color(via),
+            self.scene._display_settings.via_color.lower(),
         )
 
     def test_bulk_frame_load_rebuilds_color_and_z_caches_once(self) -> None:

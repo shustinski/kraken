@@ -90,6 +90,14 @@ def test_controller_builds_layer_and_representation_properties(tmp_path: Path) -
             return binding
 
         @staticmethod
+        def layer_file_summary(_project_id, _layer_id):
+            return {
+                "image_directory": binding.image_directory, "ssc_directory": "", "prv_directory": "",
+                "aux_directory": "", "mode": binding.mode.value, "frame_count": len(binding.frame_positions),
+                "conversion": {"target_format": "jpg", "jpeg_quality": 95}, "file_count": 1,
+            }
+
+        @staticmethod
         def history(_project_id, **_kwargs):
             return events
 
@@ -136,7 +144,7 @@ def test_controller_builds_layer_and_representation_properties(tmp_path: Path) -
     assert layer_properties["Путь"] == str(image_directory)
     assert layer_properties["Количество файлов"] == 1
     assert layer_properties["Кто добавил"] == "Оператор"
-    assert len(snapshots[-1].history) == 2
+    assert len(snapshots[-1].history_loader()) == 2
 
     node = PipelineNode(
         "representation-1",

@@ -5,7 +5,7 @@ from importlib import resources
 
 from kraken_core.theme import apply_app_theme
 from PyQt6.QtCore import QSize
-from PyQt6.QtGui import QColor, QIcon, QImage
+from PyQt6.QtGui import QColor, QIcon, QImage, QPalette
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import QApplication, QToolButton
 
@@ -39,9 +39,15 @@ class IconSetTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._app = _app()
 
+    def setUp(self) -> None:
+        self.palette = self._app.palette()
+        self.stylesheet = self._app.styleSheet()
+        self.theme = self._app.property("krakenTheme")
+
     def tearDown(self) -> None:
-        self._app.setStyleSheet("")
-        self._app.setProperty("krakenTheme", None)
+        self._app.setStyleSheet(self.stylesheet)
+        self._app.setPalette(self.palette)
+        self._app.setProperty("krakenTheme", self.theme)
 
     def test_every_editor_tool_has_a_visible_icon(self) -> None:
         for tool in EditorTool:
@@ -77,8 +83,10 @@ class IconSetTests(unittest.TestCase):
 
     def test_theme_change_recolours_icons(self) -> None:
         apply_app_theme("dark", self._app)
+        self.assertLess(self._app.palette().color(QPalette.ColorRole.Base).lightness(), 80)
         dark = _stroke_color(create_editor_tool_icon(EditorTool.SELECT))
         apply_app_theme("light", self._app)
+        self.assertGreater(self._app.palette().color(QPalette.ColorRole.Base).lightness(), 200)
         light = _stroke_color(create_editor_tool_icon(EditorTool.SELECT))
 
         self.assertNotEqual(dark.name(), light.name())

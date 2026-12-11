@@ -80,27 +80,18 @@ class LayerBoardActionsMixin:
         return tuple(choices)
 
     def _issue_selected_board_work(self, layer_id: str, nodes: tuple[PipelineNode, ...]) -> None:
-        workspace = self._workspace
-        if workspace is not None:
-            image = next((node for node in nodes if node.kind in {"source", "binary"} and node.representation_id), None)
-            vector = next((node for node in nodes if node.kind == "vector" and node.representation_id), None)
-            image_id = str(image.representation_id) if image is not None else ""
-            if vector is not None and image is None:
-                representation = self.service.get_representation(self._project_id, vector.representation_id, layer_id=layer_id)
-                if representation is not None and representation.source_image_representation_id is not None:
-                    image_id = str(representation.source_image_representation_id)
-            if image_id:
-                index = workspace.image_representation_combo.findData(image_id)
-                if index >= 0:
-                    workspace.image_representation_combo.setCurrentIndex(index)
-                    self._load_representations(workspace, self._project_id, layer_id)
-            if vector is not None:
-                index = workspace.vector_representation_combo.findData(str(vector.representation_id))
-                if index >= 0:
-                    workspace.vector_representation_combo.setCurrentIndex(index)
+        image = next((node for node in nodes if node.kind in {"source", "binary"} and node.representation_id), None)
+        vector = next((node for node in nodes if node.kind == "vector" and node.representation_id), None)
+        image_id = str(image.representation_id) if image is not None else ""
+        if vector is not None and image is None:
+            representation = self.service.get_representation(self._project_id, vector.representation_id, layer_id=layer_id)
+            if representation is not None and representation.source_image_representation_id is not None:
+                image_id = str(representation.source_image_representation_id)
         self.issue_work_dialog(
             preset_kind="vector_review" if any(node.kind == "vector" for node in nodes) else "vectorize",
             layer_id=str(layer_id),
+            image_representation_id=image_id,
+            vector_representation_id=str(vector.representation_id) if vector else "",
         )
 
     def _open_board_selection_in_contour(self, layer_id: str, nodes: tuple[PipelineNode, ...]) -> None:

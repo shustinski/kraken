@@ -1,9 +1,12 @@
 """test_widget_interactions: test applying new frame."""
 from __future__ import annotations
+
 import tempfile
 from pathlib import Path
+
 import cv2
 import numpy as np
+
 from contour.application.processing import (
     ImageProcessingState,
 )
@@ -21,12 +24,11 @@ class ApplyingNewFrameMixin:
         self.widget._neighbor_frame_image = lambda _path: np.zeros((12, 12), dtype=np.uint8)  # type: ignore[method-assign]
         self.widget.polygon_editor.set_image(np.zeros((12, 12), dtype=np.uint8))
         self.widget.neighbor_columns_spin.setValue(5)
-        self.widget.neighbor_max_grid_spin.setValue(3)
         self.widget.show_neighbor_frames_checkbox.setChecked(True)
         self.widget._sync_neighbor_frames()
 
         neighbor_items = self.widget.polygon_editor._editor_scene._neighbor_frame_items
-        self.assertEqual(len(neighbor_items), 8)
+        self.assertEqual(len(neighbor_items), 24)
         self.assertFalse(self.widget.polygon_editor._editor_scene._main_frame_item.path().isEmpty())
         self.assertTrue(self.widget.polygon_editor._editor_scene._main_frame_item.isVisible())
 
@@ -44,7 +46,6 @@ class ApplyingNewFrameMixin:
             self.widget._neighbor_frame_image = lambda _path: np.zeros((12, 12), dtype=np.uint8)  # type: ignore[method-assign]
             self.widget.polygon_editor.set_image(np.zeros((12, 12), dtype=np.uint8))
             self.widget.neighbor_columns_spin.setValue(3)
-            self.widget.neighbor_max_grid_spin.setValue(3)
             self.widget.show_neighbor_frames_checkbox.setChecked(True)
 
             self.widget._configure_pyramid_frame_store(paths)

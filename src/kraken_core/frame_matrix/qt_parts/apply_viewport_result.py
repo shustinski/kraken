@@ -238,12 +238,6 @@ class ApplyViewportResultMixin:
         self._mosaic_futures = {}
         kept = 0
         batch = self._thumbnail_batch_profile
-        if not wanted:
-            for _, future in previous.values():
-                future.cancel()
-            if batch is not None:
-                self._thumbnail_batch_superseded += len(previous)
-            return False
         for tile_x, tile_y in wanted:
             kept += self._enqueue_mosaic(
                 tile_x,
@@ -257,7 +251,9 @@ class ApplyViewportResultMixin:
                 priority=10,
             )
         overview = self._overview_tile_cells()
-        covers_matrix = cells >= max(self.matrix_width, self.matrix_height)
+        # Resident raster pages can satisfy every visible frame, leaving no
+        # viewport mosaics to fetch. The minimap still needs its layer overview.
+        covers_matrix = bool(wanted) and cells >= max(self.matrix_width, self.matrix_height)
         if not covers_matrix and (0, 0, overview, revision, orientation) not in self._mosaic_futures:
             kept += self._enqueue_mosaic(
                 0,

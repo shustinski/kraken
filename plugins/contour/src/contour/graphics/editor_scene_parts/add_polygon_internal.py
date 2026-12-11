@@ -1,6 +1,8 @@
 """editor_scene: add polygon internal."""
 from __future__ import annotations
+
 import numpy as np
+
 from contour.domain import PolygonData
 from contour.graphics_items import (
     EditablePolygonItem,
@@ -28,9 +30,7 @@ class AddPolygonInternalMixin:
         self._index_polygon_relationship(self._polygons[polygon.id])
         self._next_polygon_id = max(self._next_polygon_id, polygon.id + 1)
         should_paint = True if paint is None else bool(paint)
-        custom_color = self._via_score_color(self._polygons[polygon.id]) or self._object_color_for(
-            polygon.id
-        )
+        custom_color = self._polygon_display_color(self._polygons[polygon.id])
         if self._recycled_polygon_items:
             item = self._recycled_polygon_items.pop()
             if should_paint:

@@ -66,7 +66,9 @@ def test_external_remote_stitch_downloads_by_version_uuid(remote):
 
 def test_external_remote_review_is_signed_and_links_issued_review_batch(remote):
     client, service, project, arguments, requested = remote
-    order = client.issue_work(kind='vector_review', **arguments)
+    progress = []
+    order = client.issue_work(kind='vector_review', progress=lambda *row: progress.append(row), **arguments)
+    assert [row[:2] for row in progress if row[2].startswith("Запись пакета")] == [(1, 2), (2, 2)]
     assert order.related_batch_id
     batch = service._projection(project.id).get_review_batch(order.related_batch_id)
     assert batch is not None and batch.state.value == 'issued'

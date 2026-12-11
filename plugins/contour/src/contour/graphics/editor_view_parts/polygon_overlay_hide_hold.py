@@ -1,5 +1,6 @@
 """editor_view: polygon overlay hide hold."""
 from __future__ import annotations
+
 from PyQt6.QtCore import (
     QRectF,
     Qt,
@@ -11,6 +12,7 @@ from PyQt6.QtGui import (
     QPen,
 )
 from PyQt6.QtWidgets import QGraphicsPathItem
+
 from contour.graphics.geometry import (
     _polygons_center,
 )
@@ -32,12 +34,13 @@ class PolygonOverlayHideHoldMixin:
         self._ctrl_image_region_selection_enabled = bool(enabled)
 
     def fit_to_view(self) -> None:
-        rect = self._editor_scene.main_image_rect()
+        rect = self._editor_scene.navigation_base_rect()
         if rect.width() > 0 and rect.height() > 0:
             self._stop_zoom_animation()
             self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
             self._clamp_current_zoom_at_viewport_pixel(self._require_viewport().rect().center())
             self._update_navigation_scene_rect()
+            self.centerOn(rect.center())
             self.zoomChanged.emit(self.zoom_factor())
 
     def _set_polygon_overlay_hide_hold(

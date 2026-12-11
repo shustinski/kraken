@@ -1,7 +1,7 @@
 """services: assign project role."""
 from __future__ import annotations
 from typing import TYPE_CHECKING
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -232,6 +232,7 @@ class AssignProjectRoleMixin(Protocol):
     def export_review_package(
         self, project_id: str, batch_id: str, destination: str,
         context: CommandContext, *, work_reference: WorkReference | None = None,
+        progress: Callable[[int, int, str], None] | None = None,
     ) -> dict[str, Any]: ...
 
     def preflight_planned_issue(

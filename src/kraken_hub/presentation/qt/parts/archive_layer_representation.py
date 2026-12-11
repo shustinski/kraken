@@ -40,7 +40,8 @@ class ArchiveLayerRepresentationMixin:
         except Exception as exc:
             self._error(str(exc))
             return
-        self._load_representations(workspace, self._project_id, layer_id)
+        if str(getattr(workspace, "_selected_layer_id", "")) == str(layer_id):
+            self._load_representations(workspace, self._project_id, layer_id)
         if self._layer_dialog is not None:
             self._layer_dialog.set_pipeline(
                 self._pipeline_snapshot(self._project_id, layer_id)

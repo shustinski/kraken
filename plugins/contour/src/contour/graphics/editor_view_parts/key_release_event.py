@@ -1,6 +1,8 @@
 """editor_view: key release event."""
 from __future__ import annotations
+
 from time import perf_counter
+
 from PyQt6.QtCore import (
     QPoint,
 )
@@ -8,25 +10,23 @@ from PyQt6.QtGui import (
     QKeyEvent,
     QWheelEvent,
 )
+
 from contour.domain import PolygonData
+from contour.graphics.editor_hotkeys import event_matches_shortcut
+from contour.graphics.editor_view_parts.module_state import (
+    _ZOOM_EASING_FRACTION,
+    _ZOOM_SETTLE_RATIO,
+)
+from contour.graphics.tool_mode_logic import (
+    is_via_polygon,
+)
+from contour.graphics.tools import EditorTool
+
 from ...infrastructure.contact_placement_profiler import (
     SceneZoomProfile,
 )
 from ...infrastructure.profiling import (
     write_profile_report,
-)
-from contour.graphics.editor_hotkeys import event_matches_shortcut
-from contour.graphics.tool_mode_logic import (
-    is_via_polygon,
-)
-from contour.graphics.tools import EditorTool
-from contour.graphics.viewport_navigation import (
-    clamp_zoom_factor,
-)
-
-from contour.graphics.editor_view_parts.module_state import (
-    _ZOOM_EASING_FRACTION,
-    _ZOOM_SETTLE_RATIO,
 )
 
 
@@ -123,7 +123,7 @@ class KeyReleaseEventMixin:
             return
         current_zoom = self.zoom_factor()
         base_zoom = self._zoom_animation_target_zoom if self._zoom_animation_timer.isActive() else current_zoom
-        target_zoom = clamp_zoom_factor(base_zoom * float(factor))
+        target_zoom = self._clamp_editor_zoom(base_zoom * float(factor))
         if abs(target_zoom - current_zoom) <= 1e-9:
             return
         self._editor_scene.pause_deferred_geometry_repair()

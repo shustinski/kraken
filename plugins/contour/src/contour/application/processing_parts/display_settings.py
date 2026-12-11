@@ -1,20 +1,21 @@
 """processing: display settings."""
 from __future__ import annotations
-from typing import TYPE_CHECKING
+
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
-from contour.domain import PolygonData
+from typing import TYPE_CHECKING, Any
 
 from contour.application.processing_parts.module_state import VIA_DISPLAY_MODE_CIRCLE
-
 from contour.application.processing_parts.pipeline_step_config import normalize_via_display_mode
+from contour.domain import PolygonData
+
 
 @dataclass(slots=True)
 class DisplaySettings:
     external_color: str = "#28C76F"
     hole_color: str = "#FF9F43"
     selected_color: str = "#00CFE8"
+    via_color: str = "#FACC15"
     via_selection_color: str = "#FACC15"
     conductor_hover_highlight_color: str = "#FB923C"
     vertex_color: str = "#FF4D6D"
@@ -30,6 +31,7 @@ class DisplaySettings:
             "external_color": self.external_color,
             "hole_color": self.hole_color,
             "selected_color": self.selected_color,
+            "via_color": self.via_color,
             "via_selection_color": self.via_selection_color,
             "conductor_hover_highlight_color": self.conductor_hover_highlight_color,
             "vertex_color": self.vertex_color,
@@ -47,6 +49,7 @@ class DisplaySettings:
             external_color=str(payload.get("external_color", "#28C76F")),
             hole_color=str(payload.get("hole_color", "#FF9F43")),
             selected_color=str(payload.get("selected_color", "#00CFE8")),
+            via_color=str(payload.get("via_color", "#FACC15")),
             via_selection_color=str(payload.get("via_selection_color", "#FACC15")),
             conductor_hover_highlight_color=str(payload.get("conductor_hover_highlight_color", "#FB923C")),
             vertex_color=str(payload.get("vertex_color", "#FF4D6D")),

@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QMessageBox,
     QHeaderView,
     QPushButton,
     QTableWidget,
@@ -176,6 +177,7 @@ class WorkPlanningDialog(QDialog):
             row, "Завершить план", "Complete plan", lambda: self.transition("completed")
         )
         self.cancel_button = self._button(row, "Отменить план", "Cancel plan", lambda: self.transition("cancelled"))
+        self.delete_button = self._button(row, "Удалить план", "Delete plan", self.delete_plan)
         self.baseline_button = self._button(
             row, "Зафиксировать базовый план", "Capture baseline", self.capture_baseline
         )
@@ -503,7 +505,7 @@ class WorkPlanningDialog(QDialog):
 
     def open_work_item(self, plan_id, item_id):
         def loaded(plan):
-            if plan is None or all(item.id != item_id for item in plan.items):
+            if plan is None or plan.deleted or all(item.id != item_id for item in plan.items):
                 raise ValueError(self._t("Задача по ссылке недоступна", "This work link is unavailable"))
             self._show_plan(plan)
             self._select_work_item(item_id)
@@ -532,6 +534,7 @@ class WorkPlanningDialog(QDialog):
         selected = self.selected_item()
         selected_id = selected.id if selected else None
         self.plan = plan
+        self.delete_button.setEnabled(plan is not None)
         self.plan_tabs.setVisible(plan is not None)
         self.board_button.setVisible(plan is not None)
         if first_load and plan and (self._matrix_scope or not plan.items):
@@ -1102,6 +1105,27 @@ class WorkPlanningDialog(QDialog):
             ),
             created,
         )
+
+    def delete_plan(self):
+        if self.plan is None:
+            return
+        if QMessageBox.question(
+            self, self._t("Удалить план", "Delete plan"),
+            self._t("Удалить план из списка? История изменений будет сохранена.",
+                    "Remove this plan from the list? Its history will be retained."),
+        ) != QMessageBox.StandardButton.Yes:
+            return
+
+        def deleted(plan):
+            self._pending_command = None
+            self.plans.blockSignals(True)
+            index = next((i for i in range(self.plans.count()) if self.plans.itemData(i).id == plan.id), -1)
+            if index >= 0:
+                self.plans.removeItem(index)
+            self.plans.blockSignals(False)
+            self._show_plan(self.plans.currentData())
+
+        self._mutate("delete", {}, on_saved=deleted)
 
     def _mutate(self, operation, arguments, *, on_saved=None):
         if self.plan is None:

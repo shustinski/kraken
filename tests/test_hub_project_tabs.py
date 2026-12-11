@@ -258,3 +258,35 @@ def test_close_guard_blocks_with_multiple_open_projects(environment, tmp_path, m
     worker.wait(5000)
     controller._background_workers.discard(worker)
     assert controller._allow_close() is True
+
+def test_open_layer_shows_new_cif_and_versions_on_server_events(environment, tmp_path):
+    from kraken_manager.domain.project import RepresentationKind
+
+    controller, _, service, session = environment
+    project = _create_project(service, session, "LiveCIF", tmp_path)
+    layer = service.list_layers(project.id)[0]
+    image = service.create_representation(
+        principal=session.principal, project=service.get_project(project.id), layer=layer,
+        name="Images", kind=RepresentationKind.IMAGE, active=True, idempotency_key="live-images",
+    )
+    controller.open_project(_item(project))
+    workspace = controller._workspace
+    controller._select_layer(workspace, str(project.id), workspace.layer_model.layer_by_id(str(layer.id)))
+    vector = service.create_representation(
+        principal=session.principal, project=service.get_project(project.id), layer=service.get_layer(project.id, layer.id),
+        name="CIF", kind=RepresentationKind.VECTOR, source_image_representation_id=image.id,
+        active=True, idempotency_key="live-cif",
+    )
+    assert workspace.vector_representation_combo.findData(str(vector.id)) == -1
+
+    def deliver(name):
+        controller._on_remote_wake(ProjectEventWake(project_id=str(project.id), event_type=name, event_id=name))
+        controller._sync_timer.stop()
+        controller._drain_live_wakes()
+
+    deliver("RepresentationCreated")
+    assert workspace.vector_representation_combo.currentData() == str(vector.id)
+    previous = workspace.matrix_view.session().generation
+    deliver("ArtifactVersionAdded")
+    assert workspace.matrix_view.session().generation > previous
+    assert not workspace.matrix_view.session().source_revision

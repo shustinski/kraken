@@ -15,7 +15,8 @@ class ScopeContentMixin:
         project_id,
         *,
         layer_id=None,
-    ) -> dict[str, tuple]:
+        deferred: bool = False,
+    ) -> dict[str, object]:
         from PyQt6.QtCore import QUrl
         from PyQt6.QtGui import QDesktopServices
         from PyQt6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
@@ -26,96 +27,76 @@ class ScopeContentMixin:
             if not callable(permission_reader)
             else permission_reader(project_id, self.session.principal)
         )
-        list_notes = getattr(self.service, "list_notes", None)
-        notes = (
-            ()
-            if not callable(list_notes)
-            else list_notes(project_id, layer_id=layer_id)
-        )
+        from functools import cache
+
+        @cache
+        def raw_notes():
+            reader = getattr(self.service, "list_notes", None)
+            return () if not callable(reader) else tuple(reader(project_id, layer_id=layer_id))
+
         wanted_scopes = (
-            {
-                ArtifactScope.PROJECT_ATTACHMENT,
-                ArtifactScope.PROJECT_EXTERNAL_LINK,
-            }
-            if layer_id is None
-            else {
-                ArtifactScope.LAYER_ATTACHMENT,
-                ArtifactScope.LAYER_EXTERNAL_LINK,
-            }
+            {ArtifactScope.PROJECT_ATTACHMENT, ArtifactScope.PROJECT_EXTERNAL_LINK}
+            if layer_id is None else {ArtifactScope.LAYER_ATTACHMENT, ArtifactScope.LAYER_EXTERNAL_LINK}
         )
-        list_series = getattr(self.service, "list_artifact_series", None)
-        available_series = (
-            ()
-            if not callable(list_series)
-            else list_series(
-                project_id,
-                layer_id=layer_id,
-                scopes=tuple(wanted_scopes), include_archived=True,
+
+        @cache
+        def series_items():
+            reader = getattr(self.service, "list_artifact_series", None)
+            available = () if not callable(reader) else reader(
+                project_id, layer_id=layer_id, scopes=tuple(wanted_scopes), include_archived=True,
             )
-        )
-        series_items = tuple(
-            series
-            for series in available_series
-            if series.scope in wanted_scopes
-            and (
-                (layer_id is None and series.layer_id is None)
-                or str(series.layer_id) == str(layer_id)
-            )
-        )
-        files: list[Mapping[str, object]] = []
-        versions: list[Mapping[str, object]] = []
-        series_versions = [(series, self.service.artifact_versions(project_id, series.id)) for series in series_items]
-        authors = {str(note.author_principal_id) for note in notes}
-        authors.update(str(v.author_principal_id) for _, items in series_versions for v in items)
-        principals = self.service.principal_names(project_id, authors) if authors else {}
-        for series, items in series_versions:
-            active = self.service.active_artifact_version(project_id, series.id)
-            files.append(
-                {
+            return tuple(series for series in available if series.scope in wanted_scopes and (
+                (layer_id is None and series.layer_id is None) or str(series.layer_id) == str(layer_id)
+            ))
+
+        @cache
+        def active_version(series_id):
+            return self.service.active_artifact_version(project_id, series_id)
+
+        def load_notes():
+            notes = raw_notes()
+            authors = {str(note.author_principal_id) for note in notes}
+            names = self.service.principal_names(project_id, authors) if authors else {}
+            return tuple({
+                "revision": note.revision, "body": note.body,
+                "author": names.get(str(note.author_principal_id), str(note.author_principal_id)),
+                "recorded_at": note.recorded_at.isoformat(),
+            } for note in notes)
+
+        def load_files():
+            files = []
+            for series in series_items():
+                active = active_version(series.id)
+                files.append({
                     "name": series.name,
-                    "scope": (
-                        "Вложение"
-                        if series.scope
-                        in {
-                            ArtifactScope.PROJECT_ATTACHMENT,
-                            ArtifactScope.LAYER_ATTACHMENT,
-                        }
-                        else "Внешняя ссылка"
-                    ),
-                    "active_version": (
-                        "—" if active is None else active.filename
-                    ),
-                    "archived": series.archived,
-                    "_series": series,
-                }
-            )
-            for version in items:
-                versions.append(
-                    {
+                    "scope": "Вложение" if series.scope in {
+                        ArtifactScope.PROJECT_ATTACHMENT, ArtifactScope.LAYER_ATTACHMENT,
+                    } else "Внешняя ссылка",
+                    "active_version": "—" if active is None else active.filename,
+                    "archived": series.archived, "_series": series,
+                })
+            return tuple(files)
+
+        def load_versions():
+            items_by_series = [(series, self.service.artifact_versions(project_id, series.id)) for series in series_items()]
+            authors = {str(version.author_principal_id) for _, items in items_by_series for version in items}
+            names = self.service.principal_names(project_id, authors) if authors else {}
+            versions = []
+            for series, items in items_by_series:
+                active = active_version(series.id)
+                for version in items:
+                    versions.append({
                         "filename": version.filename,
                         "size": f"{version.size_bytes:,}".replace(",", " ") + " байт",
                         "sha256": version.sha256,
-                        "author": principals.get(
-                            str(version.author_principal_id),
-                            str(version.author_principal_id),
-                        ),
+                        "author": names.get(str(version.author_principal_id), str(version.author_principal_id)),
                         "created_at": version.created_at.isoformat(),
-                        "parent": (
-                            "—"
-                            if version.parent_version_id is None
-                            else str(version.parent_version_id)
-                        ),
-                        "tool": " ".join(
-                            value
-                            for value in (version.tool_name, version.tool_version)
-                            if value
-                        )
-                        or "—",
+                        "parent": "—" if version.parent_version_id is None else str(version.parent_version_id),
+                        "tool": " ".join(value for value in (version.tool_name, version.tool_version) if value) or "—",
                         "provenance": dict(version.parameters),
-                        "active": active is not None and active.id == version.id,
-                        "_version": version,
-                    }
-                )
+                        "active": active is not None and active.id == version.id, "_version": version,
+                    })
+            return tuple(versions)
 
         def add_note() -> None:
             body, accepted = QInputDialog.getMultiLineText(
@@ -141,6 +122,7 @@ class ScopeContentMixin:
                 )
 
         def revise_note() -> None:
+            notes = raw_notes()
             if not notes:
                 QMessageBox.information(
                     self.shell,
@@ -427,22 +409,11 @@ class ScopeContentMixin:
             if Permission.IMPORT_ARTIFACT in permissions
             else (("Открыть / экспортировать", export_or_open),)
         )
-        return {
-            "notes": tuple(
-                {
-                    "revision": note.revision,
-                    "body": note.body,
-                    "author": principals.get(
-                        str(note.author_principal_id),
-                        str(note.author_principal_id),
-                    ),
-                    "recorded_at": note.recorded_at.isoformat(),
-                }
-                for note in notes
-            ),
-            "files": tuple(files),
-            "versions": tuple(versions),
-            "actions": tuple(general_actions),
-            "file_actions": file_actions,
-            "version_actions": version_actions,
+        result = {
+            "actions": tuple(general_actions), "file_actions": file_actions, "version_actions": version_actions,
         }
+        if deferred:
+            result.update(notes_loader=load_notes, files_loader=load_files, versions_loader=load_versions)
+        else:
+            result.update(notes=load_notes(), files=load_files(), versions=load_versions())
+        return result

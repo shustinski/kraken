@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-11
+
+### Added
+- Fit the whole frame field in the window and move across it without the 7×7 grid limit. Neighbor images and contours load in the background. Vectors stay visible on the overview, and each frame can be selected on its own.
+- On a frame that has both polygons and vias, show how many objects of each type there are and highlight the smaller count in red. Continue working, delete the selected type, or cancel.
+- Choose a separate via color in the display settings. Vias are yellow by default.
+
+### Fixed
+- Light controls in the dark theme, and the mode switch now lines up with the tools.
+- Batch recognition no longer fails when Windows briefly locks `progress.json`.
+- Recognized contours stay visible when moving between frames, including on neighboring frames before the CIF is saved.
+- Returning results closes Contour at once. Kraken Hub shows CIF transfer and the save step. Large batches wait longer, and a finished result can be saved after a dropped connection without recognizing again.
+
 ## [Unreleased]
 
 ### Changed

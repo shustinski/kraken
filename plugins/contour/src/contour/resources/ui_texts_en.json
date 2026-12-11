@@ -461,7 +461,6 @@
     "manual_save_transition_blocked_text": "Save failed; navigation cancelled — your edits were kept.",
     "manual_save_transition_blocked_title": "Save failed",
     "neighbor_columns_label": "Frames per row",
-    "neighbor_max_grid_label": "Grid size",
     "neighbor_opacity_label": "Neighbor opacity",
     "neighbor_overlap_label": "Frame overlap",
     "noisy_traces_via_preset_button": "Preset: bright contacts on traces",

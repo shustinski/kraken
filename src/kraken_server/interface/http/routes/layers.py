@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from kraken_server.interface.http.context import HttpContext
 from kraken_server.interface.http.prefix import API_PREFIX
+from kraken_server.interface.http.progress import progress_lines
 from kraken_server.interface.session import SessionPrincipal
 from kraken_server.services import CommandContext, NotFoundError, ValidationError
 
@@ -71,6 +72,12 @@ def register(ctx: HttpContext) -> None:
             raise NotFoundError(layer_id)
         return binding
 
+    @app.get(f"{API_PREFIX}/projects/{{project_id}}/layers/{{layer_id}}/files/summary")
+    def get_layer_file_summary(
+        project_id: str, layer_id: str, _: SessionPrincipal = Depends(project_reader),
+    ) -> dict[str, Any]:
+        return {"binding": backend.layer_file_summary(project_id, layer_id)}
+
     @app.post(f"{API_PREFIX}/projects/{{project_id}}/layers/scan")
     def scan_layer_source(
         project_id: str,
@@ -107,17 +114,21 @@ def register(ctx: HttpContext) -> None:
         payload: dict[str, Any],
         actor: SessionPrincipal = Depends(shared_mutation_actor),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    ) -> dict[str, Any]:
+        accept: str = Header(default="application/json"),
+    ) -> Any:
         operation = getattr(backend, "import_workspace_layer", None)
         if operation is None:
             raise HTTPException(status_code=503, detail="Сервер не принимает импорт слоя")
-        async with heavy_operations:
-            return await run_in_threadpool(
-                operation,
-                project_id,
-                payload,
-                command_context(actor, idempotency_key, None, revision_required=False),
-            )
+        context = command_context(actor, idempotency_key, None, revision_required=False)
+        if accept != "application/x-ndjson":
+            async with heavy_operations:
+                return await run_in_threadpool(operation, project_id, payload, context)
+
+        def import_files(progress, cancelled):
+            return operation(project_id, payload, context, progress=progress, cancelled=cancelled)
+
+        records = progress_lines(import_files, heavy_operations, initial="Подготовка файлов на сервере…")
+        return ctx.StreamingResponse(records, status_code=201, media_type="application/x-ndjson")
 
     @app.post(f"{API_PREFIX}/projects/{{project_id}}/layers/{{layer_id}}/rename")
     def rename_layer(

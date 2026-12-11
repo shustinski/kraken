@@ -1,5 +1,6 @@
 """builders: build visual panel."""
 from __future__ import annotations
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QFrame,
@@ -8,7 +9,9 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
 from contour.graphics_view import PolygonEditorView
+
 
 def build_visual_panel(self) -> QWidget:
     panel = QWidget()
@@ -25,6 +28,7 @@ def build_visual_panel(self) -> QWidget:
     self.polygon_editor.set_frame_navigation_guard(self.confirm_ok_to_leave_current_vectors)
     self.polygon_editor.polygonsEdited.connect(self._on_polygons_edited)
     self.polygon_editor.polygonsEdited.connect(self._update_editor_selection_status)
+    self.polygon_editor.polygonsEdited.connect(self._review_mixed_frame, Qt.ConnectionType.QueuedConnection)
     self.polygon_editor.activePolygonChanged.connect(self._update_editor_selection_status)
     self.polygon_editor.logRequested.connect(self._append_log)
     self.polygon_editor.imageClicked.connect(self._on_editor_image_clicked)

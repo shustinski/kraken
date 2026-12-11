@@ -234,6 +234,7 @@ def register(ctx: HttpContext) -> None:
         as_of: datetime | None = None,
         frame_id: str | None = None,
         count_only: bool = False,
+        include_registered_count: bool = False,
         x1: int = 1,
         y1: int = 1,
         x2: int | None = None,
@@ -242,7 +243,12 @@ def register(ctx: HttpContext) -> None:
     ) -> dict[str, Any]:
         count = getattr(backend, "representation_frame_count", None)
         if count_only and callable(count) and as_of is None and not frame_id and (x1, y1, x2, y2) == (1, 1, None, None):
-            return {"count": count(project_id, layer_id, representation_id)}
+            result = {"count": count(project_id, layer_id, representation_id)}
+            if include_registered_count:
+                registered = getattr(backend, "registered_layer_frame_count", None)
+                if registered is not None:
+                    result["registered_count"] = registered(project_id, layer_id)
+            return result
         project = backend.get_project(project_id)
         bounds = (x1, y1, int(project["width"]) if x2 is None else x2,
                   int(project["height"]) if y2 is None else y2)

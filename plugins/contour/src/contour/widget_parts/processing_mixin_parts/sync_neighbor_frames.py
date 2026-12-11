@@ -1,6 +1,10 @@
 """processing_mixin: sync neighbor frames."""
 from __future__ import annotations
+
 from typing import Any
+
+from PyQt6.QtCore import QRectF
+
 from contour.widget_parts._imports import (
     Path,
     QTimer,
@@ -71,7 +75,6 @@ class SyncNeighborFramesMixin:
         columns = max(1, int(self.neighbor_columns_spin.value()))
         current_row = current_index // columns
         current_column = current_index % columns
-        radius = self._neighbor_grid_size() // 2
         previous_sync_path = getattr(self, "_neighbor_sync_image_path", None)
         self._neighbor_sync_image_path = normalized_current_path
         if str(previous_sync_path or "") != normalized_current_path:
@@ -83,27 +86,32 @@ class SyncNeighborFramesMixin:
         scene._pending_neighbor_frames = None
         scene.clear_neighbor_frames()
         specs: list[tuple[int, int, str]] = []
-        for row_offset in range(-radius, radius + 1):
-            for column_offset in range(-radius, radius + 1):
-                if row_offset == 0 and column_offset == 0:
-                    continue
-                row = current_row + row_offset
-                column = current_column + column_offset
-                if row < 0 or column < 0 or column >= columns:
-                    continue
-                index = row * columns + column
-                if index < 0 or index >= len(image_paths):
-                    continue
-                image_path = image_paths[index]
-                specs.append((column_offset, row_offset, image_path))
+        for index, image_path in enumerate(image_paths):
+            if index != current_index:
+                row, column = divmod(index, columns)
+                specs.append((column - current_column, row - current_row, str(Path(image_path))))
+        main = scene.main_image_rect()
+        overlap = max(0.0, min(float(self.neighbor_overlap_spin.value()), min(main.width(), main.height()) - 1.0))
+        step_x, step_y = max(1.0, main.width() - overlap), max(1.0, main.height() - overlap)
+        rows = (len(image_paths) + columns - 1) // columns
+        scene._neighbor_field_bounds = QRectF(
+            -current_column * step_x, -current_row * step_y,
+            (min(columns, len(image_paths)) - 1) * step_x + main.width(),
+            (rows - 1) * step_y + main.height(),
+        )
+        if not getattr(self, "_neighbor_view_connected", False) and hasattr(self, "_on_neighbor_view_changed"):
+            self.polygon_editor.horizontalScrollBar().valueChanged.connect(self._on_neighbor_view_changed)
+            self.polygon_editor.verticalScrollBar().valueChanged.connect(self._on_neighbor_view_changed)
+            self.polygon_editor.zoomChanged.connect(self._on_neighbor_view_changed)
+            self._neighbor_view_connected = True
         self._neighbor_frame_specs = specs
-        spec_paths = {str(Path(path)) for _column_offset, _row_offset, path in specs}
+        self._neighbor_spec_source = specs
+        self._neighbor_spec_lookup = {(column, row): path for column, row, path in specs}
+        self._neighbor_field_range = (-current_column, columns - current_column - 1, -current_row, rows - current_row - 1)
+        self._neighbor_failed_paths = set()
+        spec_paths = {path for _column_offset, _row_offset, path in specs}
+        self._neighbor_spec_paths = spec_paths
         self._neighbor_queued_paths.intersection_update(spec_paths)
         self._apply_cached_neighbor_frames()
-        for _column_offset, _row_offset, image_path in specs:
-            if self._neighbor_frame_image(image_path) is None:
-                self._queue_neighbor_frame_load(image_path)
-        if getattr(self, "_neighbor_queued_paths", set()):
-            self._schedule_neighbor_frame_apply(delay_ms=50)
-        elif session is not None:
+        if session is not None and not getattr(self, "_neighbor_queued_paths", set()):
             session.complete_pending("neighbor_sync", suffix="_cached_only")

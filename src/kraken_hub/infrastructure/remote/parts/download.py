@@ -10,6 +10,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from kraken_core.transfer_progress import REVIEW_STREAM, FileProgress
+from kraken_hub.infrastructure.remote.parts.request import read_progress_result
 from kraken_hub.infrastructure.remote.parts.extract_review_archive import RemoteServerError
 
 
@@ -98,12 +100,16 @@ class DownloadMixin:
         method: str = "GET",
         headers: Mapping[str, str] | None = None,
         progress: Callable[[int, int | None], None] | None = None,
+        timeout: float | None = None,
+        preparation: FileProgress | None = None,
     ) -> Path:
         request_headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/octet-stream",
             **dict(headers or {}),
         }
+        if preparation is not None:
+            request_headers["Accept"] = REVIEW_STREAM
         request = urllib.request.Request(
             f"{self.base_url}{path}",
             headers=request_headers,
@@ -111,24 +117,35 @@ class DownloadMixin:
         )
         destination.parent.mkdir(parents=True, exist_ok=True)
         created_identity = None
+        request_timeout = self.timeout if timeout is None else max(timeout, self.timeout)
         try:
             with (
-                urllib.request.urlopen(request, timeout=self.timeout) as response,
+                urllib.request.urlopen(request, timeout=request_timeout) as response,
                 destination.open("xb") as output,
             ):
                 created = os.fstat(output.fileno())
                 created_identity = (created.st_dev, created.st_ino)
-                if progress is None:
+                if progress is None and preparation is None:
                     shutil.copyfileobj(response, output, length=1024 * 1024)
                 else:
-                    total = response.headers.get("Content-Length")
-                    expected = int(total) if total and total.isdecimal() else None
+                    size = response.headers.get("Content-Length")
+                    expected = int(size) if size and size.isdecimal() else None
+                    if preparation and response.headers.get("Content-Type", "").partition(";")[0] == REVIEW_STREAM:
+                        expected = read_progress_result(response, preparation, line_limit=64 * 1024)
+                        if type(expected) is not int or expected <= 0:
+                            raise RemoteServerError("Некорректный размер пакета проверки")
                     received = 0
-                    progress(received, expected)
-                    while chunk := response.read(1024 * 1024):
-                        output.write(chunk)
-                        received += len(chunk)
+                    if progress:
                         progress(received, expected)
+                    while chunk := response.read(1024 * 1024):
+                        received += len(chunk)
+                        if expected is not None and received > expected:
+                            raise RemoteServerError("Размер файла превышает объявленный сервером")
+                        output.write(chunk)
+                        if progress:
+                            progress(received, expected)
+                    if expected is not None and received != expected:
+                        raise RemoteServerError("Получен неполный файл")
         except urllib.error.HTTPError as exc:
             _cleanup_partial_download(destination, created_identity)
             detail = exc.read().decode("utf-8", errors="replace")

@@ -69,7 +69,6 @@ _SECTIONS: tuple[tuple[str, tuple[tuple[str | None, str], ...]], ...] = (
             (None, "show_neighbor_frames_checkbox"),
             (None, "show_neighbor_vectors_checkbox"),
             ("neighbor_columns_label_widget", "neighbor_columns_spin"),
-            ("neighbor_max_grid_label_widget", "neighbor_max_grid_spin"),
             ("neighbor_opacity_label_widget", "neighbor_opacity_spin"),
             ("neighbor_overlap_label_widget", "neighbor_overlap_spin"),
         ),

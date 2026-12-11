@@ -53,10 +53,11 @@ class AddLayerImagesMixin:
             except Exception as exc:
                 QMessageBox.warning(dialog, "Не удалось добавить изображения", str(exc))
                 return
-            self._load_representations(workspace, project_id, str(layer.id))
-            workspace.image_representation_combo.setCurrentIndex(
-                workspace.image_representation_combo.findData(str(representation.id))
-            )
+            if str(getattr(workspace, "_selected_layer_id", "")) == str(layer.id):
+                self._load_representations(workspace, project_id, str(layer.id))
+                workspace.image_representation_combo.setCurrentIndex(
+                    workspace.image_representation_combo.findData(str(representation.id))
+                )
             if self._layer_dialog is not None:
                 self._layer_dialog.set_pipeline(self._pipeline_snapshot(project_id, layer.id))
             return

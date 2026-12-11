@@ -1,5 +1,6 @@
 """Review issuance requires CIF for every selected frame, not just a CIF block."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ from PyQt6.QtWidgets import QComboBox, QDialog, QWidget
 from kraken_hub.presentation.qt.parts.send_selection_review import SendSelectionReviewMixin
 from kraken_manager.application.errors import ConflictError
 from kraken_manager.domain.work_reference import WorkReference
+from kraken_manager.domain.project import RepresentationKind
 from tests.test_review_workflow_usecases import Fixture
 from tests.test_work_orders import _project_with_frames, _service
 
@@ -42,6 +44,13 @@ def test_dialog_offers_review_only_for_complete_selected_cif(qtbot, monkeypatch,
     controller.service = SimpleNamespace(
         list_performers=lambda: [SimpleNamespace(name="Worker", id="worker", active=True, principal_id="actor")],
         work_plan_choices=lambda _pid: (),
+        list_representations=lambda _pid, _lid: (
+            SimpleNamespace(id="images", kind=RepresentationKind.IMAGE, active=True),
+            SimpleNamespace(
+                id="vectors", kind=RepresentationKind.VECTOR, active=True,
+                created_at=datetime.now(UTC), source_image_representation_id="images",
+            ),
+        ),
         profile=SimpleNamespace(capabilities=SimpleNamespace(max_frames=100)),
         frame_cells=lambda _pid, _lid, rid, **_kw: tuple(
             SimpleNamespace(x=x, y=y, artifact_version_id=f"version-{x}", sha256="digest")

@@ -146,6 +146,7 @@ class DesktopOperations(Protocol):
         *,
         registry: object,
         live_environment: Mapping[str, str] | None = None,
+        progress: Callable[[int, int, str], None] | None = None,
     ) -> dict[str, Any]: ...
 
     def scan_integrity(self) -> IntegrityScanResult: ...

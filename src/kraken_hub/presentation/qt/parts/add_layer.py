@@ -147,12 +147,16 @@ class AddLayerMixin:
         progress_dialog.setAutoReset(False)
         progress_dialog.canceled.connect(cancelled.set)
 
+        layer_name = dialog.layer_name
+        layer_type = dialog.layer_type
+        principal = self.session.principal
+
         def perform(*, progress, cancelled):
             return self.service.create_layer_from_disk(
-                principal=self.session.principal,
+                principal=principal,
                 project=project,
-                name=dialog.layer_name,
-                layer_type=dialog.layer_type,
+                name=layer_name,
+                layer_type=layer_type,
                 order=order,
                 scan=scan,
                 conversion=conversion,
@@ -164,10 +168,10 @@ class AddLayerMixin:
         worker = _LayerCreateThread(perform, cancelled=cancelled, parent=self.shell)
 
         def update_progress(done: int, total: int, label: str) -> None:
-            progress_dialog.setMaximum(max(1, total))
+            progress_dialog.setRange(0, total)
             progress_dialog.setValue(done)
             progress_dialog.setLabelText(
-                f"Скопировано и обработано: {done:n} из {total:n}\n{label}"
+                f"Выполнено операций: {done:n} из {total:n}\n{label}" if total else label
             )
 
         def succeeded(result: object) -> None:
@@ -184,7 +188,9 @@ class AddLayerMixin:
 
         def failed(message: str) -> None:
             progress_dialog.close()
-            if cancelled.is_set():
+            if cancelled.is_set() and is_remote:
+                QMessageBox.information(self.shell, "Запрошена отмена импорта", message)
+            elif cancelled.is_set():
                 QMessageBox.information(
                     self.shell,
                     "Импорт отменён",

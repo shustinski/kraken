@@ -5,7 +5,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from typing import Any
 from kraken_agent.runner import PluginRegistry
@@ -110,6 +110,7 @@ class SubmitPluginJobMixin:
         *,
         registry: PluginRegistry,
         live_environment: Mapping[str, str] | None = None,
+        progress: Callable[[int, int, str], None] | None = None,
     ) -> dict[str, Any]:
         from kraken_agent.server_worker import ServerAgentWorker
 
@@ -119,6 +120,7 @@ class SubmitPluginJobMixin:
             token=self.auth.access_token,
             data_dir=self.data_dir / "desktop-jobs" / str(job_id),
             registry=registry,
+            progress=progress,
             headers={"X-Kraken-Role": str(self.acting_role)} if getattr(self, "acting_role", None) else {},
         )
         if live_environment:

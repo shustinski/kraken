@@ -5,17 +5,21 @@ from __future__ import annotations
 import shutil
 import tempfile
 import zipfile
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import anyio
 from fastapi import Request
 
+from kraken_core.transfer_progress import REVIEW_STREAM
+from kraken_manager.domain.work_reference import WorkReference
 from kraken_server.interface.http.context import HttpContext
 from kraken_server.interface.http.prefix import API_PREFIX
+from kraken_server.interface.http.progress import progress_lines
 from kraken_server.interface.session import SessionPrincipal
 from kraken_server.services import ValidationError
-from kraken_manager.domain.work_reference import WorkReference
 
 
 def register(ctx: HttpContext) -> None:
@@ -90,8 +94,9 @@ def register(ctx: HttpContext) -> None:
         actor: SessionPrincipal = Depends(shared_mutation_actor),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
         if_match: str | None = Header(default=None, alias="If-Match"),
+        accept: str = Header(default="application/zip"),
     ) -> Any:
-        return await stream_package(project_id, batch_id, actor, idempotency_key, if_match)
+        return await stream_package(project_id, batch_id, actor, idempotency_key, if_match, accept)
 
     @app.post(planned + "/package/{batch_id}")
     async def export_planned_review(
@@ -99,34 +104,75 @@ def register(ctx: HttpContext) -> None:
         actor: SessionPrincipal = Depends(shared_mutation_actor),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
         if_match: str | None = Header(default=None, alias="If-Match"),
+        accept: str = Header(default="application/zip"),
     ) -> Any:
-        return await stream_package(str(project_id), str(batch_id), actor, idempotency_key, if_match,
+        return await stream_package(str(project_id), str(batch_id), actor, idempotency_key, if_match, accept,
                                     WorkReference(str(project_id), str(plan_id), str(item_id)))
 
-    async def stream_package(project_id, batch_id, actor, idempotency_key, if_match, reference=None):
-        def build_archive() -> tuple[Path, Path, dict[str, Any]]:
-            staging = Path(tempfile.mkdtemp(prefix="kraken-review-export-"))
+    async def stream_package(project_id, batch_id, actor, idempotency_key, if_match, accept, reference=None):
+        context = command_context(actor, idempotency_key, if_match, revision_required=True)
+
+        def build_archive(staging, progress=None):
             package_dir = staging / "package"
             archive = staging / "review.zip"
-            try:
-                issued = backend.export_review_package(
-                    project_id,
-                    batch_id,
-                    str(package_dir),
-                    command_context(actor, idempotency_key, if_match, revision_required=True),
-                    **({"work_reference": reference} if reference else {}),
-                )
-                with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as output:
-                    for source in sorted(package_dir.rglob("*")):
-                        if source.is_file():
-                            output.write(source, source.relative_to(package_dir).as_posix())
-            except Exception:
-                shutil.rmtree(staging, ignore_errors=True)
-                raise
-            return staging, archive, issued
+            issued = backend.export_review_package(
+                project_id, batch_id, str(package_dir), context,
+                **({"work_reference": reference} if reference else {}),
+                **({"progress": progress} if progress else {}),
+            )
+            sources = sorted(path for path in package_dir.rglob("*") if path.is_file())
+            if not sources:
+                raise ValidationError("Сервер не подготовил файлы пакета проверки")
+            with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_STORED, allowZip64=True) as output:
+                for i, source in enumerate(sources, 1):
+                    output.write(source, source.relative_to(package_dir).as_posix())
+                    if progress:
+                        progress(i, len(sources), "Создание архива на сервере")
+            return issued
 
-        async with heavy_operations:
-            staging, archive, issued = await run_in_threadpool(build_archive)
+        if accept == REVIEW_STREAM:
+            async def with_progress():
+                folder = tempfile.TemporaryDirectory(prefix="kraken-review-export-")
+                try:
+                    staging = Path(folder.name)
+                    archive = staging / "review.zip"
+                    ready = False
+
+                    def prepare(report, cancelled):
+                        nonlocal ready
+
+                        def progress(done, total, label):
+                            if cancelled.is_set():
+                                raise ValidationError("Передача пакета прервана")
+                            report(done, total, label)
+
+                        build_archive(staging, progress)
+                        size = archive.stat().st_size
+                        ready = True
+                        return size
+
+                    records = progress_lines(prepare, heavy_operations, initial="Подготовка пакета на сервере…")
+                    async with aclosing(records):
+                        async for record in records:
+                            yield record
+                    if ready:
+                        async with await anyio.open_file(archive, "rb") as source:
+                            while chunk := await source.read(1024 * 1024):
+                                yield chunk
+                finally:
+                    with anyio.CancelScope(shield=True):
+                        await anyio.to_thread.run_sync(folder.cleanup)
+
+            return StreamingResponse(with_progress(), media_type=REVIEW_STREAM)
+
+        staging = Path(tempfile.mkdtemp(prefix="kraken-review-export-"))
+        archive = staging / "review.zip"
+        try:
+            async with heavy_operations:
+                issued = await run_in_threadpool(build_archive, staging)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
 
         def chunks() -> Any:
             try:
@@ -141,6 +187,7 @@ def register(ctx: HttpContext) -> None:
             media_type="application/zip",
             headers={
                 "Content-Disposition": f'attachment; filename="review-{batch_id}.zip"',
+                "Content-Length": str(archive.stat().st_size),
                 "X-Kraken-Review-Revision": str(issued.get("revision", "")),
             },
         )

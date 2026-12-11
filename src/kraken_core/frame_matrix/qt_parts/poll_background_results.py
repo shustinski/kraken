@@ -272,6 +272,11 @@ class PollBackgroundResultsMixin:
         self._mosaic_retry_generation = generation
         QTimer.singleShot(delay, lambda: self._retry_mosaics_if_current(generation))
 
+    def _reset_mosaic_retry(self) -> None:
+        self._mosaic_retry_generation = getattr(self, "_mosaic_retry_generation", 0) + 1
+        self._mosaic_retry_scheduled = False
+        self._mosaic_retry_delay_ms = _MOSAIC_RETRY_MS
+
     def _retry_mosaics_if_current(self, generation: int) -> None:
         if generation == self._mosaic_retry_generation:
             self._retry_mosaics()
@@ -298,7 +303,7 @@ class PollBackgroundResultsMixin:
         if self._last_applied_signature != self._request_signature(self._current_viewport_request()):
             return
         load_mosaic = self._mosaic_loader()
-        if not self._mosaic_requested or load_mosaic is None or self._thumbnail_cache is None:
+        if load_mosaic is None or self._thumbnail_cache is None:
             return
         wanted = {(x, y) for x, y, *_ in self._mosaic_requested}
         profiling.timing("matrix_tile_timing", "retry_sent", side="client", tiles=len(wanted))

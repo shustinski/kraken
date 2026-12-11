@@ -13,6 +13,7 @@ from kraken_manager.presentation.qt.models import LayerListItem
 
 class OpenLayerManagerMixin:
     def _load_layers(self, workspace, project) -> None:
+        workspace._matrix_project = project
         colors = {
             "metal": "#60A5FA",
             "contact": "#F59E0B",
@@ -24,11 +25,16 @@ class OpenLayerManagerMixin:
             for layer in self.service.list_layers(project.id)
         )
         workspace.sync_layer_tabs()
-        if self._layer_dialog is not None:
+        if (self._layer_dialog is not None
+                and str(getattr(self._layer_dialog, "project_id", project.id)) == str(project.id)):
+            selected = getattr(self._layer_dialog, "selected_layer_id", "") or str(getattr(workspace, "_selected_layer_id", ""))
             self._layer_dialog.set_layers(
                 list(workspace.layer_model.items()),
-                str(getattr(workspace, "_selected_layer_id", "")),
+                selected,
             )
+            current = getattr(self._layer_dialog, "selected_layer_id", "")
+            if current and current != selected:
+                self._refresh_layer_pipeline(project.id, current, background=True)
 
     def _show_created_layer(self, workspace, project_id, layer) -> None:
         """Reload and select a layer so its registered image source is visible."""
@@ -44,16 +50,15 @@ class OpenLayerManagerMixin:
             if str(workspace.layer_tabs.tabData(index)) == str(layer.id):
                 if workspace.layer_tabs.currentIndex() != index:
                     workspace.layer_tabs.setCurrentIndex(index)
+                    if getattr(workspace, "_selected_layer_id", None) == item.layer_id:
+                        return
                 break
         self._select_layer(workspace, project_id, item)
 
     def _select_layer(self, workspace, project_id, item: LayerListItem) -> None:
         workspace._selected_layer_id = item.layer_id
         workspace.add_image_representation_button.setEnabled(True)
-        self._load_representations(workspace, project_id, item.layer_id)
-        if self._layer_dialog is not None:
-            self._layer_dialog.select_layer(item.layer_id)
-            self._refresh_layer_pipeline(project_id, item.layer_id)
+        self._load_selected_layer(workspace, project_id, item.layer_id)
 
     def open_layer_manager(self) -> None:
         profile = profiling.begin_region("layer_manager")
@@ -99,13 +104,14 @@ class OpenLayerManagerMixin:
             self._layer_dialog = dialog
             if profile is not None:
                 profile.checkpoint("dialog_created")
+        selected = getattr(self._layer_dialog, "selected_layer_id", "") or str(getattr(workspace, "_selected_layer_id", ""))
         self._layer_dialog.set_layers(
             list(workspace.layer_model.items()),
-            str(getattr(workspace, "_selected_layer_id", "")),
+            selected,
         )
         if profile is not None:
             profile.checkpoint("layers_loaded")
-        selected = str(getattr(workspace, "_selected_layer_id", ""))
+        selected = getattr(self._layer_dialog, "selected_layer_id", "") or selected
         if selected and not self._refresh_layer_pipeline(project_id, selected):
             return False
         if profile is not None:

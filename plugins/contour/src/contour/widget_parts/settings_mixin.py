@@ -95,7 +95,6 @@ class WidgetSettingsMixin(WidgetMixinHost):
             QSignalBlocker(self.show_neighbor_frames_checkbox),
             QSignalBlocker(self.show_neighbor_vectors_checkbox),
             QSignalBlocker(self.neighbor_columns_spin),
-            QSignalBlocker(self.neighbor_max_grid_spin),
             QSignalBlocker(self.neighbor_opacity_spin),
             QSignalBlocker(self.neighbor_overlap_spin),
             QSignalBlocker(self.autosave_on_frame_transition_checkbox),
@@ -114,6 +113,7 @@ class WidgetSettingsMixin(WidgetMixinHost):
         self._restoring_display_settings = True
         try:
             self._update_color_button(self.external_color_button, self._display_settings.external_color)
+            self._update_color_button(self.via_color_button, self._display_settings.via_color)
             self._update_color_button(self.hole_color_button, self._display_settings.hole_color)
             self._update_color_button(self.selected_color_button, self._display_settings.selected_color)
             self._update_color_button(self.via_selection_color_button, self._display_settings.via_selection_color)
@@ -136,7 +136,6 @@ class WidgetSettingsMixin(WidgetMixinHost):
             self.show_neighbor_frames_checkbox.setChecked(bool(payload.get("show_neighbor_frames", False)))
             self.show_neighbor_vectors_checkbox.setChecked(bool(payload.get("show_neighbor_vectors", False)))
             self.neighbor_columns_spin.setValue(max(1, int(payload.get("neighbor_columns", 3))))
-            self.neighbor_max_grid_spin.setValue(self._odd_neighbor_grid_size(int(payload.get("neighbor_max_grid", 7))))
             self.neighbor_opacity_spin.setValue(float(payload.get("neighbor_opacity", 0.35)))
             self.neighbor_overlap_spin.setValue(max(0, int(payload.get("neighbor_overlap_pixels", 0))))
             self.autosave_on_frame_transition_checkbox.setChecked(
@@ -188,7 +187,6 @@ class WidgetSettingsMixin(WidgetMixinHost):
             "show_neighbor_frames": bool(self.show_neighbor_frames_checkbox.isChecked()),
             "show_neighbor_vectors": bool(self.show_neighbor_vectors_checkbox.isChecked()),
             "neighbor_columns": int(self.neighbor_columns_spin.value()),
-            "neighbor_max_grid": int(self.neighbor_max_grid_spin.value()),
             "neighbor_opacity": float(self.neighbor_opacity_spin.value()),
             "neighbor_overlap_pixels": int(self.neighbor_overlap_spin.value()),
             "autosave_on_frame_transition": bool(self.autosave_on_frame_transition_checkbox.isChecked()),

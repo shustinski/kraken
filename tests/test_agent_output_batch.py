@@ -169,6 +169,8 @@ def test_worker_requests_one_ticket_batch_and_uploads_frames_together(tmp_path, 
         return {"registered": len(payload["items"])}
 
     puts: list[str] = []
+    progress = []
+    worker.progress = lambda done, total, label: progress.append((done, total, label))
 
     def urlopen(upload, timeout=120):
         del timeout
@@ -195,6 +197,7 @@ def test_worker_requests_one_ticket_batch_and_uploads_frames_together(tmp_path, 
     assert [len(payload["items"]) for payload in ticket_calls] == [2, 1]
     assert [len(payload["items"]) for payload in complete_calls] == [2, 1]
     assert sorted(puts) == ["Bearer ticket-out-0", "Bearer ticket-out-1", "Bearer ticket-out-2"]
+    assert [(done, total) for done, total, _ in progress] == [(0, 3), (1, 3), (2, 3), (3, 3)]
 
 
 def test_worker_keeps_single_uploads_when_the_server_has_no_batch_route(tmp_path) -> None:
@@ -220,3 +223,27 @@ def test_worker_keeps_single_uploads_when_the_server_has_no_batch_route(tmp_path
     worker._publish_plugin_outputs("job", SimpleNamespace(path=root), [output])
     assert len(uploaded) == 1
     assert uploaded[0].startswith("/api/v1/agent/jobs/job/outputs/out-0?")
+
+
+def test_worker_uses_proxy_negotiated_for_entire_batch(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    worker = ServerAgentWorker(server_url="http://127.0.0.1:9", token="test", data_dir=tmp_path,
+                               registry=PluginRegistry())
+    (tmp_path / "0.cif").write_bytes(b"result")
+    requests = []
+    def negotiate(method, path, payload):
+        requests.append(path)
+        return {"mode": "proxy"}
+
+    worker._request = negotiate
+    posts = []
+    def upload(request, *, timeout):
+        posts.append((request.get_method(), request.data.read()))
+        return BytesIO(b"{}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", upload)
+    output = SimpleNamespace(output_id="out", sha256="a" * 64, relative_path="0.cif")
+    worker._publish_plugin_outputs("job", SimpleNamespace(path=tmp_path), [output])
+    assert requests == ["/api/v1/agent/jobs/job/output-upload-batches"]
+    assert posts == [("POST", b"result")]

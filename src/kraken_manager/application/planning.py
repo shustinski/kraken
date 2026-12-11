@@ -26,6 +26,7 @@ from kraken_manager.domain.common import DomainValidationError, validate_uuid
 # Explicit command allowlist also fixes the permission independently of
 # caller-supplied metadata. Acceptance cannot be disguised as assignment.
 PLAN_COMMAND_PERMISSIONS = {
+    "delete": Permission.ASSIGN_WORK,
     "add_item": Permission.ASSIGN_WORK,
     "duplicate_item": Permission.ASSIGN_WORK,
     "add_failed_job": Permission.ASSIGN_WORK,

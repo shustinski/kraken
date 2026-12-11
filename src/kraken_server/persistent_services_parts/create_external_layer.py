@@ -43,6 +43,12 @@ from kraken_server.persistent_services_parts.layer_source_scan import (
 
 
 class CreateExternalLayerMixin:
+    def layer_file_summary(self, project_id: str, layer_id: str) -> dict[str, object] | None:
+        self.get_layer(project_id, layer_id)
+        if self.workspace_files is None:
+            return None
+        return self.workspace_files.layer_file_summary(project_id, layer_id)
+
     def archive_project(self, project_id: str, context: CommandContext) -> dict[str, Any]:
         try:
             return _project_dict(
@@ -135,6 +141,11 @@ class CreateExternalLayerMixin:
         except (StorageCapabilityError, ValueError, TypeError) as exc:
             raise ValidationError(str(exc)) from exc
 
+    def registered_layer_frame_count(self, project_id: str, layer_id: str) -> int | None:
+        files = self.workspace_files
+        binding = None if files is None else files.registry.get_layer(project_id, layer_id)
+        return None if binding is None else len(binding.frame_positions)
+
     def layer_file_binding(self, project_id: str, layer_id: str) -> dict[str, Any] | None:
         files = self.workspace_files
         if files is None:
@@ -197,7 +208,8 @@ class CreateExternalLayerMixin:
         )
 
     def import_workspace_layer(
-        self, project_id: str, payload: Mapping[str, Any], context: CommandContext
+        self, project_id: str, payload: Mapping[str, Any], context: CommandContext,
+        *, progress=None, cancelled=None,
     ) -> dict[str, Any]:
         from kraken_manager.workspace import ImageConversionSettings
 
@@ -218,6 +230,8 @@ class CreateExternalLayerMixin:
                 layer_name=name,
                 scan=_layer_source_scan(scan_payload),
                 conversion=conversion,
+                progress=progress,
+                cancelled=cancelled,
             )
 
         return self._attach_workspace_layer(project_id, payload, context, bind=bind, managed=True)

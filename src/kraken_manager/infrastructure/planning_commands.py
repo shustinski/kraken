@@ -41,6 +41,7 @@ def _mapping(value, allowed, name, *, required=()):
 def decode_arguments(operation, args, projections, project, performers, idempotency_key, *, plan=None, events=None):
     """Resolve project-owned references; never trust client runtime snapshots."""
     allowed = {
+        "delete": set(),
         "add_item": {"item"},
         "duplicate_item": {"item_id", "title"},
         "add_failed_job": {"job_id", "title"},
@@ -62,6 +63,7 @@ def decode_arguments(operation, args, projections, project, performers, idempote
     if operation not in allowed:
         raise DomainValidationError("Unknown planning command")
     required = {
+        "delete": set(),
         "add_item": {"item"}, "duplicate_item": {"item_id", "title"}, "apply_template": {"template_id", "version"},
         "add_failed_job": {"job_id", "title"},
         "revise_item": {"item_id"}, "assign": {"item_id", "assignment"},
@@ -215,9 +217,9 @@ def decode_arguments(operation, args, projections, project, performers, idempote
 def work_plan_choices(events, project_id):
     rows = events.latest_project_payloads(
         project_id, stream_prefix="work-plan:", event_types=PLAN_EVENT_TYPES,
-        fields=(("plan", "project_id"), ("plan", "id"), ("plan", "title"), ("plan", "updated_at")),
+        fields=(("plan", "project_id"), ("plan", "id"), ("plan", "title"), ("plan", "updated_at"), ("plan", "deleted")),
     )
-    matching = (r for r in rows if r["project_id"] == str(project_id))
+    matching = (r for r in rows if r["project_id"] == str(project_id) and not r.get("deleted"))
     return tuple((r["id"], r["title"]) for r in sorted(
         matching, key=lambda r: (datetime.fromisoformat(r["updated_at"]), r["id"]), reverse=True,
     ))
@@ -228,5 +230,5 @@ def list_plans(events, project_id):
     payloads = events.latest_project_payloads(project_id, stream_prefix="work-plan:", event_types=PLAN_EVENT_TYPES)
     plans = (WorkPlan.from_dict(payload) for payload in payloads)
     return tuple(
-        sorted((p for p in plans if p.project_id == str(project_id)), key=lambda p: (p.updated_at, p.id), reverse=True)
+        sorted((p for p in plans if p.project_id == str(project_id) and not p.deleted), key=lambda p: (p.updated_at, p.id), reverse=True)
     )

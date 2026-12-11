@@ -8,14 +8,26 @@ from kraken_manager.application.results import FrameCellSnapshot, FrameManagemen
 
 
 class FrameCellsMixin:
-    def representation_frame_count(self, project_id, layer_id, representation_id):
+    def _frame_counts(self, project_id, layer_id, representation_id, **options):
         query = urllib.parse.urlencode({"layer_id": str(layer_id), "representation_id": str(representation_id),
-                                        "count_only": "true"})
+                                        "count_only": "true", **options})
         result = self._call("GET", f"/api/v1/projects/{project_id}/frames?{query}")
-        if "count" in result:
-            return int(result["count"])
-        # Earlier servers return frame records on this route.
-        return len({item["frame_id"] for item in result["items"] if not item.get("missing")})
+        if "count" not in result:
+            # Earlier servers return frame records on this route.
+            result["count"] = len({item["frame_id"] for item in result["items"] if not item.get("missing")})
+        return result
+
+    def representation_frame_count(self, project_id, layer_id, representation_id):
+        return int(self._frame_counts(project_id, layer_id, representation_id)["count"])
+
+    def source_frame_counts(self, project_id, layer_id, representation_id) -> tuple[int, int | None]:
+        result = self._frame_counts(project_id, layer_id, representation_id, include_registered_count="true")
+        count = int(result["count"])
+        if "registered_count" in result:
+            return count, result["registered_count"]
+        # Preserve partial-import detection when connected to an older server.
+        binding = self.layer_file_binding(project_id, layer_id) if count else None
+        return count, None if binding is None else len(binding.frame_positions)
 
     def frame_cells(
         self,

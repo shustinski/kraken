@@ -66,6 +66,7 @@ def _review_archive(source: Path, destination: Path, *, exclude: frozenset[str] 
 
 def _extract_review_archive(
     archive: Path, destination: Path, *, check_cancelled: Callable[[], None] | None = None,
+    progress: Callable[[int, int, str], None] | None = None,
 ) -> None:
     staging = Path(
         tempfile.mkdtemp(prefix=f".{destination.name}-", dir=destination.parent)
@@ -76,7 +77,7 @@ def _extract_review_archive(
             entries = package.infolist()
             if len(entries) > 250_000:
                 raise ValueError("Review package has too many entries")
-            for entry in entries:
+            for index, entry in enumerate(entries, start=1):
                 if check_cancelled is not None:
                     check_cancelled()
                 parts = tuple(part for part in entry.filename.split("/") if part)
@@ -114,6 +115,8 @@ def _extract_review_archive(
                         output.write(chunk)
                 if observed != entry.file_size:
                     raise ValueError("Review archive member size differs")
+                if progress is not None:
+                    progress(index, len(entries), f"Запись на диск · {entry.filename}")
         if destination.exists():
             raise FileExistsError(destination)
         staging.replace(destination)

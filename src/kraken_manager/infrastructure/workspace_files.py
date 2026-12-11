@@ -374,9 +374,71 @@ class WorkspaceRegistry:
         return None
 
 
+def count_regular_files(paths) -> int | None:
+    files: set[Path] = set()
+    directories: set[Path] = set()
+    for candidate in (Path(str(value)) for value in paths if str(value or "").strip()):
+        try:
+            if candidate.is_file():
+                files.add(candidate.resolve())
+            elif candidate.is_dir():
+                directories.add(candidate.resolve())
+        except OSError:
+            continue
+    if not files and not directories:
+        return None
+    roots = _outermost_directories(directories)
+    loose_files = {path for path in files if not any(path.is_relative_to(root) for root in roots)}
+    return len(loose_files) + sum(_count_files_below(root) for root in roots)
+
+
+def _outermost_directories(directories: set[Path]) -> tuple[Path, ...]:
+    roots: list[Path] = []
+    for directory in sorted(directories, key=lambda path: len(path.parts)):
+        if not any(directory.is_relative_to(root) for root in roots):
+            roots.append(directory)
+    return tuple(roots)
+
+
+def _count_files_below(root: Path) -> int:
+    """Count without resolving each file: layer folders hold thousands of frames, often on network shares."""
+    count = 0
+    pending = [root]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                        elif entry.is_file():
+                            count += 1
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return count
+
+
 class WorkspaceFileService:
     def __init__(self, registry: WorkspaceRegistry) -> None:
         self.registry = registry
+
+    def layer_file_summary(self, project_id: str, layer_id: str) -> dict[str, object] | None:
+        binding = self.registry.get_layer(project_id, layer_id)
+        if binding is None:
+            return None
+        return {
+            "image_directory": binding.image_directory,
+            "ssc_directory": binding.ssc_directory,
+            "prv_directory": binding.prv_directory,
+            "aux_directory": binding.aux_directory,
+            "mode": binding.mode.value,
+            "frame_count": len(binding.frame_positions),
+            "conversion": asdict(binding.conversion),
+            "file_count": count_regular_files((binding.image_directory, binding.ssc_directory,
+                                                binding.prv_directory, binding.aux_directory)),
+        }
 
     def create_project(
         self,

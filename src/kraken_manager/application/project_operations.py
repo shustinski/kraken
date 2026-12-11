@@ -7,7 +7,7 @@ rejected at assembly time. This module never imports a UI, transport, or store.
 from __future__ import annotations
 from kraken_manager.application.results import KarakalAnalysisRun
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from os import PathLike
 from typing import Any, Protocol, runtime_checkable
@@ -333,6 +333,8 @@ class ArtifactsOperations(Protocol):
 
     def external_artifact_changed(self, version: ArtifactVersion) -> bool: ...
 
+    def source_frame_counts(self, project_id, layer_id, representation_id) -> tuple[int, int | None]: ...
+
     def representation_frame_count(self, project_id, layer_id, representation_id) -> int: ...
 
     def frame_cells(
@@ -440,7 +442,8 @@ class ReviewsOperations(Protocol):
     ) -> ReviewBatch: ...
 
     def export_review_batch(
-        self, *, principal: Principal, batch: ReviewBatch, destination: PathLike[str] | str, idempotency_key: str
+        self, *, principal: Principal, batch: ReviewBatch, destination: PathLike[str] | str, idempotency_key: str,
+        progress: Callable[[int, int, str], None] | None = None,
     ) -> ReviewBatch: ...
 
     def request_review_changes(
@@ -494,6 +497,7 @@ class WorkOperations(Protocol):
         transport: str | None = ...,
         companion_representations: tuple[tuple[str, str], ...] | None = ...,
         work_reference: WorkReference | None = ...,
+        progress: Callable[[int, int, str], None] | None = None,
     ) -> WorkOrder: ...
 
     def work_plan_choices(self, project_id: object) -> tuple[tuple[str, str], ...]: ...
@@ -802,6 +806,8 @@ class WorkspaceOperations(Protocol):
     ) -> ManagedImportResult: ...
 
     def layer_file_binding(self, project_id: ProjectId | str, layer_id: LayerId | str) -> LayerFileBinding | None: ...
+
+    def layer_file_summary(self, project_id: ProjectId | str, layer_id: LayerId | str) -> dict[str, object] | None: ...
 
     def plan_import_directory(
         self,

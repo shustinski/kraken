@@ -34,6 +34,7 @@ class CallMixin:
         if_match: int | None = None,
         timeout: float | None = None,
         accept: str | None = None,
+        progress=None,
     ) -> Any:
         headers: dict[str, str] = {}
         if accept:
@@ -51,6 +52,8 @@ class CallMixin:
                 "payload": payload,
                 "headers": headers,
             }
+            if progress is not None:
+                request_arguments["progress"] = progress
             if timeout is not None:
                 request_arguments["timeout"] = timeout
             return self._http.request(method, path, **request_arguments)

@@ -21,6 +21,7 @@ class MonitorWorkspaceResultMixin:
 
         timer = QTimer(self.shell)
         timer.setInterval(750)
+        project_id = str(self._project_id)
 
         def poll() -> None:
             if process.poll() is None:
@@ -38,7 +39,7 @@ class MonitorWorkspaceResultMixin:
                 try:
                     self.service.fail_derived_run(
                         principal=self.session.principal,
-                        project_id=self._project_id,
+                        project_id=project_id,
                         run_id=workspace_run_id,
                         error=message,
                     )
@@ -54,7 +55,7 @@ class MonitorWorkspaceResultMixin:
                 return
             try:
                 result = WorkspacePluginResultV1.read(manifest_path)
-                project = self.service.get_project(self._project_id)
+                project = self.service.get_project(project_id)
                 if project is None:
                     raise ValueError("проект больше не доступен")
                 layer = self.service.get_layer(project.id, layer_id)
@@ -72,7 +73,7 @@ class MonitorWorkspaceResultMixin:
                 try:
                     self.service.fail_derived_run(
                         principal=self.session.principal,
-                        project_id=self._project_id,
+                        project_id=project_id,
                         run_id=workspace_run_id,
                         error=str(exc),
                     )
@@ -85,13 +86,10 @@ class MonitorWorkspaceResultMixin:
                 )
                 return
             workspace = self._workspace
-            if workspace is not None:
-                latest = self.service.get_project(self._project_id)
-                if latest is not None:
-                    self._load_layers(workspace, latest)
-                item = workspace.layer_model.layer_by_id(layer_id)
-                if item is not None:
-                    self._select_layer(workspace, self._project_id, item)
+            if (workspace is not None and str(self._project_id) == project_id
+                    and str(getattr(workspace, "_selected_layer_id", "")) == str(layer_id)):
+                self._load_representations(workspace, project_id, layer_id)
+            self._refresh_layer_pipeline(project_id, layer_id, background=True)
             QMessageBox.information(
                 self.shell,
                 "Результат опубликован",

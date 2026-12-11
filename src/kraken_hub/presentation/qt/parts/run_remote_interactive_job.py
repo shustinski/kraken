@@ -2,10 +2,12 @@
 from __future__ import annotations
 from collections.abc import Callable
 from functools import partial
+from threading import Event
+from PyQt6.QtWidgets import QProgressDialog
 from kraken_core.plugins import is_plugin_launchable
 from kraken_manager.domain.identity import Permission
 
-from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+from kraken_hub.presentation.qt.parts.layer_create_thread import _LayerCreateThread
 
 
 class RunRemoteInteractiveJobMixin:
@@ -15,8 +17,21 @@ class RunRemoteInteractiveJobMixin:
         live_host = getattr(self, "_live_control_host", None)
         live_environment = live_host.environment() if live_host is not None else {}
         launch_options = {"live_environment": live_environment} if live_environment else {}
-        worker = _BackgroundCallThread(
-            lambda: self.service.run_interactive_job(project_id, job.id, registry=registry, **launch_options),
+        dialog = QProgressDialog("", "", 0, 0, self.shell)
+        dialog.setWindowTitle("Результаты Contour")
+        dialog.setCancelButton(None)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setMinimumDuration(0)
+        dialog.hide()
+
+        def perform(*, progress, cancelled):
+            return self.service.run_interactive_job(
+                project_id, job.id, registry=registry, progress=progress, **launch_options,
+            )
+
+        worker = _LayerCreateThread(
+            perform, cancelled=Event(),
             parent=self.shell,
         )
         workers = getattr(self, "_background_workers", None)
@@ -25,7 +40,14 @@ class RunRemoteInteractiveJobMixin:
             self._background_workers = workers
         workers.add(worker)
 
+        def update_progress(done: int, total: int, label: str) -> None:
+            dialog.setLabelText(f"{label}\nФайлов: {done} из {total}" if total else label)
+            dialog.setRange(0, total)
+            dialog.setValue(done)
+            dialog.show()
+
         def finished(result) -> None:
+            dialog.close()
             imported = result.get("imported", {})
             state = imported.get("job", {}).get("state", "")
             if state == "cancelled":
@@ -42,13 +64,19 @@ class RunRemoteInteractiveJobMixin:
                 and str(getattr(self._workspace, "_selected_layer_id", "")) == layer_id
             ):
                 self._load_representations(self._workspace, project_id, layer_id)
-                self._refresh_layer_pipeline(project_id, layer_id)
+            self._refresh_layer_pipeline(project_id, layer_id, background=True)
             if self.my_work_refresh is not None:
                 self.my_work_refresh()
 
+        def failed(message: str) -> None:
+            dialog.close()
+            self._error(f"Не удалось завершить работу Contour: {message}")
+
+        worker.progress.connect(update_progress)
         worker.succeeded.connect(finished)
-        worker.failed.connect(lambda message: self._error(f"Не удалось завершить работу Contour: {message}"))
+        worker.failed.connect(failed)
         worker.finished.connect(lambda: workers.discard(worker))
+        worker.finished.connect(dialog.deleteLater)
         worker.finished.connect(worker.deleteLater)
         worker.start()
 

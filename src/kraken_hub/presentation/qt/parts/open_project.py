@@ -128,12 +128,11 @@ class OpenProjectMixin:
         )
         matrix_view.set_action_host(self)
         matrix_view.frameActionTriggered.connect(self._on_matrix_frame_action)
-        layers = self.service.list_layers(project.id)
+        layers = workspace.layer_model.items()
         if layers:
-            first = workspace.layer_model.layer_by_id(str(layers[0].id))
-            if first is not None:
-                workspace.layer_tabs.setCurrentIndex(0)
-                self._select_layer(workspace, project.id, first)
+            workspace.layer_tabs.setCurrentIndex(0)
+            if getattr(workspace, "_selected_layer_id", None) != layers[0].layer_id:
+                self._select_layer(workspace, project.id, layers[0])
         self._configure_analysis(workspace, project.id)
 
     def _on_project_tab_activated(self, project_id: str | None) -> None:

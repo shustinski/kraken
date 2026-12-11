@@ -201,23 +201,36 @@ def _my_work_panel(
         "recovery_required": "Требуется восстановление",
     }
 
+    exporting_batches = set()
+
     def repeat_export(batch) -> None:
         from datetime import datetime
+        from functools import partial
+        from kraken_hub.presentation.qt.parts.send_selection_review import _run_issue_io
 
+        if batch.id in exporting_batches:
+            return
         parent = QFileDialog.getExistingDirectory(host, "Каталог для повторной выгрузки")
         if not parent:
             return
         destination = Path(parent) / ("Проверка_" + datetime.now().strftime("%d.%m.%Y %H-%M-%S.%f"))
+        exporting_batches.add(batch.id)
         try:
-            service.export_review_batch(
-                principal=session.principal,
+            export = partial(
+                service.export_review_batch, principal=session.principal,
                 batch=batch,
                 destination=destination,
                 idempotency_key=str(uuid4()),
             )
+            _run_issue_io(
+                controller, str(destination), export, title="Выгрузка пакета", report_progress=True,
+                modality=Qt.WindowModality.NonModal,
+            )
         except Exception as exc:
             QMessageBox.warning(host, "Не удалось выгрузить пакет", str(exc))
             return
+        finally:
+            exporting_batches.discard(batch.id)
         QMessageBox.information(host, "Пакет выгружен", str(destination))
         refresh()
 

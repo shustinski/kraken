@@ -1,34 +1,33 @@
 """serializers: load polygons cif."""
 from __future__ import annotations
+
 from pathlib import Path
+
 from contour.domain import PolygonData
 from contour.i18n import tr
-
-from contour.serializers_parts.module_state import (
-    _CIF_PARSE_CACHE,
-    _CIF_PARSE_CACHE_LOCK,
-)
-
 from contour.serializers_parts.cif_box_primitive_polygon import _cif_primitives_to_polygons
-
 from contour.serializers_parts.cif_paint_mask_ring import _ensure_cif_paint_rings
-
 from contour.serializers_parts.cv_object_polygon import (
     _cache_cif_parse_result,
     _cif_parse_cache_key,
 )
-
+from contour.serializers_parts.module_state import (
+    _CIF_PARSE_CACHE,
+    _CIF_PARSE_CACHE_LOCK,
+)
 from contour.serializers_parts.recover_cut_hole_topology import _recover_cut_hole_topology
+
 
 def _load_polygons_cif_via_klayout(
     cif_path: Path,
+    *, text: str | None = None,
 ) -> tuple[str | None, tuple[int, int] | None, list[PolygonData]] | None:
     from ..infrastructure.cif_klayout_reader import klayout_cif_reader_enabled, load_cif_primitives_klayout
 
     if not klayout_cif_reader_enabled():
         return None
 
-    parsed = load_cif_primitives_klayout(cif_path)
+    parsed = load_cif_primitives_klayout(cif_path, text=text)
     return _cif_primitives_to_polygons(cif_path, parsed.primitives)
 
 def _load_polygons_cif_via_opencif(
@@ -52,7 +51,14 @@ def _load_polygons_cif_via_opencif(
     return _cif_primitives_to_polygons(cif_path, parsed.primitives)
 
 def load_polygons_cif(path: str | Path) -> tuple[str | None, tuple[int, int] | None, list[PolygonData]]:
-    from contour.serializers_parts.cif_box_polygon import _cif_box_to_polygon, _cif_cutout_display_requested, _cif_polygon_points_to_polygon, _extract_parenthesized_tokens, _parse_cif_int, _read_cif_text
+    from contour.serializers_parts.cif_box_polygon import (
+        _cif_box_to_polygon,
+        _cif_cutout_display_requested,
+        _cif_polygon_points_to_polygon,
+        _extract_parenthesized_tokens,
+        _parse_cif_int,
+        _read_cif_text,
+    )
     cif_path = Path(path)
     cache_key = _cif_parse_cache_key(cif_path)
     if cache_key is not None:
@@ -62,10 +68,11 @@ def load_polygons_cif(path: str | Path) -> tuple[str | None, tuple[int, int] | N
             image_name, image_size, polygons = cached
             return image_name, image_size, [polygon.clone() for polygon in polygons]
 
-    klayout_payload = _load_polygons_cif_via_klayout(cif_path)
+    text = _read_cif_text(cif_path)
+    cutout_display = _cif_cutout_display_requested(cif_path, text=text)
+    klayout_payload = _load_polygons_cif_via_klayout(cif_path, text=text)
     if klayout_payload is not None:
         image_name, image_size, polygons = klayout_payload
-        cutout_display = _cif_cutout_display_requested(cif_path)
         polygons = _recover_cut_hole_topology(polygons, image_size, cutout_display=cutout_display)
         _ensure_cif_paint_rings(polygons)
         if cache_key is not None:
@@ -75,14 +82,13 @@ def load_polygons_cif(path: str | Path) -> tuple[str | None, tuple[int, int] | N
     opencif_payload = _load_polygons_cif_via_opencif(cif_path)
     if opencif_payload is not None:
         image_name, image_size, polygons = opencif_payload
-        cutout_display = _cif_cutout_display_requested(cif_path)
         polygons = _recover_cut_hole_topology(polygons, image_size, cutout_display=cutout_display)
         _ensure_cif_paint_rings(polygons)
         if cache_key is not None:
             _cache_cif_parse_result(cache_key, image_name, image_size, polygons)
         return image_name, image_size, polygons
 
-    lines = _read_cif_text(cif_path).splitlines()
+    lines = text.splitlines()
 
     image_name = None
     image_size = None
@@ -135,7 +141,6 @@ def load_polygons_cif(path: str | Path) -> tuple[str | None, tuple[int, int] | N
         if polygon is not None:
             polygons.append(polygon)
 
-    cutout_display = _cif_cutout_display_requested(cif_path)
     polygons = _recover_cut_hole_topology(polygons, image_size, cutout_display=cutout_display)
     _ensure_cif_paint_rings(polygons)
     if cache_key is not None:

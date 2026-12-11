@@ -285,7 +285,7 @@ class WorkPlanAnalytics:
                     ):
                         facts["accepted"].append(at)
                 previous_by_plan[identifier] = {item.id: item for item in plan.items}
-        plans = list(latest.values())
+        plans = [plan for plan in latest.values() if not plan.deleted]
         for (identifier, item_id), facts in timelines.items():
             if not completeness[identifier]:
                 facts["created"] = facts["started"] = None

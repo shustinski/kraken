@@ -7,6 +7,7 @@ from kraken_core.settings import QSettings
 from PyQt6.QtWidgets import (
     QDialog,
     QGridLayout,
+    QLabel,
     QPushButton,
     QSplitter,
     QVBoxLayout,
@@ -41,6 +42,7 @@ class LayerManagerDialog(QDialog):
         if parent is not None:
             parent.destroyed.connect(self.deleteLater)
         self.project_id = str(project_id)
+        self._layers_loaded = False
         self.setObjectName("layerManagerDialog")
         self.setWindowTitle("Управление слоями")
         self.setModal(False)
@@ -92,6 +94,10 @@ class LayerManagerDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.addWidget(splitter)
+        self.pipeline_status = QLabel(self)
+        self.pipeline_status.setWordWrap(True)
+        self.pipeline_status.hide()
+        layout.addWidget(self.pipeline_status)
         self.layer_list.layerSelected.connect(self.layerSelected)
         self.layer_list.orderChanged.connect(self.orderChanged)
         self.layer_list.layerActionRequested.connect(self.layerActionRequested)
@@ -103,14 +109,41 @@ class LayerManagerDialog(QDialog):
         self.graph.nodePropertiesRequested.connect(self._node_properties)
 
     def set_layers(self, layers: list[LayerListItem], selected_id: str = "") -> None:
+        self._layers_loaded = True
         self.layer_list.set_layers(layers, selected_id)
+        if not self.selected_layer_id:
+            from .format_scalar import LayerPipelineSnapshot
+
+            self.set_pipeline(LayerPipelineSnapshot(self.project_id, ""))
 
     def select_layer(self, layer_id: str) -> None:
-        self.layer_list.select_layer(layer_id)
+        previous = self.layer_list.blockSignals(True)
+        try:
+            self.layer_list.select_layer(layer_id)
+        finally:
+            self.layer_list.blockSignals(previous)
+
+    @property
+    def selected_layer_id(self) -> str:
+        item = self.layer_list.currentItem()
+        return "" if item is None else str(item.data(Qt.ItemDataRole.UserRole))
+
+    def show_pipeline_loading(self, layer_id: str) -> None:
+        from .format_scalar import LayerPipelineSnapshot
+
+        current = self.graph._snapshot
+        if current is None or current.layer_id != layer_id:
+            self.set_pipeline(LayerPipelineSnapshot(self.project_id, layer_id))
+        self.pipeline_status.setText("Загрузка истории обработки слоя…")
+        self.pipeline_status.show()
 
     def set_pipeline(self, snapshot: LayerPipelineSnapshot) -> None:
+        if (snapshot.project_id != self.project_id
+                or (self._layers_loaded and snapshot.layer_id != self.selected_layer_id)):
+            return
         self.graph.set_snapshot(snapshot)
         self.arrange_button.setEnabled(any(lane.nodes for lane in snapshot.lanes))
+        self.pipeline_status.hide()
 
     def _node_activated(self, node: PipelineNode) -> None:
         if node.representation_id:

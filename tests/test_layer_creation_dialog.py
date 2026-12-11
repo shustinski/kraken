@@ -116,3 +116,20 @@ def test_mixed_images_show_blocking_scan_error(qapp, tmp_path: Path) -> None:
     assert not dialog.ok_button.isEnabled()
     assert "JPG" in dialog.validation_label.text()
     assert "BMP" in dialog.validation_label.text()
+
+
+def test_bmp_conversion_controls_fit_with_desktop_theme(qapp, tmp_path):
+    from PyQt6.QtCore import QPoint
+    from kraken_core.theme import shared_theme_stylesheet
+
+    Image.new("RGB", (2, 2)).save(tmp_path / "frame_0.bmp")
+    dialog = _dialog()
+    dialog.setStyleSheet(shared_theme_stylesheet("dark") + " QWidget { font-size: 18px; }")
+    dialog.show()
+    dialog._scan_succeeded(scan_layer_source(tmp_path, maximum_frames=4))
+    qapp.processEvents()
+    fields = [dialog.jpeg_quality, dialog.jpeg_subsampling, dialog.jpeg_optimize, dialog.jpeg_progressive]
+    assert all(field.height() >= field.minimumSizeHint().height() for field in fields)
+    for top, bottom in zip(fields, fields[1:]):
+        assert top.mapTo(dialog, QPoint(0, top.height())).y() <= bottom.mapTo(dialog, QPoint()).y()
+    dialog.close()

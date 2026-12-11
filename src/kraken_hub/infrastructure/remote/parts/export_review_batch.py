@@ -133,6 +133,7 @@ class ExportReviewBatchMixin:
         destination: Path | str,
         idempotency_key: str,
         work_reference: WorkReference | None = None,
+        progress=None,
     ) -> ReviewBatch:
         path = f"/api/v1/projects/{batch.project_id}/reviews/{batch.id}/package"
         headers = {"Idempotency-Key": idempotency_key, "If-Match": str(batch.revision)}
@@ -146,24 +147,27 @@ class ExportReviewBatchMixin:
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".kraken-review-", dir=target.parent) as staging:
             temporary = Path(staging) / "package.zip"
+
+            def transfer(done: int, total: int | None) -> None:
+                # Qt integer progress values are signed 32-bit, packages may exceed 2 GiB.
+                percent = 100 * done // total if total else 0
+                progress(percent, 100 if total else 0, f"Получено {done / 1024**2:.1f} МиБ")
+
             self._http.download(
                 path,
                 token=self.auth.access_token,
                 destination=temporary,
                 method="POST",
                 headers=headers,
+                timeout=600,
+                **({"progress": transfer, "preparation": progress} if progress is not None else {}),
             )
-            _extract_review_archive(temporary, target)
-        if work_reference is not None:
-            rows = self._call("GET", f"/api/v1/projects/{batch.project_id}/reviews")["items"]
-            for row in rows:
-                if str(row["id"]) == str(batch.id) and str(row["project_id"]) == str(batch.project_id):
-                    return decode_model(ReviewBatch, row)
-            raise ValueError("Сервер не подтвердил выдачу пакета проверки.")
-        return next(
-            (item for item in self.review_batches() if str(item.id) == str(batch.id)),
-            batch,
-        )
+            _extract_review_archive(temporary, target, progress=progress)
+        rows = self._call("GET", f"/api/v1/projects/{batch.project_id}/reviews")["items"]
+        for row in rows:
+            if str(row["id"]) == str(batch.id) and str(row["project_id"]) == str(batch.project_id):
+                return decode_model(ReviewBatch, row)
+        raise ValueError("Сервер не подтвердил выдачу пакета проверки.")
 
     def _review_source(self, source: Path | str) -> tuple[Path, ReviewBatch]:
         folder = Path(source).resolve(strict=True)

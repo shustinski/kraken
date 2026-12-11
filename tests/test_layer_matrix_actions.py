@@ -91,7 +91,9 @@ def test_create_work_action_uses_context_selection_and_checks_permission(qapp, c
     host = ShowMatrixContextMenuMixin()
     host._project_id = "project"
     host.shell = None
-    host._workspace = SimpleNamespace(_selected_layer_id="layer")
+    host._workspace = SimpleNamespace(
+        _selected_layer_id="layer", image_representation_combo=SimpleNamespace(currentData=lambda: "images"),
+    )
     host._has_permission = lambda _: False
     host._error = errors.append
     host.open_work_planning = lambda *, matrix_scope: scopes.append(matrix_scope)
@@ -116,7 +118,10 @@ def test_create_work_action_uses_context_selection_and_checks_permission(qapp, c
     assert prompts == ["Выбрано кадров: 3"]
     coordinates = ((1, 1), (2, 1), (4, 4))
     assert scopes == ([("layer", coordinates)] if choice == "Добавить в план…" else [])
-    assert issues == ([{"layer_id": "layer", "coordinates": coordinates}] if choice == "Выдать сейчас…" else [])
+    assert issues == (
+        [{"layer_id": "layer", "image_representation_id": "images", "coordinates": coordinates}]
+        if choice == "Выдать сейчас…" else []
+    )
 
 
 @pytest.mark.parametrize("selection", [FrameSelection(), FrameSelection((FrameRect(1, 1, 101, 100),))])

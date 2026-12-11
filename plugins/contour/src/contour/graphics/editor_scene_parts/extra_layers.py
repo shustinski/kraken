@@ -1,5 +1,6 @@
 """editor_scene: extra layers."""
 from __future__ import annotations
+
 from PyQt6.QtCore import QRectF
 from PyQt6.QtGui import (
     QPainterPath,
@@ -8,12 +9,14 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QGraphicsPixmapItem,
 )
-from ...application.processing import DisplaySettings
-from contour.i18n import active_language, tr
+
 from contour.graphics.polygon_creation import (
     POLYGON_COMMIT_TOO_FEW_VERTICES,
     POLYGON_COMMIT_TOO_SMALL_AREA,
 )
+from contour.i18n import active_language, tr
+
+from ...application.processing import DisplaySettings
 
 
 class ExtraLayersMixin:
@@ -47,8 +50,11 @@ class ExtraLayersMixin:
         rect = QRectF(self._image_rect)
         if self._neighbor_grid_bounds is not None:
             rect = rect.united(self._neighbor_grid_bounds)
-        for item in self._neighbor_frame_items:
-            rect = rect.united(item.sceneBoundingRect())
+        # Overview tiles have transparent padding to a fixed raster size.
+        # Their exact coverage is already recorded in the neighbor bounds.
+        if not getattr(self, "_neighbor_overview_tiles", {}):
+            for item in self._neighbor_frame_items:
+                rect = rect.united(item.sceneBoundingRect())
         self.setSceneRect(rect)
 
     def set_ui_language(self, language: str | None) -> None:

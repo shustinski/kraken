@@ -10,6 +10,7 @@ from PyQt6.QtGui import QAction, QActionGroup, QCloseEvent, QDragEnterEvent, QDr
 from PyQt6.QtWidgets import (
     QComboBox,
     QDockWidget,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMenu,
@@ -279,13 +280,19 @@ class ContourMainView(QMainWindow):
         self.inspection_tools = QComboBox()
         self.inspection_tools.setAccessibleName("Рабочая панель")
         self.inspection_tools.addItems(["Contour", "Аномалии топологии", "Локальная цепь", "Элементы"])
-        toolbar.addWidget(self.inspection_tools)
-        editor_action = toolbar.addWidget(tools_widget)
+        row = QWidget(toolbar)
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(6)
+        row_layout.addWidget(self.inspection_tools, 0, Qt.AlignmentFlag.AlignTop)
+        row_layout.addWidget(tools_widget, 1)
+        self.inspection_tools.setFixedHeight(self._widget._toolbar_button_size_px())
+        toolbar.addWidget(row)
 
         def switch(label):
             widget = self._widget
             panel = widget.topology_panel
-            editor_action.setVisible(label == "Contour")
+            tools_widget.setVisible(label == "Contour")
             review = label in ("Аномалии топологии", "Локальная цепь")
             if review:
                 panel.trace_mode.setChecked(label == "Локальная цепь")

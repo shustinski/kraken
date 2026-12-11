@@ -51,6 +51,7 @@ class ThumbnailLoadRunnable(QRunnable):
         cache_directory: str | None = None,
         *,
         source_image_loader: Callable[[str], object] | None = None,
+        profile_functions: bool = True,
     ) -> None:
         super().__init__()
         self.generation = int(generation)
@@ -59,6 +60,7 @@ class ThumbnailLoadRunnable(QRunnable):
         self.height = max(1, int(height))
         self.cache_directory = "" if cache_directory is None else str(cache_directory)
         self.source_image_loader = source_image_loader
+        self.profile_functions = profile_functions
         self.signals = ThumbnailLoadSignals()
 
     def _cache_path(self) -> Path | None:
@@ -196,7 +198,7 @@ class ThumbnailLoadRunnable(QRunnable):
         cache_status = "disabled"
         profiler: cProfile.Profile | None = None
         try:
-            if profiling_enabled:
+            if profiling_enabled and self.profile_functions:
                 candidate = SharedProfile()
                 if try_enable_profiler(candidate):
                     profiler = candidate

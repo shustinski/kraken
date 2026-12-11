@@ -13,11 +13,12 @@ class AddRepresentationMixin:
         kind: RepresentationKind,
         *,
         source_image_id: str | None = None,
+        layer_id: str | None = None,
     ) -> None:
         from kraken_hub.presentation.qt.manager_app import RepresentationDialog
         from PyQt6.QtWidgets import QDialog, QMessageBox
 
-        layer_id = getattr(workspace, "_selected_layer_id", None)
+        layer_id = layer_id or getattr(workspace, "_selected_layer_id", None)
         if layer_id is None:
             QMessageBox.information(workspace, "Kraken", "Сначала выберите слой.")
             return
@@ -111,13 +112,14 @@ class AddRepresentationMixin:
                 )
                 return
 
-            self._load_representations(workspace, project_id, layer_id)
-            combo = (
-                workspace.image_representation_combo
-                if kind is RepresentationKind.IMAGE
-                else workspace.vector_representation_combo
-            )
-            combo.setCurrentIndex(combo.findData(str(representation.id)))
+            if str(getattr(workspace, "_selected_layer_id", "")) == str(layer_id):
+                self._load_representations(workspace, project_id, layer_id)
+                combo = (
+                    workspace.image_representation_combo
+                    if kind is RepresentationKind.IMAGE
+                    else workspace.vector_representation_combo
+                )
+                combo.setCurrentIndex(combo.findData(str(representation.id)))
             if self._layer_dialog is not None:
                 self._layer_dialog.set_pipeline(
                     self._pipeline_snapshot(project_id, layer_id)

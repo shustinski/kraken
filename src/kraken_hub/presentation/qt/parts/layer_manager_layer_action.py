@@ -1,6 +1,7 @@
 """manager_app: layer manager layer action."""
 from __future__ import annotations
 from uuid import uuid4
+from kraken_manager.domain.project import RepresentationKind
 from .pipeline_controller import PipelineControllerMixin
 
 
@@ -135,7 +136,6 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
             if item is None:
                 self._error("Слой больше не доступен")
                 return
-            self._select_layer(workspace, self._project_id, item)
             layer = self.service.get_layer(self._project_id, _layer_id)
             self._add_images_to_layer(workspace, self._project_id, layer)
             return
@@ -145,12 +145,9 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
                 self._error(reason)
                 return
             _plugin, capability, mode = self._action_requirement(action)
-            workspace = self._workspace
-            source_id = (
-                ""
-                if workspace is None
-                else str(workspace.image_representation_combo.currentData() or "")
-            )
+            images = self.service.list_representations(self._project_id, _layer_id, kind=RepresentationKind.IMAGE)
+            source = next((image for image in images if image.active), next(iter(images), None))
+            source_id = str(source.id) if source is not None else ""
             if source_id and not self._ensure_agent_source_ready(
                 layer_id=str(_layer_id),
                 source_representation_id=source_id,

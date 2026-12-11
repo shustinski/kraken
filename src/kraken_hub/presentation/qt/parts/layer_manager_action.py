@@ -33,9 +33,12 @@ class LayerManagerActionMixin:
                 "vector": "vector_review",
                 "stitching": "stitch",
             }.get(_node.kind, "vectorize")
-            options = {"vector_representation_id": str(_node.representation_id)} if (
-                _node.kind == "vector" and _node.representation_id
-            ) else {}
+            options = {}
+            if _node.representation_id:
+                if _node.kind == "vector":
+                    options["vector_representation_id"] = str(_node.representation_id)
+                elif _node.kind in {"source", "binary"}:
+                    options["image_representation_id"] = str(_node.representation_id)
             self.issue_work_dialog(preset_kind=preset, layer_id=str(_layer_id), **options)
             return
         if action == "archive_representation":
@@ -118,7 +121,8 @@ class LayerManagerActionMixin:
             except Exception as exc:
                 self._error(str(exc))
                 return
-            self._load_representations(workspace, self._project_id, _layer_id)
+            if str(getattr(workspace, "_selected_layer_id", "")) == str(_layer_id):
+                self._load_representations(workspace, self._project_id, _layer_id)
             if self._layer_dialog is not None:
                 self._layer_dialog.set_pipeline(
                     self._pipeline_snapshot(self._project_id, _layer_id)
@@ -145,6 +149,7 @@ class LayerManagerActionMixin:
                 self._project_id,
                 RepresentationKind.VECTOR,
                 source_image_id=source_representation_id,
+                layer_id=_layer_id,
             )
             return
         if action == "delete_pipeline_step":

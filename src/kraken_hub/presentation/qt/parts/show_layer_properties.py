@@ -6,25 +6,24 @@ from kraken_manager.presentation.qt import (
 )
 
 from kraken_hub.presentation.qt.parts.event_matches_node import (
-    _count_regular_files,
     _creator,
     _event_belongs_to_layer,
     _event_payload,
     _history_entries,
-    _plain_value,
 )
 
 
 class ShowLayerPropertiesMixin:
     def _show_layer_properties(self, layer_id: str) -> None:
-        layer = self.service.get_layer(self._project_id, layer_id)
+        project_id = self._project_id
+        layer = self.service.get_layer(project_id, layer_id)
         if layer is None:
             self._error("Слой больше не доступен")
             return
-        binding = self.service.layer_file_binding(self._project_id, layer_id)
+        binding = self.service.layer_file_summary(project_id, layer_id)
         events = tuple(
             event
-            for event in self.service.history(self._project_id, scope_id=str(layer_id))
+            for event in self.service.history(project_id, scope_id=str(layer_id), event_types=("LayerCreated",))
             if _event_belongs_to_layer(event, layer_id)
         )
         created_events = tuple(
@@ -34,16 +33,6 @@ class ShowLayerPropertiesMixin:
             and str(_event_payload(event).get("layer_id", "")) == str(layer_id)
         )
         actor, created_at = _creator(created_events or events)
-        paths = (
-            ()
-            if binding is None
-            else (
-                binding.image_directory,
-                binding.ssc_directory,
-                binding.prv_directory,
-                binding.aux_directory,
-            )
-        )
         properties: list[tuple[str, object]] = [
             ("Название", layer.name),
             ("Тип объекта", "Слой"),
@@ -54,33 +43,38 @@ class ShowLayerPropertiesMixin:
             ("Состояние", layer.state.value),
             (
                 "Путь",
-                None if binding is None else binding.image_directory,
+                None if binding is None else binding["image_directory"],
             ),
-            ("Количество файлов", _count_regular_files(paths)),
+            ("Количество файлов", None if binding is None else binding["file_count"]),
             ("Кто добавил", actor),
             ("Когда добавлен", created_at if created_at != "—" else layer.created_at.isoformat()),
         ]
         if binding is not None:
             properties.extend(
                 (
-                    ("Режим хранения", binding.mode.value),
-                    ("Каталог SSC", binding.ssc_directory),
-                    ("Каталог PRV", binding.prv_directory),
-                    ("Вспомогательный каталог", binding.aux_directory),
-                    ("Известно кадров", len(binding.frame_positions)),
-                    ("Параметры преобразования", _plain_value(binding.conversion)),
+                    ("Режим хранения", binding["mode"]),
+                    ("Каталог SSC", binding["ssc_directory"]),
+                    ("Каталог PRV", binding["prv_directory"]),
+                    ("Вспомогательный каталог", binding["aux_directory"]),
+                    ("Известно кадров", binding["frame_count"]),
+                    ("Параметры преобразования", binding["conversion"]),
                 )
             )
         content = self._scope_content(
-            self._project_id,
+            project_id,
             layer_id=layer.id,
+            deferred=True,
         )
+
+        def layer_history():
+            return tuple(event for event in self.service.history(project_id, scope_id=str(layer_id))
+                         if _event_belongs_to_layer(event, layer_id))
 
         def temporal(entry: ObjectHistoryEntry):
             from datetime import datetime
 
             moment = datetime.fromisoformat(entry.recorded_at)
-            value = self.service.get_layer(self._project_id, layer.id, as_of=moment, include_archived=True)
+            value = self.service.get_layer(project_id, layer.id, as_of=moment, include_archived=True)
             if value is None:
                 return None
             return ObjectPropertiesSnapshot(
@@ -97,7 +91,7 @@ class ShowLayerPropertiesMixin:
                 ),
                 history=tuple(
                     history
-                    for history in _history_entries(events)
+                    for history in _history_entries(layer_history())
                     if history.recorded_at <= entry.recorded_at
                 ),
             )
@@ -107,7 +101,7 @@ class ShowLayerPropertiesMixin:
                 title=layer.name,
                 object_kind="layer",
                 properties=tuple(properties),
-                history=_history_entries(events),
+                history_loader=lambda: _history_entries(layer_history()),
                 temporal_loader=temporal,
                 **content,
             )

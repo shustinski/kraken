@@ -1,13 +1,14 @@
 """serializers: cif box polygon."""
 from __future__ import annotations
+
 import json
 from pathlib import Path
+
 from contour.domain import PolygonData, compute_polygon_metrics
 from contour.i18n import tr
-
+from contour.serializers_parts.cv_object_polygon import _pixel_box_bounds
 from contour.serializers_parts.module_state import CIF_CUTOUT_DISPLAY_MARKER
 
-from contour.serializers_parts.cv_object_polygon import _pixel_box_bounds
 
 def load_polygons_cv(path: str | Path) -> tuple[str | None, tuple[int, int] | None, list[PolygonData]]:
     from contour.serializers_parts.cv_point_points import _cv_object_id
@@ -45,8 +46,10 @@ def load_polygons_vector(path: str | Path) -> tuple[str | None, tuple[int, int] 
         return load_polygons_cv(vector_path)
     return load_polygons_cif(vector_path)
 
-def _cif_cutout_display_requested(cif_path: Path) -> bool:
-    return any(line.strip() == CIF_CUTOUT_DISPLAY_MARKER.strip() for line in _read_cif_text(cif_path).splitlines())
+def _cif_cutout_display_requested(cif_path: Path, *, text: str | None = None) -> bool:
+    if text is None:
+        text = _read_cif_text(cif_path)
+    return any(line.strip() == CIF_CUTOUT_DISPLAY_MARKER.strip() for line in text.splitlines())
 
 def save_polygons_vector(
     path: str | Path,

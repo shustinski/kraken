@@ -1,17 +1,21 @@
 """builders: build display tab."""
 from __future__ import annotations
+
 from PyQt6.QtWidgets import (
     QCheckBox,
     QFormLayout,
     QWidget,
 )
+
+from contour.ui.no_wheel_controls import NoWheelComboBox as QComboBox
+from contour.ui.no_wheel_controls import NoWheelDoubleSpinBox as QDoubleSpinBox
+from contour.ui.no_wheel_controls import NoWheelSpinBox as QSpinBox
+
 from ...application.processing import (
     VIA_DISPLAY_MODE_CIRCLE,
     VIA_DISPLAY_MODE_RECTANGLE,
 )
-from contour.ui.no_wheel_controls import NoWheelComboBox as QComboBox
-from contour.ui.no_wheel_controls import NoWheelDoubleSpinBox as QDoubleSpinBox
-from contour.ui.no_wheel_controls import NoWheelSpinBox as QSpinBox
+
 
 def build_display_tab(self) -> QWidget:
     tab = QWidget()
@@ -20,6 +24,7 @@ def build_display_tab(self) -> QWidget:
     self.external_color_button = self._build_color_button(
         self._display_settings.external_color, self._choose_external_color
     )
+    self.via_color_button = self._build_color_button(self._display_settings.via_color, self._choose_via_color)
     self.hole_color_button = self._build_color_button(self._display_settings.hole_color, self._choose_hole_color)
     self.selected_color_button = self._build_color_button(
         self._display_settings.selected_color, self._choose_selected_color
@@ -63,10 +68,6 @@ def build_display_tab(self) -> QWidget:
     self.neighbor_columns_spin = QSpinBox()
     self.neighbor_columns_spin.setRange(1, 1000)
     self.neighbor_columns_spin.setValue(3)
-    self.neighbor_max_grid_spin = QSpinBox()
-    self.neighbor_max_grid_spin.setRange(3, 7)
-    self.neighbor_max_grid_spin.setSingleStep(2)
-    self.neighbor_max_grid_spin.setValue(7)
     self.neighbor_opacity_spin = QDoubleSpinBox()
     self.neighbor_opacity_spin.setRange(0.05, 1.0)
     self.neighbor_opacity_spin.setSingleStep(0.05)
@@ -95,11 +96,12 @@ def build_display_tab(self) -> QWidget:
     self.show_frame_matrix_checkbox.stateChanged.connect(self._on_frame_matrix_display_settings_changed)
     self.show_frame_matrix_thumbnails_checkbox.stateChanged.connect(self._on_frame_matrix_thumbnail_settings_changed)
     self.neighbor_columns_spin.valueChanged.connect(self._on_neighbor_display_settings_changed)
-    self.neighbor_max_grid_spin.valueChanged.connect(self._on_neighbor_display_settings_changed)
     self.neighbor_opacity_spin.valueChanged.connect(self._on_neighbor_display_settings_changed)
     self.neighbor_overlap_spin.valueChanged.connect(self._on_neighbor_display_settings_changed)
 
     self.display_form.addRow("External contour", self.external_color_button)
+    self.display_form.addRow("Цвет контактов" if self._ui_language == "ru" else "Contact color", self.via_color_button)
+    self.via_color_label_widget = self.display_form.labelForField(self.via_color_button)
     self.external_color_label_widget = self.display_form.labelForField(self.external_color_button)
     self.display_form.addRow("Hole contour", self.hole_color_button)
     self.hole_color_label_widget = self.display_form.labelForField(self.hole_color_button)
@@ -131,8 +133,6 @@ def build_display_tab(self) -> QWidget:
     self.display_form.addRow(self.show_neighbor_vectors_checkbox)
     self.display_form.addRow("Frames per row", self.neighbor_columns_spin)
     self.neighbor_columns_label_widget = self.display_form.labelForField(self.neighbor_columns_spin)
-    self.display_form.addRow("Neighbor grid size", self.neighbor_max_grid_spin)
-    self.neighbor_max_grid_label_widget = self.display_form.labelForField(self.neighbor_max_grid_spin)
     self.display_form.addRow("Neighbor opacity", self.neighbor_opacity_spin)
     self.neighbor_opacity_label_widget = self.display_form.labelForField(self.neighbor_opacity_spin)
     self.display_form.addRow("Frame overlap", self.neighbor_overlap_spin)

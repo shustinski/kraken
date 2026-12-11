@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSpinBox,
     QStackedWidget,
     QTabWidget,
@@ -192,7 +193,14 @@ class LayerCreationDialog(QDialog):
         self._sync_geometry()
 
     def _build_disk_tab(self) -> None:
-        layout = QVBoxLayout(self.disk_tab)
+        container = QVBoxLayout(self.disk_tab)
+        container.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(self.disk_tab)
+        scroll.setWidgetResizable(True)
+        content = QWidget(scroll)
+        scroll.setWidget(content)
+        container.addWidget(scroll)
+        layout = QVBoxLayout(content)
         self.disk_source = _DirectoryField(
             title="Выберите корень импорта",
             object_name="layerDiskSource",
@@ -424,6 +432,8 @@ class LayerCreationDialog(QDialog):
             height = 550
         else:
             height = 420
+        if self.format_settings.isVisibleTo(self.disk_tab):
+            self.format_settings.setMinimumHeight(self.format_settings.sizeHint().height())
         self.tabs.setFixedHeight(height)
         self.adjustSize()
 

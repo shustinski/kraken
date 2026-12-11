@@ -74,3 +74,31 @@ def test_transfer_cleanup_preserves_another_writers_replacement(download, monkey
     with pytest.raises(OSError, match="replacement"):
         call()
     assert target.read_bytes() == b"other writer completed"
+
+
+@pytest.mark.parametrize("size,success", [(4, True), (5, False)])
+def test_package_preparation_and_download_progress(tmp_path, monkeypatch, size, success):
+    from kraken_core.transfer_progress import REVIEW_STREAM
+
+    stream = BytesIO(b'{"progress":[1,2,"frame.cif"]}\n' + f'{{"result":{size}}}\n'.encode() + b"data")
+    stream.headers = {"Content-Type": REVIEW_STREAM}
+
+    def open_stream(request, *, timeout):
+        assert request.get_header("Accept") == REVIEW_STREAM
+        return stream
+
+    monkeypatch.setattr("urllib.request.urlopen", open_stream)
+    target = tmp_path / "review.zip"
+    preparation, transfer = [], []
+    options = dict(destination=target, token="test", preparation=lambda *row: preparation.append(row),
+                   progress=lambda *row: transfer.append(row))
+    client = RemoteHttpClient("https://example.test")
+    if success:
+        client.download("/package", **options)
+        assert target.read_bytes() == b"data"
+        assert preparation == [(1, 2, "frame.cif")]
+        assert transfer == [(0, 4), (4, 4)]
+    else:
+        with pytest.raises(RemoteServerError, match="неполный"):
+            client.download("/package", **options)
+        assert not target.exists()

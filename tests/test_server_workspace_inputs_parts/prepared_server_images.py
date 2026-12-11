@@ -77,7 +77,7 @@ def test_selecting_linked_server_images_starts_preview_preparation(tmp_path, qap
     controller = object.__new__(DesktopController)
     controller._project_id = str(project.id)
     controller.service = SimpleNamespace(
-        list_representations=lambda *_args: (representation,),
+        list_representations=lambda *_args, kind, **kw: (representation,) if kind == RepresentationKind.IMAGE else (),
         is_remote_project=lambda _id: True,
     )
     controller._has_permission = lambda _permission: True

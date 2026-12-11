@@ -1,3 +1,4 @@
+import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QDialogButtonBox
 
@@ -67,14 +68,18 @@ def test_server_layer_action_uses_chosen_hosts_without_starting_desktop_worker(q
     from kraken_manager.presentation.qt import PipelineNode
     from tests.test_server_workspace_inputs import _server_layer
 
-    _, service, session, project, layer, _, source, _ = _server_layer(tmp_path)
+    server, service, session, project, layer, _, source, context = _server_layer(tmp_path)
+    server.materialize_representation_inputs(str(project.id), str(layer.id), str(source.id), context)
     controller = object.__new__(DesktopController)
     controller.service, controller.session, controller._project_id = service, session, project.id
     controller.shell = QMainWindow()
     qtbot.addWidget(controller.shell)
     controller._layer_dialog = None
     controller._request_agent_followup = lambda: None
-    controller._workspace = SimpleNamespace(matrix_view=SimpleNamespace(selected_coordinates=lambda **_: ((1, 1),)))
+    controller._workspace = SimpleNamespace(
+        _selected_layer_id=str(layer.id),
+        matrix_view=SimpleNamespace(selected_coordinates=lambda **_: pytest.fail("Main matrix selection leaked")),
+    )
     controller._has_permission = lambda _: True
     controller._ensure_agent_source_ready = lambda **_: True
     node = PipelineNode("input", "Images", "source", representation_id=str(source.id))
@@ -110,7 +115,7 @@ def test_server_layer_action_uses_chosen_hosts_without_starting_desktop_worker(q
     controller._layer_manager_action(str(layer.id), node, "pool_vectorize")
     [job] = submitted
     assert job["gateway"] is None
-    assert job["coordinates"] == ((1, 1),)
+    assert set(job["coordinates"]) == {(1, 1), (1, 2)}
     assert job["parameters"] == dict(
         source_representation_id=str(source.id),
         compute_host_ids=["selected"],

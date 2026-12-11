@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
@@ -68,9 +68,11 @@ class ServerAgentWorker:
         lease_seconds: int = 60,
         headers: dict[str, str] | None = None,
         compute_host_id: str | None = None,
+        progress: Callable[[int, int, str], None] | None = None,
     ) -> None:
         self.server_url = validate_server_url(server_url)
         self.compute_host_id = compute_host_id
+        self.progress = progress
         self.token = token
         self.headers = dict(headers or {})
         self.data_dir = data_dir.resolve()
@@ -168,27 +170,31 @@ class ServerAgentWorker:
             }.get(destination.suffix.casefold(), media_type)
         return media_type
 
-    def _upload(self, path: str, source: Path, *, staging_root: Path | None = None) -> None:
+    def _upload(
+        self, path: str, source: Path, *, staging_root: Path | None = None,
+        transfer: Mapping[str, Any] | None = None,
+    ) -> None:
         source = source.absolute()
         root = staging_root if staging_root is not None else Path(source.anchor)
         with open_regular_read(source, root=root) as stream:
-            self._upload_stream(path, stream)
+            self._upload_stream(path, stream, transfer)
 
-    def _upload_stream(self, path: str, stream: Any) -> None:
+    def _upload_stream(self, path: str, stream: Any, transfer: Mapping[str, Any] | None) -> None:
         parsed = urllib.parse.urlsplit(path)
         query = urllib.parse.parse_qs(parsed.query)
         digest = str(query.get("sha256", [""])[0])
         endpoint = parsed.path
-        try:
-            transfer = self._request(
-                "POST",
-                endpoint + "/upload-ticket",
-                {"sha256": digest, "size_bytes": os.fstat(stream.fileno()).st_size},
-            )
-        except urllib.error.HTTPError as exc:
-            if exc.code != 404:
-                raise
-            transfer = {"mode": "proxy"}
+        if transfer is None:
+            try:
+                transfer = self._request(
+                    "POST",
+                    endpoint + "/upload-ticket",
+                    {"sha256": digest, "size_bytes": os.fstat(stream.fileno()).st_size},
+                )
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                transfer = {"mode": "proxy"}
         mode = str(transfer.get("mode", "proxy"))
         request = urllib.request.Request(
             str(transfer["url"]) if mode == "gateway" else self.server_url + path,
@@ -227,10 +233,23 @@ class ServerAgentWorker:
             with open_regular_read(path, root=workspace.path) as stream:
                 size_bytes = os.fstat(stream.fileno()).st_size
             pending.append(_PendingOutput(str(output_id), str(sha256), path, size_bytes))
-        for start in range(0, len(pending), _OUTPUT_UPLOAD_BATCH):
-            self._upload_output_batch(job_id, workspace, pending[start : start + _OUTPUT_UPLOAD_BATCH])
+        completed = 0
 
-    def _upload_output_batch(self, job_id: str, workspace: StagingWorkspace, items: list[_PendingOutput]) -> None:
+        def uploaded() -> None:
+            nonlocal completed
+            completed += 1
+            if self.progress is not None:
+                self.progress(completed, len(pending), "Передача результатов на сервер")
+
+        if self.progress is not None:
+            self.progress(0, len(pending), "Передача результатов на сервер")
+        for start in range(0, len(pending), _OUTPUT_UPLOAD_BATCH):
+            self._upload_output_batch(job_id, workspace, pending[start : start + _OUTPUT_UPLOAD_BATCH], uploaded=uploaded)
+
+    def _upload_output_batch(
+        self, job_id: str, workspace: StagingWorkspace, items: list[_PendingOutput], *,
+        uploaded: Callable[[], None],
+    ) -> None:
         endpoint = f"/api/v1/agent/jobs/{job_id}/output-upload-batches"
         payload = {
             "items": [
@@ -242,10 +261,13 @@ class ServerAgentWorker:
         except urllib.error.HTTPError as exc:
             if exc.code != 404:
                 raise
-            self._upload_outputs_individually(job_id, workspace, items)
+            self._upload_outputs_individually(job_id, workspace, items, uploaded=uploaded)
             return
-        if str(transfer.get("mode", "proxy")) != "gateway":
-            self._upload_outputs_individually(job_id, workspace, items)
+        if transfer.get("mode") != "gateway":
+            # Older servers negotiate a ticket for each file. A current server's
+            # explicit proxy reply applies to every output in this batch.
+            known = transfer if transfer.get("mode") == "proxy" else None
+            self._upload_outputs_individually(job_id, workspace, items, uploaded=uploaded, transfer=known)
             return
         tickets = {str(row["output_id"]): row for row in transfer.get("items", [])}
         if set(tickets) != {item.output_id for item in items}:
@@ -263,11 +285,16 @@ class ServerAgentWorker:
 
         workers = min(_OUTPUT_UPLOAD_PARALLEL, len(items))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            completed = list(pool.map(send, items))
+            completed = []
+            for item in pool.map(send, items):
+                completed.append(item)
+                uploaded()
         self._request("POST", endpoint + "/complete", {"items": completed})
 
     def _upload_outputs_individually(
-        self, job_id: str, workspace: StagingWorkspace, items: list[_PendingOutput]
+        self, job_id: str, workspace: StagingWorkspace, items: list[_PendingOutput], *,
+        uploaded: Callable[[], None],
+        transfer: Mapping[str, Any] | None = None,
     ) -> None:
         for item in items:
             self._upload(
@@ -275,7 +302,16 @@ class ServerAgentWorker:
                 + urllib.parse.urlencode({"sha256": item.sha256}),
                 item.path,
                 staging_root=workspace.path,
+                **({"transfer": transfer} if transfer is not None else {}),
             )
+            uploaded()
+
+    def _complete_job(self, job_id: str) -> dict[str, Any]:
+        if self.progress is not None:
+            self.progress(0, 0, "Сохранение результатов в проекте")
+        # The endpoint imports the entire result synchronously, like partial
+        # confirmation. Large CIF sets need the same import timeout budget.
+        return self._request("POST", f"/api/v1/agent/jobs/{job_id}/complete", {}, timeout=600)
 
     def _put_gateway_blob(self, url: str, token: str, item: _PendingOutput, root: Path) -> None:
         with open_regular_read(item.path, root=root) as stream:
@@ -620,7 +656,7 @@ class ServerAgentWorker:
             if lease.get("result_ready"):
                 # Publication and output blobs already live on the server.
                 # Finish an interrupted import without running computation again.
-                return self._request("POST", f"/api/v1/agent/jobs/{job_id}/complete", {})
+                return self._complete_job(job_id)
             raw_manifest = lease["manifest"]
             schema = str(raw_manifest.get("schema", "")) if isinstance(raw_manifest, dict) else ""
             if schema in {ANALYSIS_PARTITION_JOB_SCHEMA, PLUGIN_JOB_SCHEMA_V2, PLUGIN_JOB_SCHEMA}:
@@ -707,7 +743,7 @@ class ServerAgentWorker:
                         staging_root=workspace.path,
                     )
                 self._request("POST", f"/api/v1/agent/jobs/{job_id}/publications", result.to_payload())
-                return self._request("POST", f"/api/v1/agent/jobs/{job_id}/complete", {})
+                return self._complete_job(job_id)
             outputs = getattr(result, "outputs", getattr(result, "results", ()))
             self._publish_plugin_outputs(job_id, workspace, outputs)
             self._request(
@@ -715,11 +751,11 @@ class ServerAgentWorker:
                 f"/api/v1/agent/jobs/{job_id}/publications",
                 result.to_dict(),
             )
-            return self._request("POST", f"/api/v1/agent/jobs/{job_id}/complete", {})
-        except Exception as exc:  # Preserve a reclaimable lease when a pool host loses connectivity.
+            return self._complete_job(job_id)
+        except Exception as exc:  # Keep desktop and pool results reclaimable after connection loss.
             if self._stop.is_set():
                 return {"imported": {"job": {"state": "interrupted"}}}
-            if self.compute_host_id and retryable_transport_error(exc):
+            if retryable_transport_error(exc):
                 raise
             try:
                 self._request(

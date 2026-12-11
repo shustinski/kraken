@@ -102,12 +102,23 @@ class PollAgentJobsMixin:
             if callable(retry):
                 retry()
             return
-        project = self.service.get_project(project_id)
-        if workspace is None or project is None:
+        if workspace is None:
             return
+        project = self.service.get_project(project_id)
+        if project is None:
+            return
+        workspace._matrix_project = project
         workspace.set_project_title(project.name)
+        if topics & {"project", "layers"}:
+            self._load_layers(workspace, project)
+        selected_layer = getattr(workspace, "_selected_layer_id", "")
+        pipeline_layer = getattr(getattr(self, "_layer_dialog", None), "selected_layer_id", "") or selected_layer
+        if selected_layer and topics & {"representations", "project"}:
+            self._load_selected_layer(workspace, project_id, selected_layer)
+            self._refresh_layer_pipeline(project_id, pipeline_layer, background=True)
+            return
         matrix = getattr(workspace, "matrix_view", None)
-        if matrix is not None and topics & {"project", "layers", "tiles"}:
+        if matrix is not None and topics & {"project", "layers", "tiles", "artifacts"}:
             session = getattr(matrix, "session", None)
             if session is not None:
                 if callable(session):
@@ -118,15 +129,17 @@ class PollAgentJobsMixin:
                             namespace=str(project.id),
                             width=project.width,
                             height=project.height,
-                            source_revision=str(project.revision),
+                            # New file versions need fresh tiles even when the project revision is unchanged.
+                            source_revision="" if "artifacts" in topics else str(project.revision),
                             orientation=project.orientation.value,
                             generation=getattr(session, "generation", 0) + 1,
                         ),
                         data_source=getattr(workspace, "_matrix_data_source", None),
                         asset_source=getattr(workspace, "_matrix_asset_source", None),
                     )
-        if topics & {"project", "layers"}:
-            self._load_layers(workspace, project)
+
+        if pipeline_layer and topics & {"artifacts", "jobs", "pipeline"}:
+            self._refresh_layer_pipeline(project_id, pipeline_layer, background=True)
 
     def _apply_retained_wakes(self, project_id: str) -> None:
         project_id = str(project_id)
@@ -135,7 +148,7 @@ class PollAgentJobsMixin:
             del self._pending_wakes[key]
         if retained:
             topics = frozenset().union(*(topics_for_event(wake.event_type) for wake in retained))
-            if topics & {"project", "layers", "tiles", "catalog"}:
+            if topics & {"project", "layers", "tiles", "catalog", "artifacts"}:
                 self._apply_wake_to_active(project_id, topics)
 
     def _on_remote_status(self, status: str) -> None:
@@ -176,7 +189,7 @@ class PollAgentJobsMixin:
         # a periodic re-read; a hidden panel only marks itself stale.
         my_work_refresh = getattr(self, "my_work_refresh", None)
         affected_work = [project_id for project_id, (topics, _) in grouped.items()
-                         if topics & {"jobs", "work", "layers", "pipeline", "project"}]
+                         if topics & {"jobs", "work", "layers", "pipeline", "project", "representations"}]
         if my_work_refresh is not None:
             if catalog_changed or (bus is None and affected_work):
                 my_work_refresh()
@@ -186,7 +199,7 @@ class PollAgentJobsMixin:
         active = self._project_id
         if active is not None and active in self._project_workspaces:
             active_topics = grouped.get(active, (set(), set()))[0]
-            if active_topics & {"project", "layers", "tiles", "catalog"}:
+            if active_topics & {"project", "layers", "tiles", "catalog", "artifacts", "representations", "jobs", "pipeline"}:
                 self._apply_wake_to_active(active, frozenset(active_topics))
         for wake in wakes:
             if wake.project_id in self._project_workspaces and wake.project_id != active:

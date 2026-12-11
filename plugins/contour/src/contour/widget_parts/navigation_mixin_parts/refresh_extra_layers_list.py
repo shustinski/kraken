@@ -1,6 +1,8 @@
 """navigation_mixin: refresh extra layers list."""
 from __future__ import annotations
+
 from typing import Any
+
 from contour.widget_parts._imports import (
     Path,
     QColor,
@@ -10,8 +12,6 @@ from contour.widget_parts._imports import (
     Qt,
     normalize_via_display_mode,
 )
-
-from contour.widget_parts.navigation_mixin_parts.module_state import _LOGGER
 
 
 class RefreshExtraLayersListMixin:
@@ -32,6 +32,9 @@ class RefreshExtraLayersListMixin:
 
     def _choose_via_selection_color(self: Any) -> None:
         self._choose_color("via_selection_color", self.via_selection_color_button)
+
+    def _choose_via_color(self: Any) -> None:
+        self._choose_color("via_color", self.via_color_button)
 
     def _choose_conductor_hover_highlight_color(self: Any) -> None:
         self._choose_color("conductor_hover_highlight_color", self.conductor_hover_highlight_color_button)

@@ -19,6 +19,10 @@ FRAME_OPERATIONS = {
     "frames.confidence.v1": ("image/jpeg", "confidence"),
 }
 
+# Operations that select compute computers but publish a single artifact for the
+# whole selection, so they are never partitioned into per-frame batches.
+UNBATCHED_COMPUTE_OPERATIONS = frozenset({"dataset.model.train.v1", "frames.dataset.prepare.v1"})
+
 
 def compute_batch_size(capability: str, parameters: Mapping) -> int | None:
     if "compute_host_ids" not in parameters:
@@ -30,14 +34,14 @@ def compute_batch_size(capability: str, parameters: Mapping) -> int | None:
 
     validate_host_selection(parameters["compute_host_ids"])
     requested_resources(parameters)
-    if capability not in FRAME_OPERATIONS and capability != "dataset.model.train.v1":
+    if capability not in FRAME_OPERATIONS and capability not in UNBATCHED_COMPUTE_OPERATIONS:
         raise ValueError("This operation cannot run on selected computers")
     if parameters.get("execution_host") == "desktop" or parameters.get("execution_mode") != "headless":
         raise ValueError("Selected computers require headless execution")
     size = parameters.get("compute_batch_size", 8)
     if type(size) is not int or not 1 <= size <= 1024:
         raise ValueError("compute_batch_size must be an integer between 1 and 1024")
-    return None if capability == "dataset.model.train.v1" else size
+    return None if capability in UNBATCHED_COMPUTE_OPERATIONS else size
 
 
 def unique_input_stems(manifest: PluginJobManifestV1) -> PluginJobManifestV1:

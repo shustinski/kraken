@@ -50,7 +50,7 @@ class ComputeResources:
 
 
 PLUGIN_OPERATIONS = {
-    "contour": ("frames.vectorize.v1",),
+    "contour": ("frames.vectorize.v1", "frames.dataset.prepare.v1"),
     "neuralimage": (
         "frames.binary-segment.v1",
         "frames.binary-segment.v2",

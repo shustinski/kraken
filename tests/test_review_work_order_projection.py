@@ -42,6 +42,41 @@ def test_review_decision_updates_linked_work_and_survives_replay(tmp_path, decis
     assert service._projection(project.id).get_work_order(order.id) == stored
 
 
+def test_unchanged_accept_marks_checked_on_source_image_view(tmp_path):
+    """A review accepted unchanged must mark every returned frame 'checked' on the
+    source-image representation -- the view the operator actually looks at. The completed
+    branch used to match only the vector version, so the check stayed invisible on images
+    while the vector representation reported it correctly. Staleness is preserved: the
+    check is keyed to the reviewed image version, not to any image."""
+    service = _service(tmp_path)
+    owner, performer, project, layer, images, vectors = _project_with_frames(service, tmp_path / 'source')
+    parent = tmp_path / 'usb'
+    parent.mkdir()
+    order = service.issue_work(
+        principal=owner.principal, project_id=project.id, layer_id=layer.id,
+        kind='vector_review', placement='external', assignee_id=performer.id,
+        coordinates=((1, 1), (2, 1)), image_representation_id=str(images.id),
+        vector_representation_id=str(vectors.id), destination_parent=parent, idempotency_key='issue',
+    )
+    batch = service._projection(project.id).get_review_batch(order.related_batch_id)
+    returned = service.commit_review_return(
+        principal=owner.principal, batch=batch, source=Path(order.destination), idempotency_key='return',
+    )
+    service.accept_review(principal=owner.principal, batch=returned.batch,
+                          candidate_version_ids=(), idempotency_key='accept')
+    image_cells = {
+        (cell.x, cell.y): cell.review_status
+        for cell in service.frame_cells(project.id, layer.id, images.id)
+        if (cell.x, cell.y) in {(1, 1), (2, 1)}
+    }
+    assert image_cells == {(1, 1): 'checked', (2, 1): 'checked'}
+    # The vector representation keeps reporting the check (and staleness is covered by
+    # test_new_review_overrides_completed_matrix_marker, which clears the marker when the
+    # reviewed version is replaced).
+    vector_checked = next(c for c in service.frame_cells(project.id, layer.id, vectors.id) if c.x == 1)
+    assert vector_checked.review_status == 'checked'
+
+
 def test_new_review_overrides_completed_matrix_marker(tmp_path):
     service = _service(tmp_path)
     owner, performer, project, layer, images, vectors = _project_with_frames(service, tmp_path / 'source')

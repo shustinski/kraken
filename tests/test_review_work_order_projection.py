@@ -70,6 +70,15 @@ def test_review_assignee_is_the_matrix_performer(tmp_path):
     accepted = next(c for c in service.frame_cells(project.id, layer.id, images.id)
                     if c.x == 1 and c.y == 1)
     assert accepted.review_status == 'checked' and accepted.performer_initials == expected_initials
+    # The matrix is painted from the tile endpoint, so the reviewer must reach the viewport
+    # cells too, not only the frame_cells read used by the detail panel.
+    tiles = {(c['x'], c['y']): c for c in service.matrix_viewport(
+        project.id, layer_id=layer.id, representation_ids=(images.id,),
+        x1=1, y1=1, x2=2, y2=1)['cells']}
+    assert {(1, 1), (2, 1)} <= set(tiles)
+    assert all(c['review_status'] == 'checked' for c in tiles.values())
+    assert {c['performer_initials'] for c in tiles.values()} == {expected_initials}
+    assert {c['performer_color'] for c in tiles.values()} == {performer.color}
 
 
 def test_unchanged_accept_marks_checked_on_source_image_view(tmp_path):

@@ -311,6 +311,18 @@ class MatrixViewportMixin:
             self.projections.list_review_batches(project_model.id, layer_id=layer_identifier),
             key=lambda batch: (batch.created_at, str(batch.id)),
         )
+        # The matrix "Исполнитель" channel is the reviewer assigned to a frame's check, not
+        # the author of the displayed version (who vectorized a frame belongs to the layer
+        # block). Resolve the covering batch's assignee once per reviewer.
+        reviewers: dict[str, tuple[str, str]] = {}
+        store = getattr(self, "performer_store", None)
+        reviewer_ids = tuple({str(batch.assignee_id) for batch in batches})
+        if store is not None and reviewer_ids:
+            for reviewer in store.list(performer_ids=reviewer_ids, include_archived=True):
+                reviewers[str(reviewer.id)] = (
+                    reviewer.color or "",
+                    "".join(part[:1] for part in reviewer.name.split()[:2]).upper(),
+                )
         accepted_versions = {
             str(identifier)
             for event in self._pipeline_events(project_id, event_types=("ReviewBatchAccepted",))
@@ -333,6 +345,9 @@ class MatrixViewportMixin:
                         continue
                     cell["status"] = status or base_status[str(item.frame_id)]
                     cell["review_status"] = "checked" if batch.state.value == "completed" else "in_review"
+                    performer_color, performer_initials = reviewers.get(str(batch.assignee_id), ("", ""))
+                    cell["performer_color"] = performer_color
+                    cell["performer_initials"] = performer_initials
         managed = {
             str(identifier)
             for identifier, representation in representations.items()

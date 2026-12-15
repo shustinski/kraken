@@ -63,6 +63,7 @@ def test_task_and_pipeline_removal_preserve_audit_and_can_be_repeated(tmp_path):
     projections = server.projections
     server.projections = SimpleNamespace(
         list_projects=lambda **_kwargs: (project,),
+        get_project=projections.get_project,
         list_plugin_jobs=projections.list_plugin_jobs,
         get_layer=projections.get_layer,
         get_plugin_job=projections.get_plugin_job,

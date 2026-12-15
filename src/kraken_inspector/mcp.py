@@ -13,8 +13,13 @@ PROTOCOL_VERSION = "2025-06-18"
 TOOLS = [
     (
         "launch_hub",
-        "Start an isolated real Kraken Hub",
-        {"timeout": {"type": "number"}},
+        "Start an isolated real Kraken Hub; optionally attach it to an existing server/database",
+        {
+            "timeout": {"type": "number"},
+            "attach_url": {"type": "string"},
+            "attach_username": {"type": "string"},
+            "attach_password": {"type": "string"},
+        },
     ),
     (
         "start_server",
@@ -148,7 +153,12 @@ class InspectorMCP:
     def _call(self, name: str, args: dict) -> dict:
         session = self.session
         if name == "launch_hub":
-            return session.launch_hub(timeout=float(args.get("timeout", 45)))
+            return session.launch_hub(
+                timeout=float(args.get("timeout", 45)),
+                attach_url=str(args.get("attach_url", "")),
+                attach_username=str(args.get("attach_username", "")),
+                attach_password=str(args.get("attach_password", "")),
+            )
         if name == "start_server":
             return session.start_server(postgres_bin=Path(args["postgres_bin"]), timeout=float(args.get("timeout", 60)))
         if name == "stop_server":

@@ -218,7 +218,8 @@ def publish():
         window.grab().save(str(session.staging_root / "contour-window.png"))
         if session.manifest.operation == "frames.vectorize.v1":
             for image in (session.input_paths[:1] if PARTIAL else session.input_paths):
-                (session.output_directory / (image.stem + ".cif")).write_text("L M1; P 0 0 10 0 10 10 0 10; E;\\n")
+                (session.output_directory / (image.stem + ".cif")).write_text(
+                    "DS 1 1 1;\\nL M1;\\n( S 16 16 );\\nP 0 0 10 0 10 10 0 10;\\nDF;\\nE\\n", encoding="utf-8")
         else:
             import shutil
             (session.output_directory / "images").mkdir(exist_ok=True)
@@ -230,9 +231,14 @@ def publish():
                         image_output.write_bytes(stream.read())
                 else:
                     shutil.copyfile(image, image_output)
-                (session.output_directory / "cif" / (image.stem + ".cif")).write_text("L M1; E;")
+                (session.output_directory / "cif" / (image.stem + ".cif")).write_text(
+                    "DS 1 1 1;\\nL M1;\\n( S 16 16 );\\nDF;\\nE\\n", encoding="utf-8")
         QMessageBox.information = lambda *args: QMessageBox.StandardButton.Ok
         QMessageBox.question = lambda *args: QMessageBox.StandardButton.Yes
+        # A critical dialog is modal; offscreen it would block the event loop forever and
+        # turn a real return failure into a hang. Surface the reason instead so the job
+        # ends without a result and the test fails with the underlying message.
+        QMessageBox.critical = lambda *args: (print(f"CONTOUR_RETURN_FAILED: {args[2] if len(args) > 2 else args}", flush=True), QMessageBox.StandardButton.Ok)[1]
         window._kraken_return_action.trigger()
     finally:
         app.quit()

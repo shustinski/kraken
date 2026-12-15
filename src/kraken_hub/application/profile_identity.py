@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
 from typing import NotRequired, TypedDict
 
+from kraken_core.network import server_host
 from kraken_manager.application.authorization import AuthorizationPolicy
 from kraken_manager.application.errors import AuthenticationRequiredError
 from kraken_manager.domain.identity import Permission, Principal, PrincipalProvider, SystemRole
@@ -73,8 +73,8 @@ def _project(identifier, name, location, roles, permissions, *, source: str, pri
 
 def load_identity(service, session) -> ProfileIdentity:
     """Resolve each current session, then fetch only that identity's own data."""
-    from kraken_hub.infrastructure.remote.parts.extract_review_archive import RemoteServerError
-    from kraken_hub.infrastructure.remote.parts.principal_server_payload import _principal_from_server_payload
+    from kraken_hub.application.principal_payload import _principal_from_server_payload
+    from kraken_hub.application.remote_error import RemoteServerError
 
     result: ProfileIdentity = {"accounts": [], "projects": [], "warnings": []}
     # A standalone remote backend has no local session to resolve.
@@ -116,11 +116,7 @@ def load_identity(service, session) -> ProfileIdentity:
         else:
             person = _principal_from_server_payload(payload["principal"])
             result["remote_principal_id"] = str(person.id)
-            address = urlsplit(remote.base_url)
-            host = address.hostname or ""
-            if address.port:
-                host += f":{address.port}"
-            location = f"Сервер {host}"
+            location = f"Сервер {server_host(remote.base_url)}"
             member = payload["department_member"]
             department = payload.get("directory_department") or ("Отдел сервера" if member else "")
             account = _account(person, location, department)

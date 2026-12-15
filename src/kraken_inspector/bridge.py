@@ -319,7 +319,7 @@ class InspectorBridge:
                 return {"error": "unsupported_value"}
             if action == "type" and isinstance(target, QLineEdit) and target.echoMode() != QLineEdit.EchoMode.Normal:
                 return {"error": "sensitive_field"}
-            if action == "key" and value not in {"Enter", "Escape", "Tab", "Backspace", "F"}:
+            if action == "key" and value not in {"Enter", "Escape", "Tab", "Backspace", "F", "Up", "Down"}:
                 return {"error": "unsupported_key"}
             if action == "scroll" and (
                 not isinstance(target, (QAbstractItemView, QScrollBar)) or not value.lstrip("-").isdigit()
@@ -381,6 +381,8 @@ class InspectorBridge:
                 "Tab": Qt.Key.Key_Tab,
                 "Backspace": Qt.Key.Key_Backspace,
                 "F": Qt.Key.Key_F,
+                "Up": Qt.Key.Key_Up,
+                "Down": Qt.Key.Key_Down,
             }
             key = keys.get(value)
             if key is not None:

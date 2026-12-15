@@ -511,7 +511,8 @@ def test_binarization_depends_on_source_and_matching_trained_model():
 
     events = (
         job("train-job", "dataset.model.train.v1"),
-        SimpleNamespace(event_type="ArtifactVersionCreated", payload={
+        SimpleNamespace(event_type="ArtifactVersionCreated", event_id="artifact:model-version",
+                        recorded_at=now, actor=SimpleNamespace(display_name="Owner"), payload={
             "plugin_job_id": "train-job", "artifact_version_id": "model-version", "sha256": "a" * 64,
         }),
         job("managed-binarize", "frames.binary-segment.v2", state="queued",
@@ -523,14 +524,14 @@ def test_binarization_depends_on_source_and_matching_trained_model():
         job("old-binarize", "frames.binary-segment.v2", target="binary"),
         job("new-binarize", "frames.binary-segment.v2", target="binary"),
         job("cancelled-binarize", "frames.binary-segment.v2", state="cancelled", target="binary"),
-        *(SimpleNamespace(event_type="PluginResultImported", recorded_at=now, actor=SimpleNamespace(display_name="Owner"), payload={
+        *(SimpleNamespace(event_type="PluginResultImported", event_id=f"imported:{job_id}", recorded_at=now, actor=SimpleNamespace(display_name="Owner"), payload={
             "plugin_job_id": job_id, "job": {"layer_id": "layer", "state": "succeeded"},
             "artifact_version_ids": [f"{job_id}-version"],
         }) for job_id in ("old-binarize", "new-binarize")),
         job("prepare", "frames.dataset.prepare.v1", parameters={
             "source_representation_id": "binary", "vector_representation_id": "cif",
         }, target="binary"),
-        SimpleNamespace(event_type="PluginResultImported", recorded_at=now, actor=SimpleNamespace(display_name="Owner"), payload={
+        SimpleNamespace(event_type="PluginResultImported", event_id="imported:prepare", recorded_at=now, actor=SimpleNamespace(display_name="Owner"), payload={
             "plugin_job_id": "prepare", "job": {"layer_id": "layer", "state": "succeeded"},
             "artifact_version_ids": ["dataset-version"], "result": {"parameters_applied": {"export": True}},
         }),

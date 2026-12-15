@@ -212,7 +212,15 @@ def publish():
         index = window._widget._workspace.cif_paths_by_stem
         if session.manifest.operation == "frames.dataset.prepare.v1":
             assert set(index) == {"0000", "0002"}, index
-            assert all("8 8" in Path(path).read_text(encoding="utf-8") for path in index.values())
+            def _pinned_cif(path_str):
+                # A server-streamed job keeps its pinned CIFs in the authenticated stream, not
+                # on disk; read the vector through the same source the job uses.
+                local = Path(path_str)
+                if session.server_source is None:
+                    return local.read_text(encoding="utf-8")
+                with session.server_source.open(local.relative_to(session.staging_root).as_posix()) as stream:
+                    return stream.read().decode("utf-8")
+            assert all("8 8" in _pinned_cif(path) for path in index.values())
         else:
             assert not index, index
         window.grab().save(str(session.staging_root / "contour-window.png"))

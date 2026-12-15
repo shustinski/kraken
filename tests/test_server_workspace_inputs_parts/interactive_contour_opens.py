@@ -263,10 +263,15 @@ main([])
     try:
         result = remote.run_interactive_job(project.id, payload["id"], registry=registry)
         assert result["imported"]["job"]["state"] == ("partial" if partial else "succeeded")
-        assert len(downloads) == (2 if transfer_mode == "gateway" else 0)
-        # Streamed images are read by the Contour subprocess; only eager
-        # inputs (the pinned CIFs for dataset jobs) use this worker's client.
-        assert len(input_tickets) == 2
+        # Streamed inputs are read by the Contour subprocess. Vectorize jobs have no
+        # server-known media type for their images, so the worker probes two download tickets
+        # and the gateway streams the two images; their bytes go through this endpoint.
+        # Dataset jobs stream their pinned CIF labels over HTTP too (7de49bbc) and the worker
+        # no longer pre-downloads any eager input, so it requests no ticket and the launch
+        # window fetches nothing through the test gateway endpoint.
+        eager_probe = capability == "frames.vectorize.v1"
+        assert len(downloads) == (2 if (eager_probe and transfer_mode == "gateway") else 0)
+        assert len(input_tickets) == (2 if eager_probe else 0)
         assert result["imported"]["requires_partial_confirmation"] is partial
         # D13: a managed run must not persist job staging paths into the host
         # settings profile; the isolated profile is the host profile stand-in.

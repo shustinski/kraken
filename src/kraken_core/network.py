@@ -24,8 +24,13 @@ def validate_http_network(url: ParseResult) -> None:
     except ValueError:
         try:
             records = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        except socket.gaierror as exc:
-            raise ValueError(f"Не удалось определить сетевой адрес {host}.") from exc
+        except socket.gaierror:
+            # The host cannot be resolved, so we cannot prove it is a local address. HTTP is only
+            # allowed for local endpoints; fail closed and require HTTPS rather than reporting a
+            # bare DNS error (a reserved/unreachable name is treated as non-local).
+            raise ValueError(
+                "HTTP доступен для локальных адресов. Для публичного адреса требуется HTTPS."
+            ) from None
         addresses = [ip_address(record[4][0]) for record in records]
     if not addresses or not all(_local_address(address) for address in addresses):
         raise ValueError("HTTP доступен для локальных адресов. Для публичного адреса требуется HTTPS.")

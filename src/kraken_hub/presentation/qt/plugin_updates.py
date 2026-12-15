@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from kraken_core.plugins import PluginInventoryItem, is_plugin_launchable
-from kraken_hub.composition.plugin_updates import LocalPlugin, PluginRelease, check_release, install_release
+from kraken_hub.infrastructure.plugin_updates import LocalPlugin, PluginRelease, check_release, install_release
 from kraken_hub.presentation.qt.administration_tasks import AdministrationTasks
 
 

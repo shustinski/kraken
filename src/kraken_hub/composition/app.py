@@ -25,6 +25,7 @@ from kraken_core.qt import configure_application_identity
 from kraken_core.runtime import workspace_root
 from kraken_core.version import application_version
 from kraken_hub.infrastructure.agent.launch import build_launch_command
+from kraken_hub.infrastructure.plugin_paths import registered_plugins_dir, source_plugins_only
 
 
 def bundled_catalog_path() -> Path:
@@ -33,30 +34,6 @@ def bundled_catalog_path() -> Path:
 
 def default_plugins_dir() -> Path:
     return Path(os.getenv("KRAKEN_PLUGINS_DIR", "")).expanduser().resolve() if os.getenv("KRAKEN_PLUGINS_DIR") else workspace_root() / "plugins"
-
-
-def registered_plugins_dir() -> Path:
-    explicit = os.getenv("KRAKEN_REGISTERED_PLUGINS_DIR", "").strip()
-    if explicit:
-        return Path(explicit).expanduser().resolve()
-    if os.name == "nt":
-        base = os.getenv("LOCALAPPDATA", "").strip() or os.getenv("APPDATA", "").strip()
-        if base:
-            return Path(base).resolve() / "Kraken" / "plugins"
-    data_home = os.getenv("XDG_DATA_HOME", "").strip()
-    base = Path(data_home).expanduser() if data_home else Path.home() / ".local" / "share"
-    return base.resolve() / "Kraken" / "plugins"
-
-
-def source_plugins_only() -> bool:
-    """Serve plugins from the checkout and ignore machine-wide registrations.
-
-    Windows installers register a plugin under ``Software\\Kraken\\Plugins``, and
-    that registration normally outranks the sources in ``plugins/<id>``. Set
-    ``KRAKEN_SOURCE_PLUGINS_ONLY=1`` while debugging a plugin so the desktop and
-    the Agent launch the working copy with the interpreter that runs Kraken.
-    """
-    return os.environ.get("KRAKEN_SOURCE_PLUGINS_ONLY") == "1"
 
 
 def discover_catalog(explicit_path: str | None = None) -> str:

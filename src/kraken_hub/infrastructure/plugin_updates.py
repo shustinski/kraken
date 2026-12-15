@@ -25,7 +25,7 @@ from kraken_core.updater import (
     fetch_update_info,
     select_platform_release,
 )
-from kraken_hub.composition.app import registered_plugins_dir, source_plugins_only
+from kraken_hub.infrastructure.plugin_paths import registered_plugins_dir, source_plugins_only
 
 
 @dataclass(frozen=True)

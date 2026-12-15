@@ -4,7 +4,7 @@ from pathlib import Path
 
 from kraken_core.plugins import PluginInventoryItem, PluginMetadata
 from kraken_core.runtime import current_platform
-from kraken_hub.composition import plugin_updates
+from kraken_hub.infrastructure import plugin_updates
 from kraken_hub.presentation.qt.parts.deletion_reason_dialog import _plugin_panel
 
 

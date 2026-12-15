@@ -264,6 +264,22 @@ def test_invalid_selection_and_local_fallback_rejected_before_project_event():
     assert not f.factory.uow.projections.jobs
 
 
+def test_dataset_prepare_selects_compute_without_per_frame_batching():
+    """A headless dataset build publishes one archive for the whole selection, so
+    it must be selectable on a compute computer (like training) yet never split into
+    per-frame batches. Before this it was rejected outright with ``cannot run on
+    selected computers``, which made headless sampling impossible to schedule."""
+    from kraken_server.plugin_batches import UNBATCHED_COMPUTE_OPERATIONS, compute_batch_size
+
+    args = {"compute_host_ids": ["host"], "execution_mode": "headless", "compute_batch_size": 4}
+    assert "frames.dataset.prepare.v1" in UNBATCHED_COMPUTE_OPERATIONS
+    assert compute_batch_size("frames.dataset.prepare.v1", args) is None
+    with pytest.raises(ValueError, match="headless"):
+        compute_batch_size("frames.dataset.prepare.v1", args | {"execution_host": "desktop"})
+    with pytest.raises(ValueError, match="cannot run on selected computers"):
+        compute_batch_size("frames.unknown.v9", args)
+
+
 def test_repeated_native_input_names_retain_their_frames_and_hashes():
     from kraken_server.plugin_batches import unique_input_stems
     from pathlib import PurePosixPath

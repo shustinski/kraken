@@ -144,10 +144,23 @@ class FrameQueryService:
                                            frame_ids=tuple(cells), as_of=as_of),
             key=lambda batch: (batch.created_at, str(batch.id)),
         )
+        # The matrix "Исполнитель" is the reviewer assigned to the frame's check, not the
+        # author of the displayed version (who vectorized it is shown in the layer block).
+        reviewers: dict[str, object] = {}
+        reviewer_ids = tuple({str(batch.assignee_id) for batch in batches})
+        if reviewer_ids:
+            reviewers = {
+                str(item.id): item
+                for item in self._performers(performer_ids=reviewer_ids, include_archived=True)
+            }
         for batch in batches:
             status = review_status.get(batch.state.value)
             if status is None and batch.state.value != "completed":
                 continue
+            reviewer = reviewers.get(str(batch.assignee_id))
+            reviewer_color = "" if reviewer is None else reviewer.color
+            reviewer_initials = "" if reviewer is None else "".join(
+                part[:1] for part in reviewer.name.split()[:2]).upper()
             for item in batch.items:
                 previous = cells.get(str(item.frame_id))
                 if previous is not None:
@@ -155,7 +168,8 @@ class FrameQueryService:
                     if status is not None and version not in (str(item.vector_version_id), str(item.image_version_id)):
                         continue
                     if batch.state.value == "completed" and (
-                        version != str(item.vector_version_id) and version not in accepted_versions
+                        version not in (str(item.vector_version_id), str(item.image_version_id))
+                        and version not in accepted_versions
                     ):
                         continue
                     cells[str(item.frame_id)] = FrameCellSnapshot(
@@ -166,8 +180,8 @@ class FrameQueryService:
                         previous.artifact_version_id,
                         previous.sha256,
                         previous.modified_at,
-                        previous.performer_color,
-                        previous.performer_initials,
+                        reviewer_color,
+                        reviewer_initials,
                         "checked" if batch.state.value == "completed" else "in_review",
                         previous.quality,
                     )

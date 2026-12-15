@@ -310,6 +310,39 @@ def test_missing_headless_plugin_command_is_rejected_before_presence(tmp_path):
         plugin_registry("contour", registry)
 
 
+def test_contour_headless_daemon_advertises_dataset_prepare(tmp_path):
+    """Contour's headless worker builds training datasets, so the compute daemon
+    must be allowed to advertise ``frames.dataset.prepare.v1``. Without it the
+    operation is never schedulable headless even though the worker, the server
+    submission handler and the machine token all support it."""
+    from kraken_agent.compute_daemon import plugin_registry
+    from kraken_core.compute_resources import PLUGIN_OPERATIONS
+
+    assert "frames.dataset.prepare.v1" in PLUGIN_OPERATIONS["contour"]
+
+    registry = tmp_path / "plugins.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "plugins": [
+                    {
+                        "operation": "frames.vectorize.v1",
+                        "command": [sys.executable, "-c", "pass"],
+                        "modes": ["headless"],
+                    },
+                    {
+                        "operation": "frames.dataset.prepare.v1",
+                        "command": [sys.executable, "-c", "pass"],
+                        "modes": ["headless"],
+                    },
+                ]
+            }
+        )
+    )
+    operations = plugin_registry("contour", registry).operations()
+    assert operations == frozenset({"frames.vectorize.v1", "frames.dataset.prepare.v1"})
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows sign-in startup")
 def test_autostart_profiles_enable_and_disable_independently(tmp_path, monkeypatch):
     from contextlib import nullcontext

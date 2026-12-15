@@ -1,5 +1,7 @@
 """manager_app: construction."""
 from __future__ import annotations
+
+import logging
 from collections.abc import Callable
 from PyQt6.QtCore import QThread, QTimer
 from kraken_core.plugins import PluginInventoryItem
@@ -14,6 +16,8 @@ from kraken_hub.application.workspace import ProjectWorkspaceService
 from kraken_hub.application.workspace import ProjectEventWake
 
 from kraken_hub.presentation.qt.parts.event_matches_node import _RemoteSignalBridge
+
+LOGGER = logging.getLogger(__name__)
 
 
 class ConstructionMixin:
@@ -260,6 +264,36 @@ class ConstructionMixin:
         self.shell.framePropertiesRequested.connect(self.show_selected_frame)
         self._wire_live_sync()
         self.refresh_projects()
+        self._compute_daemon_started = False
+        QTimer.singleShot(0, self._start_configured_compute_daemons)
+
+    def _start_configured_compute_daemons(self) -> None:
+        """Bring this PC's configured compute workers online when the interface starts.
+
+        A daemon is launched only for plugins the user already configured in the
+        Performers page (a saved profile is the opt-in). The work runs off the UI
+        thread and never blocks or raises into the interface.
+        """
+        if self._compute_daemon_started:
+            return
+        self._compute_daemon_started = True
+        from kraken_hub.infrastructure.agent.startup import start_configured_compute_daemons
+        from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+
+        agent_data_dir = self.agent_runtime.data_dir
+        worker = _BackgroundCallThread(lambda: start_configured_compute_daemons(agent_data_dir), parent=self.shell)
+
+        def _note(outcomes: object) -> None:
+            for outcome in outcomes or ():  # type: ignore[attr-defined]
+                if "error" in outcome:
+                    LOGGER.warning("Compute daemon %s did not start: %s", outcome["plugin_id"], outcome["error"])
+
+        worker.succeeded.connect(_note)
+        worker.failed.connect(lambda message: LOGGER.warning("Compute worker autostart failed: %s", message))
+        self._background_workers.add(worker)
+        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(lambda: self._background_workers.discard(worker))
+        worker.start()
 
     def _start_agent_followup(self, page_key: str = "") -> None:
         if page_key != "my_work" or self._agent_followup_started:

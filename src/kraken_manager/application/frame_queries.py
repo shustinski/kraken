@@ -84,9 +84,6 @@ class FrameQueryService:
         versions = tuple(version for version in active_versions.values() if version is not None)
         if not versions:
             return ()
-        performers = {str(item.principal_id): item for item in self._performers(
-            principal_ids=tuple({str(version.author_principal_id) for version in versions}),
-        ) if item.principal_id is not None}
         accepted_versions = self._events.accepted_review_versions(
             project.id, tuple(str(version.id) for version in versions), as_of=as_of,
         )
@@ -118,7 +115,10 @@ class FrameQueryService:
             if version is None or coordinate is None or series.frame_id is None:
                 continue
             status = "image_ready" if representation.kind is RepresentationKind.IMAGE else "vectorized"
-            performer = performers.get(str(version.author_principal_id))
+            # The frame "Исполнитель" is the reviewer of the covering review batch (set below),
+            # never the author of the displayed version (who vectorized it lives in the layer
+            # block). Unreviewed frames therefore carry no performer here, consistent with the
+            # matrix viewport read.
             cells[str(series.frame_id)] = FrameCellSnapshot(
                 coordinate[0],
                 coordinate[1],
@@ -127,8 +127,8 @@ class FrameQueryService:
                 str(version.id),
                 version.sha256,
                 version.created_at.isoformat(),
-                "" if performer is None else performer.color,
-                "" if performer is None else "".join(part[:1] for part in performer.name.split()[:2]).upper(),
+                "",
+                "",
                 "checked" if str(version.id) in accepted_versions else "not_checked",
                 confidence.get(str(series.frame_id)),
             )

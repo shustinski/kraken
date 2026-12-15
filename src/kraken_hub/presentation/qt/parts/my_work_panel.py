@@ -549,6 +549,15 @@ def _my_work_panel(
             "completed": "Завершено",
             "cancelled": "Отменено",
         }
+        # Releasing previous cell widgets: the table keeps cell widgets as children,
+        # so rebuilding rows (e.g. the periodic progress refresh) without removing them
+        # leaks the old progress bars and action hosts. Detach them before resizing.
+        for _row in range(table.rowCount()):
+            for _column in range(table.columnCount()):
+                _stale = table.cellWidget(_row, _column)
+                if _stale is not None:
+                    table.removeCellWidget(_row, _column)
+                    _stale.setParent(None)
         table.setRowCount(len(batches) + len(jobs) + len(orders))
         row_work.clear()
         row_work.extend(("review", batch) for batch in batches)

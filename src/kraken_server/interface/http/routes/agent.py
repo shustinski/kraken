@@ -302,6 +302,10 @@ def register(ctx: HttpContext) -> None:
                     "project": project_id,
                 },
             )
+            if ticket.get("mode") != "gateway":
+                # A blob gateway may decline to accelerate uploads and relay them through the
+                # server instead. Negotiate a proxy batch then; the agent has no gateway URL/token.
+                return {"mode": "proxy"}
             tickets.append({"output_id": output_id, **ticket})
         return {"mode": "gateway", "items": tickets}
 

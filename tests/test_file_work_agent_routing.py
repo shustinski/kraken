@@ -17,11 +17,14 @@ def _order():
     return SimpleNamespace(
         id="work",
         related_job_id="work",
+        related_batch_id=None,
         transport="files",
         launch_mode="vectorize",
+        placement=SimpleNamespace(value="local"),
         project_id="project",
         layer_id="layer",
         assignee_id="performer",
+        created_by="owner",
         kind=SimpleNamespace(title="Vectorization", value="vectorize"),
         state=SimpleNamespace(value="issued"),
         due_at=None,
@@ -161,16 +164,35 @@ def test_file_work_cannot_use_agent_lifecycle(operation, remote):
 
 
 def test_file_work_is_listed_once_with_work_order_controls(qtbot):
-    service = SimpleNamespace(
-        list_projects=lambda **kwargs: (),
-        list_performers=lambda **kwargs: (),
-        review_batches=lambda: (),
-        plugin_jobs=lambda: (_job(),),
-        work_orders=lambda **kwargs: (_order(),),
-    )
-    panel = _my_work_panel(service, SimpleNamespace(principal=None), SimpleNamespace())
+    project = SimpleNamespace(id="project", name="Project")
+
+    class Service:
+        def list_projects(self, **_kwargs):
+            return (project,)
+
+        def list_performers(self, **_kwargs):
+            return ()
+
+        def project_permissions(self, project_id, principal):
+            return frozenset()
+
+        def list_layers(self, project_id, *, include_archived):
+            return ()
+
+        def review_batches(self, **_kwargs):
+            return ()
+
+        def plugin_jobs(self, **_kwargs):
+            return (_job(),)
+
+        def work_orders(self, **_kwargs):
+            return (_order(),)
+
+    panel = _my_work_panel(Service(), SimpleNamespace(principal=None), SimpleNamespace())
     qtbot.addWidget(panel)
     panel.show()
     table = panel.findChild(QTableWidget)
+    # File work carries both a plugin job and a work order. It must be listed once,
+    # as its work order (the kind title with work-order controls), not as a plugin job.
     assert table.rowCount() == 1
     assert table.item(0, 0).text() == "Vectorization"

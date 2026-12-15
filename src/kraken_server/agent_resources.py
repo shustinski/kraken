@@ -1,4 +1,4 @@
-﻿"""Explicit admission policy for the existing PostgreSQL Agent lease queue.
+"""Explicit admission policy for the existing PostgreSQL Agent lease queue.
 
 These are logical server-queue reservations, not per-host hardware limits and
 not OS CPU/RAM/GPU enforcement. Missing legacy requests reserve the entire

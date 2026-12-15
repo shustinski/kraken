@@ -52,11 +52,7 @@ def _load_polygons_cif_via_opencif(
 
 def load_polygons_cif(path: str | Path) -> tuple[str | None, tuple[int, int] | None, list[PolygonData]]:
     from contour.serializers_parts.cif_box_polygon import (
-        _cif_box_to_polygon,
         _cif_cutout_display_requested,
-        _cif_polygon_points_to_polygon,
-        _extract_parenthesized_tokens,
-        _parse_cif_int,
         _read_cif_text,
     )
     cif_path = Path(path)
@@ -88,13 +84,56 @@ def load_polygons_cif(path: str | Path) -> tuple[str | None, tuple[int, int] | N
             _cache_cif_parse_result(cache_key, image_name, image_size, polygons)
         return image_name, image_size, polygons
 
-    lines = text.splitlines()
+    image_name, image_size, polygons = _polygons_from_cif_text(text, cif_path=cif_path)
+
+    polygons = _recover_cut_hole_topology(polygons, image_size, cutout_display=cutout_display)
+    _ensure_cif_paint_rings(polygons)
+    if cache_key is not None:
+        _cache_cif_parse_result(cache_key, image_name, image_size, polygons)
+    return image_name, image_size, polygons
+
+
+def load_polygons_cif_text(text: str, *, name: str = "vector.cif") -> tuple[str | None, tuple[int, int] | None, list[PolygonData]]:
+    """Parse CIF from text without reading the file system.
+
+    Used when CIF labels are streamed over HTTP and parsed straight into the
+    in-memory overlay cache. Mirrors :func:`load_polygons_cif` minus the on-disk
+    backends and the file-backed parse cache; ``name`` is only a logical label
+    for error reporting.
+    """
+
+    from contour.serializers_parts.cif_box_polygon import _cif_cutout_display_requested
+
+    cif_path = Path(name)
+    cutout_display = _cif_cutout_display_requested(cif_path, text=text)
+    klayout_payload = _load_polygons_cif_via_klayout(cif_path, text=text)
+    if klayout_payload is not None:
+        image_name, image_size, polygons = klayout_payload
+        polygons = _recover_cut_hole_topology(polygons, image_size, cutout_display=cutout_display)
+        _ensure_cif_paint_rings(polygons)
+        return image_name, image_size, polygons
+
+    image_name, image_size, polygons = _polygons_from_cif_text(text, cif_path=cif_path)
+    polygons = _recover_cut_hole_topology(polygons, image_size, cutout_display=cutout_display)
+    _ensure_cif_paint_rings(polygons)
+    return image_name, image_size, polygons
+
+
+def _polygons_from_cif_text(text: str, *, cif_path: Path) -> tuple[str | None, tuple[int, int] | None, list[PolygonData]]:
+    """Parse the simple CIF text commands (``R``/``S``/``B``/``P``) without backends."""
+
+    from contour.serializers_parts.cif_box_polygon import (
+        _cif_box_to_polygon,
+        _cif_polygon_points_to_polygon,
+        _extract_parenthesized_tokens,
+        _parse_cif_int,
+    )
 
     image_name = None
     image_size = None
-    polygons = []
+    polygons: list[PolygonData] = []
 
-    for line in lines:
+    for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
@@ -141,8 +180,4 @@ def load_polygons_cif(path: str | Path) -> tuple[str | None, tuple[int, int] | N
         if polygon is not None:
             polygons.append(polygon)
 
-    polygons = _recover_cut_hole_topology(polygons, image_size, cutout_display=cutout_display)
-    _ensure_cif_paint_rings(polygons)
-    if cache_key is not None:
-        _cache_cif_parse_result(cache_key, image_name, image_size, polygons)
     return image_name, image_size, polygons

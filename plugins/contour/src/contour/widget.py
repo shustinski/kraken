@@ -337,6 +337,9 @@ class PolygonExtractionWidget(
         self._scene_source_image_cache_lock = threading.RLock()
         self._neighbor_image_dimensions: dict[str, tuple[int, int]] = {}
         self._neighbor_vector_cache: dict[str, tuple[list[PolygonData], tuple[int, int] | None]] = {}
+        # Managed jobs replace these with a server stream + streamed flag.
+        self._source_cif_loader = None
+        self._cif_sources_are_streamed = False
         self._neighbor_thread_pool = QThreadPool(self)
         self._neighbor_thread_pool.setMaxThreadCount(2)
         self._neighbor_thread_pool.setExpiryTimeout(30000)

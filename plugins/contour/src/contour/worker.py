@@ -96,9 +96,13 @@ def _write_dataset_samples(session) -> None:
         if session.server_source is not None:
             with session.server_source.open(item.relative_path) as stream:
                 destination.write_bytes(stream.read())
+            # CIF labels are streamed too; only the produced dataset hits disk.
+            label_relative = label.relative_to(session.staging_root).as_posix()
+            with session.server_source.open(label_relative) as stream:
+                (labels / f"{destination.stem}.cif").write_bytes(stream.read())
         else:
             destination.write_bytes(Path(source).read_bytes())
-        (labels / f"{destination.stem}.cif").write_bytes(label.read_bytes())
+            (labels / f"{destination.stem}.cif").write_bytes(label.read_bytes())
 
 
 def main(argv=None):

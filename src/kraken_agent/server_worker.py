@@ -419,12 +419,13 @@ class ServerAgentWorker:
         parameters = encode_model(manifest.parameters)
         if stage_dataset:
             parameters.pop("input_transport", None)
-        for vector in parameters.get("vector_inputs", ()):
-            self._download(
-                f"/api/v1/agent/jobs/{manifest.job_id}/inputs/{vector['artifact_version_id']}",
-                workspace.resolve(vector["relative_path"]), expected_sha256=vector["sha256"],
-                staging_root=workspace.path,
-            )
+        if not stream_inputs:
+            for vector in parameters.get("vector_inputs", ()):
+                self._download(
+                    f"/api/v1/agent/jobs/{manifest.job_id}/inputs/{vector['artifact_version_id']}",
+                    workspace.resolve(vector["relative_path"]), expected_sha256=vector["sha256"],
+                    staging_root=workspace.path,
+                )
         parameters.pop("input_media_types", None)
         if stream_inputs:
             parameters["server_url"] = self.server_url

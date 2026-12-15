@@ -109,6 +109,10 @@ class WorkspaceSession:
         self._state_cache: dict[str, ImageProcessingState] = {}
         self._cif_paths_by_stem: dict[str, str] = {}
         self._cleared_vector_paths: set[str] = set()
+        # When True, CIF overlays come from immutable content-addressed server
+        # streams (managed jobs) rather than a host-editable local directory. The
+        # on-disk staleness checks are skipped because such inputs never change.
+        self._vectors_are_immutable = False
 
     @property
     def image_paths(self) -> tuple[str, ...]:
@@ -148,7 +152,14 @@ class WorkspaceSession:
             return False
         return not bool(state.polygons)
 
+    def set_vectors_are_immutable(self, immutable: bool) -> None:
+        """Mark CIF overlays as immutable server streams (managed jobs)."""
+
+        self._vectors_are_immutable = bool(immutable)
+
     def _cached_cif_matches_disk(self, image_path: str, state: ImageProcessingState) -> bool:
+        if self._vectors_are_immutable:
+            return True
         cif_path = self.resolve_cif_path(image_path)
         if cif_path is None or state.loaded_cif_path is None:
             return True
@@ -185,6 +196,9 @@ class WorkspaceSession:
         state = self._state_cache.get(_norm_path_key(image_path))
         if state is None:
             return False
+        if self._vectors_are_immutable:
+            state.loaded_cif_path = str(Path(cif_path))
+            return True
         state.loaded_cif_path = str(Path(cif_path))
         state.loaded_cif_sha256 = _file_sha256(cif_path)
         return state.loaded_cif_sha256 is not None

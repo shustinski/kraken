@@ -18,6 +18,7 @@ from time import monotonic
 
 from kraken_core.asset_source import ServerAssetSource
 from kraken_core.plugin_protocol import (
+    PluginFrameInput,
     PluginFrameOutput,
     PluginJobManifest,
     PluginJobOutcome,
@@ -173,20 +174,15 @@ class ContourKrakenSession:
         if len(manifest.inputs) > 10_000:
             raise KrakenBridgeError("Contour protocol v1 accepts at most 10000 frames per job")
 
-        server_source = None
-        if manifest.parameters.get("input_transport") == "server":
-            server_source = ServerAssetSource(
-                base_url=str(manifest.parameters.get("server_url", "")), job_id=manifest.job_id,
-                inputs={item.relative_path: item for item in manifest.inputs},
-                token=os.environ.get("KRAKEN_ASSET_TOKEN", ""),
-            )
+        stream_transport = manifest.parameters.get("input_transport") == "server"
+        stream_inputs_map: dict[str, PluginFrameInput] = {item.relative_path: item for item in manifest.inputs}
         inputs: list[Path] = []
         output_stems: set[str] = set()
         for item in manifest.inputs:
             if item.media_type not in {"image/png", "image/tiff", "image/jpeg"}:
                 raise KrakenBridgeError(f"Unsupported Contour input media type: {item.media_type}")
-            candidate = root / item.relative_path if server_source is not None else _resolve_relative_file(root, item.relative_path)
-            if server_source is None and _sha256(candidate) != item.sha256:
+            candidate = root / item.relative_path if stream_transport else _resolve_relative_file(root, item.relative_path)
+            if not stream_transport and _sha256(candidate) != item.sha256:
                 raise KrakenBridgeError(f"Staged input checksum mismatch: {item.relative_path}")
             stem_key = candidate.stem.casefold()
             if stem_key in output_stems:
@@ -209,12 +205,32 @@ class ContourKrakenSession:
             frame = frames.get(vector["frame_id"])
             if frame is None:
                 raise KrakenBridgeError("CIF input belongs to an unknown image frame")
-            path = _resolve_relative_file(root, vector["relative_path"])
+            relative = str(vector["relative_path"])
+            path = Path(relative)
             if path.stem != Path(frame.relative_path).stem or path.suffix.casefold() != ".cif":
                 raise KrakenBridgeError("CIF input does not match its image filename")
-            if _sha256(path) != vector["sha256"]:
+            if stream_transport:
+                # Serve the label straight from the authenticated stream when the
+                # frame is opened; nothing is downloaded to disk up front.
+                stream_inputs_map[relative] = PluginFrameInput(
+                    frame_id=str(vector["frame_id"]), x=frame.x, y=frame.y,
+                    artifact_version_id=str(vector["artifact_version_id"]), sha256=str(vector["sha256"]),
+                    media_type="chemical/x-cif", relative_path=relative,
+                )
+                vector_paths.append(root / relative)
+                continue
+            staged = _resolve_relative_file(root, relative)
+            if _sha256(staged) != vector["sha256"]:
                 raise KrakenBridgeError("Staged CIF input checksum mismatch")
-            vector_paths.append(path)
+            vector_paths.append(staged)
+        server_source = (
+            ServerAssetSource(
+                base_url=str(manifest.parameters.get("server_url", "")), job_id=manifest.job_id,
+                inputs=stream_inputs_map, token=os.environ.get("KRAKEN_ASSET_TOKEN", ""),
+            )
+            if stream_transport
+            else None
+        )
         return cls(
             manifest=manifest,
             staging_root=root,
@@ -418,6 +434,7 @@ class ContourKrakenSession:
         # Always use the manifest identity, including for local Agent jobs.
         if self.input_paths:
             from .infrastructure.image_source import AssetImageLoader
+            from .infrastructure.cif_source import AssetCifLoader
             from .infrastructure.settings_store import IMAGE_LIST_MODE_EXPLICIT
 
             widget = window._widget
@@ -454,6 +471,11 @@ class ContourKrakenSession:
                 loader = AssetImageLoader(self.server_source, self.staging_root)
                 widget._source_image_loader = loader
                 widget._batch_processor.image_loader = loader
+                cif_loader = AssetCifLoader(self.server_source, self.staging_root)
+                widget._source_cif_loader = cif_loader
+                widget._cif_sources_are_streamed = True
+                if hasattr(widget, "_workspace"):
+                    widget._workspace.set_vectors_are_immutable(True)
             width = int(self.manifest.parameters.get("project_width") or max(item.x for item in self.manifest.inputs))
             if hasattr(widget, "apply_launch_frames_per_row"):
                 from .application.frame_matrix_layout import coerce_frames_per_row

@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from contour.kraken_bridge import (
     ContourKrakenSession,
@@ -82,6 +83,52 @@ def _workspace(root: Path, manifest: PluginJobManifest, payload: bytes) -> tuple
 
 
 class ContourBridgeV1Tests(unittest.TestCase):
+    def test_streaming_prepare_registers_cif_in_server_source_without_disk(self) -> None:
+        # A managed (server-streamed) prepare job must register the CIF label in
+        # the authenticated stream source and expose a logical vector path, with
+        # nothing downloaded to staging (the whole point of streamed CIF).
+        cif_bytes = b"DS 1 1 1;\nL L;\nB 1 1 0 0;\nDF;\nE\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = PluginJobManifest(
+                job_id="job-stream-1",
+                operation="frames.dataset.prepare.v1",
+                project_id="project-1",
+                layer_id="layer-1",
+                actor_id="actor-1",
+                target_representation_id="representation-1",
+                inputs=(
+                    PluginFrameInput(
+                        "frame-1", 2, 3, "img-version-1", _digest(b"img"), "image/png", "frames/f1.png"
+                    ),
+                ),
+                parameters={
+                    "input_transport": "server",
+                    "server_url": "http://localhost",
+                    "vector_inputs": [
+                        {
+                            "frame_id": "frame-1",
+                            "artifact_version_id": "cif-version-1",
+                            "sha256": _digest(cif_bytes),
+                            "relative_path": "frames/f1.cif",
+                        }
+                    ],
+                },
+            )
+            job_path = root / "job.json"
+            job_path.write_text(manifest.to_json(), encoding="utf-8")
+            result_path = root / "result.json"
+            with mock.patch.dict(os.environ, {"KRAKEN_ASSET_TOKEN": "secret"}):
+                session = ContourKrakenSession.load(
+                    job_manifest=job_path, result_manifest=result_path, staging_root=root
+                )
+            self.assertIsNotNone(session.server_source)
+            self.assertIn("frames/f1.cif", session.server_source.inputs)
+            self.assertEqual("cif-version-1", session.server_source.inputs["frames/f1.cif"].artifact_version_id)
+            self.assertTrue(session.vector_paths)
+            self.assertEqual("f1.cif", session.vector_paths[0].name)
+            self.assertEqual([], list(root.rglob("*.cif")))
+
     def test_environment_launch_uses_exact_manifest_inputs_and_writes_hashed_cif(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

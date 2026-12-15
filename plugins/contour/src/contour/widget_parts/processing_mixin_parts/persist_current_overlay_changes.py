@@ -32,7 +32,11 @@ class PersistCurrentOverlayChangesMixin:
         cif_path = current_state.loaded_cif_path or self._find_matching_cif_path(current_image_path)
         if cif_path and not current_state.loaded_cif_path:
             current_state.loaded_cif_path = str(cif_path)
-        can_cif = bool(cif_path and current_state.source_image is not None)
+        # Streamed managed inputs are immutable server blobs: edits never write
+        # back to a source CIF, only to the output dataset.
+        can_cif = bool(cif_path and current_state.source_image is not None) and not getattr(
+            self, "_cif_sources_are_streamed", False
+        )
 
         if not want_dataset and not can_cif:
             reason = self._tr(

@@ -88,6 +88,30 @@ class LoadCifOverlayPolygonsMixin:
         if not cif_path:
             self._cif_load_failure_stems.discard(stem_key)
             return []
+        cif_loader = getattr(self, "_source_cif_loader", None)
+        if cif_loader is not None:
+            # Managed job: stream and parse the label over HTTP (RAM-cached).
+            try:
+                referenced_image, image_size, polygons = cif_loader(cif_path)
+            except Exception as exc:
+                _LOGGER.exception("Failed to stream CIF %s for image %s", cif_path, image_path)
+                self._cif_load_failure_stems.add(stem_key)
+                self._append_log(self._tr("cif_load_failed_log", file_name=Path(cif_path).name, error=exc))
+                return []
+            self._cif_load_failure_stems.discard(stem_key)
+            if image_size is not None:
+                self._append_log(
+                    self._tr(
+                        "cif_overlay_loaded_with_size_log",
+                        file_name=Path(cif_path).name,
+                        width=image_size[0],
+                        height=image_size[1],
+                        count=len(polygons),
+                    )
+                )
+            else:
+                self._append_log(self._tr("cif_overlay_loaded_log", file_name=Path(cif_path).name, count=len(polygons)))
+            return polygons
         try:
             if self._frame_switch_profiling_active():
                 from ...infrastructure.cif_operation_profiler import cif_operation_profiling

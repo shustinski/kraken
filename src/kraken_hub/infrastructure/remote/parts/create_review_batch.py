@@ -177,8 +177,11 @@ class CreateReviewBatchMixin:
         instructions: str = "",
         due_at: datetime | None = None,
         idempotency_key: str,
-        work_reference: WorkReference | None = None,
+        planned_issue: WorkReference | None = None,
     ) -> ReviewBatch:
+        # Public name matches the embedded service (the shared catalog contract). The remote
+        # implementation plans the call by work reference internally.
+        work_reference = planned_issue
         path = f"/api/v1/projects/{project_id}/reviews"
         if work_reference is not None:
             path = planned_work_path(work_reference, project_id, principal, self.auth.principal) + "/review-batches"

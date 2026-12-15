@@ -227,7 +227,7 @@ class IssueWorkMixin:
                 vector_representation_id=vector_representation_id, coordinates=coordinates,
                 assignee_id=assignee_id, instructions=instructions, due_at=due_at,
                 idempotency_key=f"{idempotency_key}:review",
-                **({"work_reference": work_reference} if work_reference else {}),
+                **({"planned_issue": work_reference} if work_reference else {}),
             )
             registering = False
             issued = batch
@@ -241,7 +241,7 @@ class IssueWorkMixin:
                     principal=principal, batch=batch, destination=destination,
                     **({"progress": progress} if progress is not None else {}),
                     idempotency_key=str(uuid4()) if work_reference else f"{idempotency_key}:export",
-                    **({"work_reference": work_reference} if work_reference else {}),
+                    **({"planned_issue": work_reference} if work_reference else {}),
                 )
                 if companions:
                     from kraken_manager.infrastructure.work_package import write_companion_images

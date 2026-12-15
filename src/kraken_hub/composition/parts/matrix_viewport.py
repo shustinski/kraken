@@ -49,8 +49,14 @@ class MatrixViewportMixin:
         detail_tiles: bool = False,
         known_previews: str = "",
         known_prefixes: str = "",
+        include_previews: bool = True,
     ) -> dict[str, Any]:
-        """Return sparse cells or aggregate buckets for a visible matrix region."""
+        """Return sparse cells or aggregate buckets for a visible matrix region.
+
+        ``include_previews`` keeps the signature aligned with the remote service; the embedded
+        (workstation) matrix always paints from the local preview cache, so it is accepted and
+        unused here (over the network it only trims preview payloads).
+        """
 
         project = self.get_project(project_id)
         if project is None:

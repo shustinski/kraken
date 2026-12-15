@@ -171,7 +171,16 @@ class CreateRepresentationMixin:
         source_image_representation_id: object | None = None,
         active: bool = False,
         purpose: RepresentationPurpose = RepresentationPurpose.SOURCE,
+        planned_issue=None,
     ) -> Representation:
+        # ``planned_issue`` keeps the remote signature aligned with the embedded service. Creating
+        # a representation as part of a planned vector-issue is only wired into the embedded
+        # (workstation) backend today; the server command pipeline has no planned-issue path yet,
+        # so request it explicitly rather than silently ignoring it and creating the wrong thing.
+        if planned_issue is not None:
+            raise NotImplementedError(
+                "Planned-issue representation creation is not available against a Kraken Server."
+            )
         del principal
         payload = self._call(
             "POST",

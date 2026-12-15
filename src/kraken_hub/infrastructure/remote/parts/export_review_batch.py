@@ -132,9 +132,12 @@ class ExportReviewBatchMixin:
         batch: ReviewBatch,
         destination: Path | str,
         idempotency_key: str,
-        work_reference: WorkReference | None = None,
+        planned_issue: WorkReference | None = None,
         progress=None,
     ) -> ReviewBatch:
+        # Public name matches the embedded service (the shared catalog contract). The remote
+        # implementation plans the call by work reference internally.
+        work_reference = planned_issue
         path = f"/api/v1/projects/{batch.project_id}/reviews/{batch.id}/package"
         headers = {"Idempotency-Key": idempotency_key, "If-Match": str(batch.revision)}
         if work_reference is not None:

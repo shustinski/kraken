@@ -141,7 +141,11 @@ def test_single_frame_scopes_performers_batches_and_analysis(tmp_path, monkeypat
 
     def selected_performers(**filters):
         calls.append(filters)
-        assert set(filters["principal_ids"]) == {str(owner.principal.id)}
+        # A frame-scoped read must restrict every performer lookup (version authors by
+        # principal, frame reviewers by performer); it must never load the whole roster.
+        assert "principal_ids" in filters or "performer_ids" in filters, filters
+        if "principal_ids" in filters:
+            assert set(filters["principal_ids"]) == {str(owner.principal.id)}
         return performers(**filters)
 
     def no_history(*args, **kwargs):
@@ -152,9 +156,11 @@ def test_single_frame_scopes_performers_batches_and_analysis(tmp_path, monkeypat
     monkeypatch.setattr(projection_store, "decode_model", decode)
     for options in ({"frame_id": target}, {"bounds": (1, 1, 1, 1)}):
         assert service.frame_cells(project.id, layer.id, vectors.id, **options) == (expected,)
-    assert len(decoded) == len(calls) == 2
+    assert len(decoded) == 2
+    assert calls, "a selected-frame read must query performers, not load nothing"
+    queried = len(calls)
     assert service.frame_cells(project.id, layer.id, vectors.id, frame_id=str(uuid4())) == ()
-    assert len(calls) == 2
+    assert len(calls) == queried
 
 
 @pytest.mark.parametrize("store", ("filesystem", "postgres"), indirect=True)

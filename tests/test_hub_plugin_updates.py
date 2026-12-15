@@ -8,6 +8,32 @@ from kraken_hub.composition import plugin_updates
 from kraken_hub.presentation.qt.parts.deletion_reason_dialog import _plugin_panel
 
 
+def test_local_plugin_reports_source_when_source_plugins_only(tmp_path, monkeypatch):
+    registered = tmp_path / "registered"
+    contour = registered / "contour"
+    contour.mkdir(parents=True)
+    executable = contour / "Contour.exe"
+    executable.touch()
+    (contour / "plugin.json").write_text(
+        json.dumps(
+            {
+                "id": "contour",
+                "version": "1.0",
+                "executables": {current_platform(): {"path": str(executable)}},
+            }
+        )
+    )
+    source = tmp_path / "source-plugins" / "contour"
+    source.mkdir(parents=True)
+    (source / "plugin.json").write_text(json.dumps({"id": "contour", "version": "2.0"}))
+    monkeypatch.setenv("KRAKEN_REGISTERED_PLUGINS_DIR", str(registered))
+    monkeypatch.setenv("KRAKEN_SOURCE_PLUGINS_ONLY", "1")
+
+    local = plugin_updates.local_plugin(PluginMetadata("contour", "Contour", source_dir=str(source)))
+
+    assert (local.installed, local.from_source, local.version) == (True, True, "2.0")
+
+
 def test_selective_contour_update(qtbot, monkeypatch, tmp_path):
     registered = tmp_path / "registered"
     contour = registered / "contour"

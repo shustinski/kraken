@@ -193,6 +193,10 @@ class ProjectionStore(Protocol):
         self, series_ids: Iterable[ArtifactSeriesId],
     ) -> dict[str, ArtifactVersion]: ...
 
+    def list_artifact_versions_by_ids(
+        self, version_ids: Iterable[ArtifactVersionId],
+    ) -> dict[str, ArtifactVersion]: ...
+
     def list_artifact_versions(
         self, series_id: ArtifactSeriesId, *, as_of: datetime | None = None
     ) -> tuple[ArtifactVersion, ...]: ...

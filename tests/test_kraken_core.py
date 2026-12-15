@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import kraken_hub.composition.app as hub_app
@@ -171,6 +172,69 @@ def test_registered_plugin_overrides_catalog_executable(tmp_path, monkeypatch):
 
     assert plugin.executable_for("windows").path == str(executable.resolve())
     assert plugin.version == "1.0.0"
+    assert plugin.capabilities[0].operation == "frames.vectorize.v1"
+
+
+def test_source_plugins_only_ignores_machine_registrations(tmp_path, monkeypatch):
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(
+        json.dumps(
+            {
+                "plugins": [
+                    {
+                        "id": "contour",
+                        "display_name": "Contour",
+                        "version": "1.0.0",
+                        "capabilities": [{"operation": "frames.vectorize.v1"}],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    source_plugins = tmp_path / "source-plugins"
+    source_root = source_plugins / "contour"
+    source_root.mkdir(parents=True)
+    (source_root / "plugin.json").write_text(
+        json.dumps({"id": "contour", "display_name": "Contour", "version": "1.0.0"}),
+        encoding="utf-8",
+    )
+
+    registered = tmp_path / "registered"
+    registered_root = registered / "contour"
+    registered_root.mkdir(parents=True)
+    installed_executable = registered_root / "Contour.exe"
+    installed_executable.write_bytes(b"MZ")
+    (registered_root / "plugin.json").write_text(
+        json.dumps(
+            {
+                "id": "contour",
+                "display_name": "Contour",
+                "version": "1.0.0",
+                "executables": {"windows": {"path": "Contour.exe"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        hub_app,
+        "scan_windows_plugin_registry",
+        lambda: [
+            PluginMetadata(
+                "contour",
+                "Contour",
+                version="1.0.0",
+                executables={"windows": PluginExecutable(path=str(installed_executable))},
+            )
+        ],
+    )
+    monkeypatch.setenv("KRAKEN_REGISTERED_PLUGINS_DIR", str(registered))
+    monkeypatch.setenv("KRAKEN_SOURCE_PLUGINS_ONLY", "1")
+
+    plugin = hub_app.load_plugins(str(catalog), source_plugins)[0]
+
+    assert plugin.executable_for("windows").path == ""
+    assert Path(plugin.source_dir).resolve() == source_root.resolve()
     assert plugin.capabilities[0].operation == "frames.vectorize.v1"
 
 

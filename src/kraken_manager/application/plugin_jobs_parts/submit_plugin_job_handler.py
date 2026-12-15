@@ -44,6 +44,52 @@ from kraken_manager.application.plugin_jobs_parts.result_payload import (
 class SubmitPluginJobHandler:
     """Persist the authoritative job first, then idempotently enqueue it in Agent."""
 
+    @staticmethod
+    def _versions_by_ids(projections, version_ids) -> dict:
+        """Load artifact versions in one batch when the store supports it.
+
+        Per-id lookups turn a full-layer submission (thousands of frames) into
+        thousands of database round trips and time out the HTTP request. The
+        staged local store keeps per-id reads only.
+        """
+        identifiers = tuple(dict.fromkeys(str(version_id) for version_id in version_ids))
+        batch = getattr(projections, "list_artifact_versions_by_ids", None)
+        if batch is not None:
+            return batch(identifiers)
+        return {
+            identifier: version
+            for identifier in identifiers
+            if (version := projections.get_artifact_version(identifier)) is not None
+        }
+
+    @staticmethod
+    def _series_by_ids(projections, project_id, series_ids) -> dict:
+        identifiers = tuple(dict.fromkeys(str(series_id) for series_id in series_ids))
+        if hasattr(projections, "list_artifact_series"):
+            return {
+                str(series.id): series
+                for series in projections.list_artifact_series(
+                    project_id, series_ids=identifiers, include_archived=True
+                )
+            }
+        return {
+            identifier: series
+            for identifier in identifiers
+            if (series := projections.get_artifact_series(identifier)) is not None
+        }
+
+    @staticmethod
+    def _active_versions_by_series(projections, series_ids) -> dict:
+        identifiers = tuple(dict.fromkeys(str(series_id) for series_id in series_ids))
+        batch = getattr(projections, "list_active_artifact_versions", None)
+        if batch is not None:
+            return batch(identifiers)
+        return {
+            identifier: version
+            for identifier in identifiers
+            if (version := projections.get_active_artifact_version(identifier)) is not None
+        }
+
     def __init__(
         self,
         uow_factory: UnitOfWorkFactory,
@@ -139,16 +185,30 @@ class SubmitPluginJobHandler:
                     raise ConflictError("Vector representation was not found in this layer")
                 pinned = []
                 removed_versions = removed_output_version_ids(uow, layer.id)
+                image_versions = self._versions_by_ids(
+                    uow.projections, (image.artifact_version_id for image in command.inputs)
+                )
+                image_source_series = self._series_by_ids(
+                    uow.projections, project.id, (version.series_id for version in image_versions.values())
+                )
+                vector_series_ids = tuple(dict.fromkeys(
+                    str(deterministic_frame_series_id(vectors.id, image.frame_id)) for image in command.inputs
+                ))
+                vector_series = self._series_by_ids(uow.projections, project.id, vector_series_ids)
+                vector_active_versions = self._active_versions_by_series(uow.projections, vector_series_ids)
                 for image in command.inputs:
-                    image_version = uow.projections.get_artifact_version(image.artifact_version_id)
-                    image_series = None if image_version is None else uow.projections.get_artifact_series(image_version.series_id)
+                    image_version = image_versions.get(str(image.artifact_version_id))
+                    image_series = (
+                        None if image_version is None
+                        else image_source_series.get(str(image_version.series_id))
+                    )
                     if (image_series is None or image_series.representation_id != vectors.source_image_representation_id):
                         raise ConflictError("Vector representation belongs to different source images")
-                    series_id = deterministic_frame_series_id(vectors.id, image.frame_id)
-                    series = uow.projections.get_artifact_series(series_id)
+                    series_id = str(deterministic_frame_series_id(vectors.id, image.frame_id))
+                    series = vector_series.get(series_id)
                     if series is None or series.archived:
                         continue
-                    version = uow.projections.get_active_artifact_version(series_id)
+                    version = vector_active_versions.get(series_id)
                     if version is None or version.id in removed_versions:
                         continue
                     if version.blob is None or version.media_type != "application/x-cif":
@@ -190,11 +250,17 @@ class SubmitPluginJobHandler:
                     break
             if remaining:
                 raise ConflictError("Plugin input contains a frame outside the immutable selection")
+            input_versions = self._versions_by_ids(
+                uow.projections, (item.artifact_version_id for item in manifest.inputs)
+            )
+            input_series = self._series_by_ids(
+                uow.projections, project.id, (version.series_id for version in input_versions.values())
+            )
             for item in manifest.inputs:
-                version = uow.projections.get_artifact_version(item.artifact_version_id)
+                version = input_versions.get(str(item.artifact_version_id))
                 if version is None or version.sha256 != item.sha256:
                     raise ConflictError("Plugin input version/hash does not match Kraken state")
-                series = uow.projections.get_artifact_series(version.series_id)
+                series = input_series.get(str(version.series_id))
                 if (
                     series is None
                     or series.archived

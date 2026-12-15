@@ -45,6 +45,14 @@ class ServerServiceTests(unittest.TestCase):
         values = service.list_representations(project["project_id"], layer["layer_id"])
         self.assertEqual([False, True], [item["active"] for item in values])
         self.assertEqual("raw scan", representation["note"])
+        reactivated = service.update_representation(
+            project["project_id"],
+            layer["layer_id"],
+            second["representation_id"],
+            {"active": True, "expected_representation_revision": second["revision"]},
+            CommandContext("actor", "representation-reactivate", 4),
+        )
+        self.assertEqual(second, reactivated)
         second = service.update_representation(
             project["project_id"],
             layer["layer_id"],

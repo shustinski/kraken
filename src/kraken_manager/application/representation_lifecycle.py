@@ -103,8 +103,12 @@ class _RepresentationHandler:
                 for previous in uow.projections.list_representations(layer.id, kind=value.kind):
                     if previous.id != value.id and previous.active:
                         deactivated.append(previous.deactivate())
-            if value.kind is RepresentationKind.VECTOR and value.active and deactivated:
-                # Explicit activation also repairs legacy layers with multiple active CIFs.
+                if value.active and not deactivated:
+                    # Re-activating the only active representation changes nothing;
+                    # answer idempotently instead of failing the caller with a conflict.
+                    return value
+            if self.event_type == "RepresentationActivated" and value.active and deactivated:
+                # Explicit activation also repairs legacy layers with multiple active siblings.
                 next_value = replace(value, revision=value.revision + 1)
             else:
                 next_value = self.mutate(value, command)

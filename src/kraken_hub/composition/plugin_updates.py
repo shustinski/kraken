@@ -25,7 +25,7 @@ from kraken_core.updater import (
     fetch_update_info,
     select_platform_release,
 )
-from kraken_hub.composition.app import registered_plugins_dir
+from kraken_hub.composition.app import registered_plugins_dir, source_plugins_only
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,10 @@ class LocalPlugin:
 
 
 def local_plugin(plugin: PluginMetadata) -> LocalPlugin:
-    registrations = scan_plugin_directory(registered_plugins_dir()) + scan_windows_plugin_registry()
+    if source_plugins_only():
+        registrations: list[PluginMetadata] = []
+    else:
+        registrations = scan_plugin_directory(registered_plugins_dir()) + scan_windows_plugin_registry()
     for entry in registrations:
         if entry.id == plugin.id and Path(entry.executable_for().path).is_file():
             return LocalPlugin(

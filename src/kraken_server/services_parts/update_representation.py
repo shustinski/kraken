@@ -56,8 +56,15 @@ class UpdateRepresentationMixin:
             elif operation == "active":
                 activate = bool(payload["active"])
                 if activate:
-                    if representation["active"] and not any(item["active"] for item in other_cifs):
-                        raise ConflictError("Representation is already active")
+                    if representation["active"] and not any(
+                        item is not representation
+                        and item["kind"] == representation["kind"]
+                        and item["active"]
+                        for item in values
+                    ):
+                        # Re-activating the only active representation changes nothing;
+                        # answer idempotently instead of failing the caller with a conflict.
+                        return dict(representation)
                     for previous in values:
                         if previous is not representation and previous["kind"] == representation["kind"] and previous["active"]:
                             previous["active"] = False

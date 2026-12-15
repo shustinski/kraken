@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 from kraken_core.external_model import ExternalModelLink
 from kraken_core.frame_matrix import profiling
+from kraken_hub.application.remote_error import dialog_error_text
 from kraken_manager.domain.project import RepresentationKind
 from kraken_manager.presentation.qt import (
     PipelineNode,
@@ -96,13 +97,18 @@ class LayerManagerActionMixin:
                         idempotency_key=str(uuid4()),
                     )
                 elif action == "activate_representation":
-                    self.service.activate_representation(
-                        principal=self.session.principal,
-                        project=project,
-                        layer=layer,
-                        representation=representation,
-                        idempotency_key=str(uuid4()),
-                    )
+                    if representation.active:
+                        # The graph menu can lag behind a parallel activation; the
+                        # refresh below repaints the node as active instead of patching.
+                        self.shell.statusBar().showMessage("Репрезентация уже активна.", 5000)
+                    else:
+                        self.service.activate_representation(
+                            principal=self.session.principal,
+                            project=project,
+                            layer=layer,
+                            representation=representation,
+                            idempotency_key=str(uuid4()),
+                        )
                 else:
                     answer = QMessageBox.question(
                         self.shell,
@@ -119,7 +125,7 @@ class LayerManagerActionMixin:
                         idempotency_key=str(uuid4()),
                     )
             except Exception as exc:
-                self._error(str(exc))
+                self._error(dialog_error_text(exc))
                 return
             if str(getattr(workspace, "_selected_layer_id", "")) == str(_layer_id):
                 self._load_representations(workspace, self._project_id, _layer_id)

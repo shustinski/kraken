@@ -820,6 +820,30 @@ class SQLiteProjectionStore:
                     versions[str(row["parent_id"])] = decode_model(model, json.loads(row["value_json"]))
         return versions
 
+    def list_artifact_versions_by_ids(self, version_ids: Iterable[Any]) -> dict[str, Any]:
+        identifiers = tuple(dict.fromkeys(str(version_id) for version_id in version_ids))
+        if not identifiers:
+            return {}
+        versions: dict[str, Any] = {}
+        model = self._model_class("artifact_version")
+        with self._connect() as connection:
+            # The (model_type, entity_id) primary key makes each chunk a cheap
+            # index seek, mirroring list_active_artifact_versions below.
+            for offset in range(0, len(identifiers), 500):
+                batch = identifiers[offset:offset + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows = connection.execute(
+                    f"""
+                    SELECT entity_id, value_json
+                    FROM typed_current_models
+                    WHERE model_type = 'artifact_version' AND entity_id IN ({placeholders})
+                    """,
+                    batch,
+                )
+                for entity_id, payload in rows:
+                    versions[str(entity_id)] = decode_model(model, json.loads(payload))
+        return versions
+
     def list_artifact_versions_for_series(self, series_ids: Iterable[str]) -> dict[str, tuple[Any, ...]]:
         identifiers = tuple(dict.fromkeys(map(str, series_ids)))
         versions: dict[str, list[Any]] = {}

@@ -70,10 +70,21 @@ class SubmitPluginJobMixin:
             raw_parameters = payload.get("parameters", {})
             parameters = dict(raw_parameters) if isinstance(raw_parameters, Mapping) else {}
             missing: list[str] = []
-            for coordinate in selection.iter_coordinates():
-                frame_id = coordinate.frame_id(project.id)
-                series_id = deterministic_frame_series_id(source.id, frame_id)
-                version = self.projections.get_active_artifact_version(series_id)
+            coordinate_series = [
+                (coordinate, frame_id, deterministic_frame_series_id(source.id, frame_id))
+                for coordinate, frame_id in (
+                    (coordinate, coordinate.frame_id(project.id))
+                    for coordinate in selection.iter_coordinates()
+                )
+            ]
+            # Resolve every frame's active version in one batch query. A per-frame
+            # lookup turns launching a full-layer job into thousands of round trips
+            # and times out large submissions (e.g. a 4000-frame layer).
+            active_versions = self.projections.list_active_artifact_versions(
+                {str(series_id) for _coordinate, _frame_id, series_id in coordinate_series}
+            )
+            for coordinate, frame_id, series_id in coordinate_series:
+                version = active_versions.get(str(series_id))
                 if version is None:
                     missing.append(f"({coordinate.x}, {coordinate.y})")
                     continue

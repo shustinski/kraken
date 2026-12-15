@@ -48,6 +48,17 @@ def registered_plugins_dir() -> Path:
     return base.resolve() / "Kraken" / "plugins"
 
 
+def source_plugins_only() -> bool:
+    """Serve plugins from the checkout and ignore machine-wide registrations.
+
+    Windows installers register a plugin under ``Software\\Kraken\\Plugins``, and
+    that registration normally outranks the sources in ``plugins/<id>``. Set
+    ``KRAKEN_SOURCE_PLUGINS_ONLY=1`` while debugging a plugin so the desktop and
+    the Agent launch the working copy with the interpreter that runs Kraken.
+    """
+    return os.environ.get("KRAKEN_SOURCE_PLUGINS_ONLY") == "1"
+
+
 def discover_catalog(explicit_path: str | None = None) -> str:
     if explicit_path:
         return explicit_path
@@ -343,11 +354,13 @@ def load_plugins(catalog_path: str, plugins_dir: Path) -> list[PluginMetadata]:
     if not catalog_plugins and catalog_path != str(bundled_catalog_path()):
         catalog_plugins = load_plugin_catalog(bundled_catalog_path())
     scanned_plugins = scan_plugin_directory(plugins_dir)
+    discovered = merge_plugin_sources(scanned_plugins, catalog_plugins)
+    if source_plugins_only():
+        return discovered
     registered_plugins = merge_plugin_sources(
         scan_plugin_directory(registered_plugins_dir()),
         scan_windows_plugin_registry(),
     )
-    discovered = merge_plugin_sources(scanned_plugins, catalog_plugins)
     return merge_plugin_sources(registered_plugins, discovered)
 
 

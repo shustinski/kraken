@@ -92,3 +92,12 @@ class RequestMixin:
             raise RemoteServerError(
                 f"Cannot reach Kraken Server at {self.base_url}: {exc.reason}"
             ) from exc
+        except TimeoutError as exc:
+            # urlopen enforces the socket timeout, but a slow response after the
+            # connection is established raises a bare TimeoutError. Translate it
+            # so dialogs explain the failure instead of leaking a raw "timed out".
+            limit = self.timeout if timeout is None else timeout
+            raise RemoteServerError(
+                f"Kraken Server at {self.base_url} did not respond within {limit:g} s: "
+                f"{method.upper()} {path}"
+            ) from exc

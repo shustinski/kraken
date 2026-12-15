@@ -1,6 +1,7 @@
 """manager_app: activate representation."""
 from __future__ import annotations
 from uuid import uuid4
+from kraken_hub.application.remote_error import dialog_error_text
 from kraken_manager.domain.project import RepresentationKind
 
 
@@ -55,7 +56,7 @@ class ActivateRepresentationMixin:
                     idempotency_key=str(uuid4()),
                 )
             except Exception as exc:
-                self._error(str(exc))
+                self._error(dialog_error_text(exc))
                 return
         if representation.kind is RepresentationKind.IMAGE:
             image_index = workspace.image_representation_combo.findData(str(representation.id))

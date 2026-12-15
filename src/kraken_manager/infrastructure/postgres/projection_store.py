@@ -701,6 +701,25 @@ class PostgresProjectionStore:
             versions[str(parent_id)] = decode_model(model, payload)
         return versions
 
+    def list_artifact_versions_by_ids(self, version_ids: Any) -> dict[str, Any]:
+        identifiers = list(dict.fromkeys(str(version_id) for version_id in version_ids))
+        if not identifiers:
+            return {}
+        sa, _ = _sqlalchemy()
+        model = self._class("artifact_version")
+        versions: dict[str, Any] = {}
+        # Bound SQL parameters and decoded rows the way the sibling batch
+        # lookups do, so a full-layer job stays one round trip per chunk.
+        with self._scope() as connection:
+            for offset in range(0, len(identifiers), 1000):
+                statement = sa.select(self.current.c.entity_id, self.current.c.payload).where(
+                    self.current.c.kind == "artifact_version",
+                    self.current.c.entity_id.in_(identifiers[offset:offset + 1000]),
+                )
+                for entity_id, payload in connection.execute(statement).all():
+                    versions[str(entity_id)] = decode_model(model, payload)
+        return versions
+
     def list_artifact_versions_for_series(self, series_ids: Iterable[str]) -> dict[str, tuple[Any, ...]]:
         identifiers = tuple(dict.fromkeys(map(str, series_ids)))
         columns = self.current.c

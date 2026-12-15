@@ -1,6 +1,7 @@
 """manager_app: layer manager activate."""
 from __future__ import annotations
 from uuid import uuid4
+from kraken_hub.application.remote_error import dialog_error_text
 from kraken_manager.domain.project import RepresentationKind
 
 
@@ -47,18 +48,27 @@ class LayerManagerActivateMixin:
             identifiers = [representation_id]
             if selected.kind is RepresentationKind.VECTOR and selected.source_image_representation_id:
                 identifiers.insert(0, str(selected.source_image_representation_id))
-            try:
-                for identifier in identifiers:
-                    self.service.activate_representation(
-                        principal=self.session.principal,
-                        project=self.service.get_project(self._project_id),
-                        layer=self.service.get_layer(self._project_id, layer_id),
-                        representation=self.service.get_representation(self._project_id, identifier, layer_id=layer_id),
-                        idempotency_key=str(uuid4()),
-                    )
-            except Exception as exc:
-                self._error(str(exc))
-                return
+            pending = []
+            for identifier in identifiers:
+                item = self.service.get_representation(self._project_id, identifier, layer_id=layer_id)
+                if item is None:
+                    self._error("Репрезентация больше не доступна.")
+                    return
+                if not item.active:
+                    pending.append(item)
+            if pending:
+                try:
+                    for item in pending:
+                        self.service.activate_representation(
+                            principal=self.session.principal,
+                            project=self.service.get_project(self._project_id),
+                            layer=self.service.get_layer(self._project_id, layer_id),
+                            representation=item,
+                            idempotency_key=str(uuid4()),
+                        )
+                except Exception as exc:
+                    self._error(dialog_error_text(exc))
+                    return
             self._refresh_layer_pipeline(self._project_id, layer_id)
             return
         if (

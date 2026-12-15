@@ -73,6 +73,37 @@ def test_selecting_active_image_refreshes_its_new_vector_representations(qtbot):
     assert calls == [(workspace, "project", "layer")]
 
 
+def test_stale_menu_activate_of_active_representation_does_not_patch():
+    from types import SimpleNamespace
+    from kraken_hub.presentation.qt.manager_app import DesktopController
+    from kraken_manager.domain.project import RepresentationKind
+
+    project = SimpleNamespace(id="project")
+    layer = SimpleNamespace(id="layer")
+    image = SimpleNamespace(id="binary", kind=RepresentationKind.IMAGE, active=True)
+    controller = object.__new__(DesktopController)
+    controller._project_id = "project"
+    called = []
+    controller.service = SimpleNamespace(
+        get_project=lambda _id: project,
+        get_layer=lambda *_args: layer,
+        get_representation=lambda *_args, **_kwargs: image,
+        activate_representation=lambda **kwargs: called.append(kwargs),
+    )
+    controller.session = SimpleNamespace(principal=object())
+    messages = []
+    controller.shell = SimpleNamespace(
+        statusBar=lambda: SimpleNamespace(showMessage=lambda text, *_args: messages.append(text)),
+    )
+    controller._workspace = SimpleNamespace(_selected_layer_id="layer")
+    controller._load_representations = lambda *_args: None
+    controller._layer_dialog = None
+    node = SimpleNamespace(kind="binary", node_id="binary", representation_id="binary", active=False, details={})
+    controller._layer_manager_action("layer", node, "activate_representation")
+    assert called == []
+    assert messages == ["Репрезентация уже активна."]
+
+
 def _asset(identifier: str, path: str, *, role: str, frame_id: str | None = None) -> PluginAsset:
     return PluginAsset(
         asset_id=identifier,

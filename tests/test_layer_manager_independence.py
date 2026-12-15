@@ -143,7 +143,9 @@ def test_activate_dialog_vector_uses_its_own_layer_without_main_reads(qtbot):
     controller._layer_dialog.select_layer("b")
     controller.session = SimpleNamespace(principal=object())
     source = SimpleNamespace(id="source-b", kind=RepresentationKind.IMAGE, active=False)
-    vector = SimpleNamespace(id="vector-b", kind=RepresentationKind.VECTOR, source_image_representation_id=source.id)
+    vector = SimpleNamespace(
+        id="vector-b", kind=RepresentationKind.VECTOR, source_image_representation_id=source.id, active=False,
+    )
     activated = []
     controller.service.get_representation = lambda pid, rid, *, layer_id: {"source-b": source, "vector-b": vector}[rid]
     controller.service.get_project = lambda pid: SimpleNamespace(id=pid)
@@ -152,6 +154,44 @@ def test_activate_dialog_vector_uses_its_own_layer_without_main_reads(qtbot):
     controller._layer_manager_activate("vector-b")
     assert activated == [("b", "source-b"), ("b", "vector-b")]
     assert controller.main_reads == [] and controller._workspace._selected_layer_id == "a"
+
+
+def test_activate_dialog_skips_images_that_are_already_active(qtbot):
+    from kraken_manager.domain.project import RepresentationKind
+    controller = Controller(qtbot)
+    controller._layer_dialog.select_layer("b")
+    controller.session = SimpleNamespace(principal=object())
+    source = SimpleNamespace(id="source-b", kind=RepresentationKind.IMAGE, active=True)
+    vector = SimpleNamespace(
+        id="vector-b", kind=RepresentationKind.VECTOR, source_image_representation_id=source.id, active=False,
+    )
+    activated = []
+    controller.service.get_representation = lambda pid, rid, *, layer_id: {"source-b": source, "vector-b": vector}[rid]
+    controller.service.get_project = lambda pid: SimpleNamespace(id=pid)
+    controller.service.get_layer = lambda pid, lid: SimpleNamespace(id=lid)
+    controller.service.activate_representation = lambda **kw: activated.append((kw["layer"].id, kw["representation"].id))
+    controller._layer_manager_activate("vector-b")
+    assert activated == [("b", "vector-b")]
+    assert controller.main_reads == [] and not controller.errors
+
+
+def test_activate_dialog_skips_representations_that_are_already_active(qtbot):
+    from kraken_manager.domain.project import RepresentationKind
+    controller = Controller(qtbot)
+    controller._layer_dialog.select_layer("b")
+    controller.session = SimpleNamespace(principal=object())
+    source = SimpleNamespace(id="source-b", kind=RepresentationKind.IMAGE, active=True)
+    vector = SimpleNamespace(
+        id="vector-b", kind=RepresentationKind.VECTOR, source_image_representation_id=source.id, active=True,
+    )
+    activated = []
+    controller.service.get_representation = lambda pid, rid, *, layer_id: {"source-b": source, "vector-b": vector}[rid]
+    controller.service.get_project = lambda pid: SimpleNamespace(id=pid)
+    controller.service.get_layer = lambda pid, lid: SimpleNamespace(id=lid)
+    controller.service.activate_representation = lambda **kw: activated.append((kw["layer"].id, kw["representation"].id))
+    controller._layer_manager_activate("vector-b")
+    assert activated == []
+    assert controller.main_reads == [] and not controller.errors
 
 
 def test_job_uses_target_layer_frames_instead_of_main_selection():

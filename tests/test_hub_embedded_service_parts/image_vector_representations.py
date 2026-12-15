@@ -59,6 +59,51 @@ class ImageVectorRepresentationsMixin:
             )
             self.assertEqual(image.id, vector.source_image_representation_id)
 
+    def test_reactivating_an_active_representation_is_a_no_op(self) -> None:
+        with kraken_tempdir() as temporary:
+            service = EmbeddedProjectService(Path(temporary))
+            session = service.create_initial_account("operator", "Operator", "")
+            project = service.create_project(
+                principal=session.principal,
+                name="Reactivation",
+                width=2,
+                height=2,
+                orientation=GridOrientation.Y_DOWN,
+                idempotency_key="create-project",
+            )
+            layer = service.create_layer(
+                principal=session.principal,
+                project=project,
+                name="Metal",
+                layer_type=LayerType.METAL,
+                order=1,
+                idempotency_key="create-layer",
+            )
+            image = service.create_representation(
+                principal=session.principal,
+                project=project,
+                layer=layer,
+                name="Original",
+                kind=RepresentationKind.IMAGE,
+                idempotency_key="create-image",
+                active=True,
+            )
+            current_layer = service.list_layers(project.id)[0]
+            repeated = service.activate_representation(
+                principal=session.principal,
+                project=project,
+                layer=current_layer,
+                representation=next(
+                    item
+                    for item in service.list_representations(project.id, layer.id)
+                    if item.id == image.id
+                ),
+                idempotency_key="activate-again",
+            )
+            self.assertTrue(repeated.active)
+            self.assertEqual(image.revision, repeated.revision)
+            self.assertEqual(current_layer.revision, service.list_layers(project.id)[0].revision)
+
     def test_initial_account_is_created_with_identity_and_authenticated_session(self) -> None:
         with kraken_tempdir() as temporary:
             service = EmbeddedProjectService(Path(temporary))

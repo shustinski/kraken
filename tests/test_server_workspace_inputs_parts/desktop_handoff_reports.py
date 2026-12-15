@@ -21,7 +21,7 @@ def test_desktop_handoff_reports_result_and_refreshes_on_qt_thread(qtbot, fails)
     errors = []
     qt_thread = get_ident()
 
-    def execute(project_id, job_id, *, registry):
+    def execute(project_id, job_id, *, registry, progress=None, **_launch_options):
         calls.append((project_id, job_id, registry, get_ident()))
         if fails:
             raise RuntimeError("Contour could not publish the result")
@@ -29,7 +29,7 @@ def test_desktop_handoff_reports_result_and_refreshes_on_qt_thread(qtbot, fails)
 
     controller.service = SimpleNamespace(run_interactive_job=execute)
     controller._load_representations = lambda *_args: refreshed.append(get_ident())
-    controller._refresh_layer_pipeline = lambda *_args: refreshed.append(get_ident())
+    controller._refresh_layer_pipeline = lambda *_args, **_kwargs: refreshed.append(get_ident())
     controller._error = errors.append
     controller._run_remote_interactive_job(
         SimpleNamespace(project_id="project", layer_id="layer", id="job"), registry="registry"
@@ -50,6 +50,7 @@ def test_desktop_handoff_passes_live_context_to_interactive_runner(qtbot):
     qtbot.addWidget(controller.shell)
     controller._project_id = "project"
     controller._workspace = None
+    controller._layer_dialog = None
     controller.my_work_refresh = None
     controller._background_workers = set()
     controller._live_control_host = SimpleNamespace(environment=lambda: {"KRAKEN_LIVE_MCP_SESSION": "session-1"})
@@ -65,4 +66,6 @@ def test_desktop_handoff_passes_live_context_to_interactive_runner(qtbot):
         SimpleNamespace(project_id="project", layer_id="layer", id="job"), registry="registry"
     )
     qtbot.waitUntil(lambda: not controller._background_workers, timeout=3000)
-    assert calls == [{"registry": "registry", "live_environment": {"KRAKEN_LIVE_MCP_SESSION": "session-1"}}]
+    assert len(calls) == 1
+    assert calls[0]["registry"] == "registry"
+    assert calls[0]["live_environment"] == {"KRAKEN_LIVE_MCP_SESSION": "session-1"}

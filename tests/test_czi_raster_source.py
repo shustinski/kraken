@@ -4,6 +4,9 @@ from pathlib import Path
 
 import pytest
 
+# CZI parsing needs the optional "czi" extra (czifile); skip cleanly when it is not installed.
+pytest.importorskip("czifile")
+
 from kraken_core.raster.czi import CziRasterSource
 
 

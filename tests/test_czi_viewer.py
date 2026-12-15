@@ -6,6 +6,8 @@ from time import monotonic, sleep
 import pytest
 
 pytest.importorskip("PyQt6")
+# Opening real CZI documents needs the optional "czi" extra (czifile).
+pytest.importorskip("czifile")
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest

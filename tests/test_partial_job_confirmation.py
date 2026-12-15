@@ -122,7 +122,7 @@ def test_catalog_partial_approval_calls_authenticated_server_client():
     job = SimpleNamespace(id="job", project_id="project")
     catalog.confirm_partial_plugin_job(principal="owner", job=job, idempotency_key="approval")
     assert calls == [
-        (("POST", "/api/v1/projects/project/jobs/job/confirm-partial"), {"payload": {}, "idempotency_key": "approval"})
+        (("POST", "/api/v1/projects/project/jobs/job/confirm-partial"), {"payload": {}, "idempotency_key": "approval", "timeout": 600})
     ]
 
 
@@ -131,7 +131,7 @@ def test_local_service_materializes_partial_only_after_approval(tmp_path, monkey
     _server, local, session, project, _layer, _target, _gateway, job = _desktop_job(tmp_path, "frames.vectorize.v1")
     materialized = []
     monkeypatch.setattr(
-        "kraken_hub.composition.parts.import_agent_result.materialize_vector_result",
+        "kraken_hub.composition.parts.import_agent_result.materialize_plugin_result",
         lambda *args, **kwargs: materialized.append(kwargs["manifest"]),
     )
     content = b"L M1; E;\n"
@@ -186,7 +186,7 @@ def test_server_partial_confirmation_after_agent_lease_ends(tmp_path, monkeypatc
     server, local, session, project, _layer, _target, gateway, job = _desktop_job(tmp_path, "frames.vectorize.v1")
     materialized = []
     monkeypatch.setattr(
-        "kraken_server.persistent_services_parts.import_agent_result.materialize_vector_result",
+        "kraken_server.persistent_services_parts.import_agent_result.materialize_plugin_result",
         lambda *args, **kwargs: materialized.append(kwargs["manifest"]),
     )
     app = create_app(
@@ -266,7 +266,7 @@ def test_server_partial_confirmation_after_agent_lease_ends(tmp_path, monkeypatc
 def test_partial_contour_job_reopens_without_importing(tmp_path, monkeypatch):
     server, local, session, project, _layer, _target, gateway, job = _desktop_job(tmp_path, "frames.vectorize.v1")
     monkeypatch.setattr(
-        "kraken_server.persistent_services_parts.import_agent_result.materialize_vector_result",
+        "kraken_server.persistent_services_parts.import_agent_result.materialize_plugin_result",
         lambda *args, **kwargs: None,
     )
     app = create_app(

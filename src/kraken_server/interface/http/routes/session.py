@@ -46,7 +46,7 @@ def register(ctx: HttpContext) -> None:
         from kraken_manager.application.authorization import AuthorizationPolicy
         from kraken_manager.domain.identity import Permission, Principal, PrincipalProvider, SystemRole, parse_project_role
         from kraken_manager.domain.roles import current_acting_role
-        from kraken_server.persistent_services_parts.layer_source_scan import ServerStorageProfiles
+        from kraken_server.storage_profiles import ServerStorageProfiles
 
         actor = current_session(subject)
         person = Principal(

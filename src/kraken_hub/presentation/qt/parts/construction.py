@@ -280,7 +280,12 @@ class ConstructionMixin:
         from kraken_hub.infrastructure.agent.startup import start_configured_compute_daemons
         from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 
-        agent_data_dir = self.agent_runtime.data_dir
+        # Autostart is an optional collaborator feature: agent runtimes without a
+        # local data directory (test harnesses, remote-only stand-ins) skip cleanly.
+        agent_data_dir = getattr(self.agent_runtime, "data_dir", None)
+        if agent_data_dir is None:
+            LOGGER.info("Compute worker autostart skipped: agent runtime has no data directory")
+            return
         worker = _BackgroundCallThread(lambda: start_configured_compute_daemons(agent_data_dir), parent=self.shell)
 
         def _note(outcomes: object) -> None:

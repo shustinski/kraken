@@ -58,7 +58,12 @@ class DualCatalogService(ProjectApplication):
 
         if self.remote is None:
             return None
-        return ServerConnectionSummary(self.remote.base_url, self.remote.auth.principal.subject)
+        principal = self.remote.auth.principal
+        return ServerConnectionSummary(
+            self.remote.base_url,
+            principal.subject,
+            account_display_name=principal.display_name,
+        )
 
     def __init__(
         self,

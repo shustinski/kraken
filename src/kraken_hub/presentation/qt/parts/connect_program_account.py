@@ -6,6 +6,7 @@ from kraken_hub.presentation.qt.parts.connect_saved_server import (
     _configure_administration_page,
     _sign_in_program_account,
 )
+from kraken_hub.presentation.qt.parts.session_summary import refresh_shell_session_summary
 
 
 class ConnectProgramAccountMixin:
@@ -24,6 +25,7 @@ class ConnectProgramAccountMixin:
             return
         _configure_administration_page(self.shell, self.service, self.session)
         self.refresh_projects()
+        refresh_shell_session_summary(self.shell, self.session, self.service, getattr(self, "_remote_status", ""))
 
     def _connect_program_account(self) -> None:
         from kraken_core.settings import QSettings

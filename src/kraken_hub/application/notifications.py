@@ -21,3 +21,4 @@ class ProjectEventWake:
 class ServerConnectionSummary:
     base_url: str
     account_subject: str
+    account_display_name: str = ""

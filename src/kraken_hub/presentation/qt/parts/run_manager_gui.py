@@ -28,6 +28,8 @@ from kraken_hub.presentation.qt.parts.my_work_panel import _my_work_panel
 
 from kraken_hub.presentation.qt.parts.performer_panel import _performer_panel
 
+from kraken_hub.presentation.qt.parts.session_summary import refresh_shell_session_summary
+
 from kraken_hub.presentation.qt.parts.statistics_panel import _statistics_panel
 
 
@@ -89,16 +91,9 @@ def run_manager_gui(
                 username=os.environ["KRAKEN_INSPECTOR_SERVER_USERNAME"],
                 password=os.environ["KRAKEN_INSPECTOR_SERVER_PASSWORD"],
             )
-        if service.server_connection is not None:
-            # Shared mutations use the server principal carried by the remote client.
-            session_summary = (
-                f"{session.principal.display_name}\nЛокальная сессия + сервер {service.server_connection.base_url}"
-            )
-        else:
-            session_summary = f"{session.principal.display_name}\nЛокальная сессия"
         shell = ProjectManagerShell()
         shell.statusBar().addPermanentWidget(QLabel(f"Kraken {app.applicationVersion()}"))
-        shell.set_session_summary(session_summary)
+        refresh_shell_session_summary(shell, session, service)
         live_host = None
         if not inspector_socket:
             from kraken_inspector.live_host import LiveControlHost

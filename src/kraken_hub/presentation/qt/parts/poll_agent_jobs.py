@@ -11,6 +11,7 @@ from kraken_hub.application.workspace import ProjectEventWake
 from kraken_hub.presentation.qt.parts.gateway_job import _linked_file_jobs
 from kraken_hub.presentation.qt.parts.my_work_panel import _call_with_projects, _catalog_projects
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
+from kraken_hub.presentation.qt.parts.session_summary import refresh_shell_session_summary
 from kraken_hub.presentation.qt.remote_change_bus import topics_for_event
 
 # Interactive jobs can process a batch while waiting for the user to return it.
@@ -154,6 +155,12 @@ class PollAgentJobsMixin:
     def _on_remote_status(self, status: str) -> None:
         previous = getattr(self, "_remote_status", "offline")
         self._remote_status = status
+        # Подпись внизу окна показывает текущие учётные записи: локальную и
+        # серверную. Любая смена статуса связи (вход, «сессия завершена»,
+        # отключение) обновляет её через существующий канал, без нового события.
+        refresh_shell_session_summary(
+            getattr(self, "shell", None), getattr(self, "session", None), getattr(self, "service", None), status
+        )
         bus = getattr(self, "_change_bus", None)
         if bus is not None:
             bus.status = status
@@ -182,6 +189,9 @@ class PollAgentJobsMixin:
 
         QMessageBox.information(self.shell, "Kraken", "Сессия на сервере завершена. Войдите снова.")
         _login(self.shell, self.service)
+        # После повторного входа (или отмены) соединение могло смениться:
+        # обновляем подпись немедленно, не дожидаясь следующего статуса.
+        refresh_shell_session_summary(self.shell, getattr(self, "session", None), self.service, self._remote_status)
 
     def _drain_live_wakes(self) -> None:
         wakes = list(self._pending_wakes.values())

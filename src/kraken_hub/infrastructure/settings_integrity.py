@@ -189,12 +189,16 @@ def _snapshot_directory() -> Path:
     return default_plugin_registry_path().parent
 
 
-def settings_backup_note(settings) -> str:
+def settings_backup_note(settings, keys: Sequence[str] | None = None) -> str:
     """Как сброс сохранит текущие значения — для текста подтверждения.
 
     Формулировка зависит от того, где реально лежат настройки: файл INI или
     реестр Windows, иначе диалог обещал бы резервную копию, которой не будет.
+    Когда вызывающий явно передал пустой список ключей (например, проблема
+    самого файла настроек), удалять нечего и резервная копия не создаётся.
     """
+    if keys is not None and not keys:
+        return "Сброс не удалит ни одного параметра, поэтому резервная копия не потребуется."
     file_name = str(settings.fileName() or "")
     if file_name and Path(file_name).is_file():
         return "Файл настроек сохранится в резервную копию рядом с оригиналом."
@@ -235,12 +239,15 @@ def reset_hub_settings(settings, keys: Sequence[str]) -> SettingsBackup | None:
     """Сохраняет текущие значения и удаляет только повреждённые параметры.
 
     Возвращает описание резервной копии (путь и род) либо None, если
-    резервировать было нечего — например, в свежем профиле. Остальные параметры
-    остаются нетронутыми. Ошибки диска не глотаются: о них сообщает вызывающий код.
+    резервировать было нечего — например, в свежем профиле или когда сбросу не
+    передали ни одного ключа: пустому сбросу нечего защищать копией.
+    Остальные параметры остаются нетронутыми. Ошибки диска не глотаются: о них
+    сообщает вызывающий код.
     """
     settings.sync()
-    backup = _backup_settings(settings)
-    for key in dict.fromkeys(str(key) for key in keys):
+    unique_keys = list(dict.fromkeys(str(key) for key in keys))
+    backup = _backup_settings(settings) if unique_keys else None
+    for key in unique_keys:
         settings.remove(key)
     settings.sync()
     return backup

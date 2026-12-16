@@ -246,7 +246,7 @@ def _confirm_integrity_reset(
     box.setText(header + "\n\n" + "\n".join(f"— {problem}" for problem in settings_problems + registry_problems))
     notes = ["Сброс затронет только повреждённые значения, остальные останутся."]
     if settings_problems:
-        notes.append(settings_backup_note(settings))
+        notes.append(settings_backup_note(settings, settings_keys))
     if registry_problems:
         notes.append(
             "Файл реестра плагинов будет сохранён рядом с собой, а Hub создаст новый при старте агента."
@@ -257,15 +257,30 @@ def _confirm_integrity_reset(
     box.exec()
     if box.clickedButton() is not reset_button:
         return False
-    try:
-        if settings_problems:
+    # Каждую сторону сбрасываем отдельно: сбой диска на одной не должен
+    # выглядеть как отказ всего сброса, когда вторая уже исправлена.
+    settings_error: str | None = None
+    registry_error: str | None = None
+    if settings_problems:
+        try:
             reset_hub_settings(settings, settings_keys)
-        if registry_problems:
+        except OSError as exc:
+            settings_error = exc.strerror or str(exc)
+    if registry_problems:
+        try:
             reset_plugin_registry(registry_path)
-    except OSError as exc:
+        except OSError as exc:
+            registry_error = exc.strerror or str(exc)
+    if settings_error is not None or registry_error is not None:
+        if settings_error is None and registry_error is not None and settings_problems:
+            message = f"Настройки сброшены, реестр плагинов — нет: {registry_error}"
+        elif registry_error is None and settings_error is not None and registry_problems:
+            message = f"Реестр плагинов сброшен, настройки — нет: {settings_error}"
+        else:
+            reason = settings_error if settings_error is not None else registry_error
+            message = f"Не удалось выполнить сброс: {reason}"
         # Сбой диска не должен ронять запуск: сообщаем причину и продолжаем как при «Оставить».
-        reason = exc.strerror or str(exc)
-        QMessageBox.critical(parent, "Проверка настроек", f"Не удалось выполнить сброс: {reason}")
+        QMessageBox.critical(parent, "Проверка настроек", message)
         return False
     return True
 

@@ -231,6 +231,16 @@ def test_reset_hub_settings_without_file_still_removes_keys(isolated_settings):
     assert reset_hub_settings(_settings(), ["server/url"]) is None
 
 
+def test_reset_hub_settings_without_keys_skips_backup(isolated_settings):
+    """Проблема самого файла настроек ключей не даёт: копировать для пустого сброса нечего."""
+    settings = _settings()
+    settings.setValue("server/url", "http://127.0.0.1:8080")
+    settings.sync()
+    assert reset_hub_settings(settings, []) is None
+    assert str(_settings().value("server/url", "")) == "http://127.0.0.1:8080"
+    assert not list((isolated_settings / "settings" / "Kraken").glob("KrakenHub.ini.bak-*"))
+
+
 def test_reset_hub_settings_snapshots_registry_values(tmp_path, monkeypatch):
     """Боевой вариант: настройки в реестре Windows — копия обязана быть в файле-снимке."""
     monkeypatch.setenv("KRAKEN_DATA_DIR", str(tmp_path / "data"))
@@ -269,6 +279,13 @@ def test_settings_backup_note_matches_backend(tmp_path, monkeypatch):
     assert "файл-снимок" in registry_note
     assert "рядом с оригиналом" not in registry_note
     assert "сохранять нечего" in settings_backup_note(_RegistryBackedSettings())
+
+
+def test_settings_backup_note_without_keys_offers_no_backup(tmp_path, monkeypatch):
+    monkeypatch.setenv("KRAKEN_DATA_DIR", str(tmp_path / "data"))
+    note = settings_backup_note(_RegistryBackedSettings({"server/url": "не-адрес"}), [])
+    assert "не потребуется" in note
+    assert "рядом с оригиналом" not in note and "файл-снимок" not in note
 
 
 def test_backup_names_do_not_collide(isolated_settings, monkeypatch):
@@ -426,6 +443,28 @@ def test_check_program_integrity_reports_reset_failure_and_continues(
     assert choosing_box.errors and "нет доступа к диску" in choosing_box.errors[0]
     assert str(_settings().value("server/url", "")) == "не-адрес"
     assert not list((isolated_settings / "settings" / "Kraken").glob("KrakenHub.ini.bak-*"))
+
+
+def test_check_program_integrity_reports_partial_reset_failure(
+    qapp, isolated_settings, choosing_box, monkeypatch
+):
+    """Настройки сброшены, реестр плагинов — нет: это отдельное сообщение, а не общий отказ."""
+
+    def _fail(_path):
+        raise OSError("реестр не перемещён")
+
+    settings = _settings()
+    settings.setValue("server/url", "не-адрес")
+    settings.sync()
+    _broken_registry_file()
+    monkeypatch.setattr(integrity_module, "reset_plugin_registry", _fail)
+    import kraken_hub.presentation.qt.preferences_dialog as preferences_module
+
+    assert preferences_module.check_program_integrity() is True
+    assert choosing_box.errors and "реестр не перемещён" in choosing_box.errors[0]
+    assert "Настройки сброшены, реестр плагинов — нет" in choosing_box.errors[0]
+    # Настройки при этом реально сбросились.
+    assert str(_settings().value("server/url", "") or "") == ""
 
 
 def test_check_program_integrity_quiet_when_valid(qapp, isolated_settings, monkeypatch):

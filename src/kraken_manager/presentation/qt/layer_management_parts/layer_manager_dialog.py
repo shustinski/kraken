@@ -23,7 +23,6 @@ class LayerManagerDialog(QDialog):
     addLayerRequested = pyqtSignal()
     layerSelected = pyqtSignal(str)
     orderChanged = pyqtSignal(object)
-    representationActivated = pyqtSignal(str)
     nodeActionRequested = pyqtSignal(str, object, str)
     selectionActionRequested = pyqtSignal(str, object, str)
     layerActionRequested = pyqtSignal(str, str)
@@ -86,6 +85,16 @@ class LayerManagerDialog(QDialog):
         self.arrange_button.setEnabled(False)
         self.arrange_button.clicked.connect(self.graph.arrange_nodes)
         overlay_layout.addWidget(self.arrange_button, alignment=Qt.AlignmentFlag.AlignRight)
+        self.pipeline_status = QLabel(graph_panel)
+        self.pipeline_status.setObjectName("layerManagerPipelineStatus")
+        self.pipeline_status.setWordWrap(True)
+        self.pipeline_status.setMaximumWidth(360)
+        self.pipeline_status.setStyleSheet(
+            "QLabel { background: rgba(15, 23, 42, 0.88); color: #93c5fd;"
+            " border: 1px solid #334155; border-radius: 6px; padding: 4px 10px; }"
+        )
+        self.pipeline_status.hide()
+        overlay_layout.addWidget(self.pipeline_status, alignment=Qt.AlignmentFlag.AlignRight)
         overlay_layout.addStretch()
         graph_layout.addLayout(overlay_layout, 0, 0)
         splitter.addWidget(layer_panel)
@@ -94,16 +103,11 @@ class LayerManagerDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.addWidget(splitter)
-        self.pipeline_status = QLabel(self)
-        self.pipeline_status.setWordWrap(True)
-        self.pipeline_status.hide()
-        layout.addWidget(self.pipeline_status)
         self.layer_list.layerSelected.connect(self.layerSelected)
         self.layer_list.orderChanged.connect(self.orderChanged)
         self.layer_list.layerActionRequested.connect(self.layerActionRequested)
         self.layer_list.layerPropertiesRequested.connect(self.layerPropertiesRequested)
         self.add_layer_button.clicked.connect(self.addLayerRequested)
-        self.graph.nodeActivated.connect(self._node_activated)
         self.graph.nodeActionRequested.connect(self._node_action)
         self.graph.selectionActionRequested.connect(self._selection_action)
         self.graph.nodePropertiesRequested.connect(self._node_properties)
@@ -144,10 +148,6 @@ class LayerManagerDialog(QDialog):
         self.graph.set_snapshot(snapshot)
         self.arrange_button.setEnabled(any(lane.nodes for lane in snapshot.lanes))
         self.pipeline_status.hide()
-
-    def _node_activated(self, node: PipelineNode) -> None:
-        if node.representation_id:
-            self.representationActivated.emit(node.representation_id)
 
     def _node_action(self, node: PipelineNode, action: str) -> None:
         snapshot = self.graph._snapshot

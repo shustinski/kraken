@@ -23,7 +23,6 @@ from kraken_manager.presentation.qt.layer_management_parts.pipeline_node_item im
 from kraken_manager.presentation.qt.layer_management_parts.pipeline_scene import PipelineScene
 
 class PipelineGraphView(QGraphicsView):
-    nodeActivated = pyqtSignal(object)
     nodeActionRequested = pyqtSignal(object, str)
     selectionActionRequested = pyqtSignal(object, str)
     nodePropertiesRequested = pyqtSignal(object)
@@ -208,21 +207,27 @@ class PipelineGraphView(QGraphicsView):
                     y += height + gap
             lane_top += lane_height + 80
 
-        obstacles: list[QRectF] = []
-        for node_id, item in self._items.items():
+        # A card the operator placed keeps its spot; every other card takes the
+        # grid position. Cards are dropped in board order and each one becomes a
+        # barrier for the next, so a changed pipeline (a step added or removed,
+        # a lane collapsed, a different active CIF) can never leave two cards
+        # stacked on top of each other, even when their stored positions overlap.
+        saved_positions: dict[str, QPointF] = {}
+        for node_id in list(positions):
             saved = self._settings.value(self._key(f"node/{node_id}"))
             if isinstance(saved, QPointF):
-                item.setPos(saved)
-                obstacles.append(item.sceneBoundingRect())
+                saved_positions[node_id] = saved
                 del positions[node_id]
-        for node_id, position in positions.items():
-            item = self._items[node_id]
+        obstacles: list[QRectF] = []
+        for node_id, item in self._items.items():
+            position = saved_positions[node_id] if node_id in saved_positions else positions.get(node_id)
+            if position is None:
+                continue
             bounds = item.boundingRect().translated(position)
             while overlapping := [obstacle.bottom() for obstacle in obstacles if obstacle.intersects(bounds)]:
                 bounds.moveTop(max(overlapping) + gap)
             item.setPos(bounds.topLeft() - item.boundingRect().topLeft())
-            if item.pos() != position:
-                obstacles.append(item.sceneBoundingRect())
+            obstacles.append(item.sceneBoundingRect())
         self._laid_out_positions = {node_id: item.pos() for node_id, item in self._items.items()}
 
     def arrange_nodes(self) -> None:
@@ -234,22 +239,23 @@ class PipelineGraphView(QGraphicsView):
                 bar.setValue(bar.minimum())
 
     def _schedule_activation(self, node: PipelineNode) -> None:
-        if node.representation_id or node.kind == "blackbox":
-            # Both actions rebuild the board. Wait for Qt to distinguish a
-            # single click from a double click on the same item.
+        if node.kind == "blackbox":
+            # A single click expands a collapsed lane; wait for Qt to tell a
+            # single click apart from a double click on the same card.
             self._pending_activation = node.node_id
             self._click_timer.start(QApplication.doubleClickInterval())
-        else:
-            self.nodeActivated.emit(node)
+            return
+        item = self._items.get(node.node_id)
+        if item is not None:
+            # A click only inspects the block. The active representation is a
+            # property of the layer, so it must not depend on which node was
+            # clicked; activating a representation stays in the card's menu.
+            self._focus_node(item)
 
     def _activate_pending_node(self) -> None:
         item = self._items.get(self._pending_activation)
-        if item is None:
-            return
-        if item.node.kind == "blackbox":
+        if item is not None and item.node.kind == "blackbox":
             self.expand_lane(item.node.node_id.removesuffix(":blackbox"))
-        else:
-            self.nodeActivated.emit(item.node)
 
     def _focus_node(self, item: PipelineNodeItem | None) -> None:
         self._focused_node_id = item.node.node_id if item is not None else ""

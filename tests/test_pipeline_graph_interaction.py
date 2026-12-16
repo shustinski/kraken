@@ -45,19 +45,19 @@ def test_double_click_highlights_input_and_output_chains(qtbot, tmp_path):
     assert all(item.opacity() == 1 for item in view._items.values())
 
 
-def test_double_click_on_cif_does_not_switch_active_representation(qtbot, tmp_path):
+def test_click_on_cif_only_focuses_without_changing_board(qtbot, tmp_path):
     node = PipelineNode("cif", "CIF", "vector", representation_id="cif")
-    view, _ = graph(qtbot, tmp_path, [node])
-    activated = []
-    view.nodeActivated.connect(activated.append)
+    view, snapshot = graph(qtbot, tmp_path, [node])
+    view._items["cif"].setPos(500, 400)
+    before = {key: QPointF(item.pos()) for key, item in view._items.items()}
     center = view.mapFromScene(view._items["cif"].sceneBoundingRect().center())
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=center)
+    assert view._focused_node_id == "cif"
+    assert view._snapshot is snapshot
+    assert {key: QPointF(item.pos()) for key, item in view._items.items()} == before
     QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=center)
-    assert not view._click_timer.isActive()
-    assert not activated
-    assert view._selected_nodes() == (node,)
-    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=center)
-    qtbot.waitUntil(lambda: activated == [node])
+    assert view._focused_node_id == "cif"
+    assert view._snapshot is snapshot
 
 
 def test_double_click_on_collapsed_card_highlights_without_expanding(qtbot, tmp_path):
@@ -92,10 +92,8 @@ def test_mouse_wheel_scrolls_requested_axis(qtbot, tmp_path, horizontal):
 
 
 @pytest.mark.parametrize("kind", ["source", "vector"])
-def test_drag_does_not_activate_and_survives_refresh(qtbot, tmp_path, kind):
+def test_drag_survives_refresh_and_click_only_focuses(qtbot, tmp_path, kind):
     view, snapshot = graph(qtbot, tmp_path, [PipelineNode("node", "Title", kind)])
-    activated = []
-    view.nodeActivated.connect(activated.append)
     item = view._items["node"]
     original = QPointF(item.pos())
     start = view.mapFromScene(item.mapToScene(QPointF(80, 20)))
@@ -103,14 +101,14 @@ def test_drag_does_not_activate_and_survives_refresh(qtbot, tmp_path, kind):
     QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
     QTest.mouseMove(view.viewport(), end, delay=30)
     QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
-    assert not activated
     assert item.pos() != original
     moved = QPointF(item.pos())
     view.set_snapshot(snapshot)
     assert view._items["node"].pos() == moved
     click = view.mapFromScene(view._items["node"].mapToScene(QPointF(80, 20)))
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=click)
-    assert len(activated) == 1
+    assert view._focused_node_id == "node"
+    assert view._snapshot is snapshot
 
 
 def test_note_wraps_and_persists_and_can_be_cleared(qtbot, tmp_path, monkeypatch):
@@ -143,6 +141,27 @@ def test_new_pipeline_node_does_not_overlap_saved_job_position(qtbot, tmp_path):
     )
 
     assert not view._items["dataset"].sceneBoundingRect().intersects(view._items["job"].sceneBoundingRect())
+
+
+def test_colliding_saved_positions_are_separated_on_rebuild(qtbot, tmp_path):
+    settings = QSettings(str(tmp_path / "graph.ini"), QSettings.Format.IniFormat)
+    view = PipelineGraphView(settings)
+    qtbot.addWidget(view)
+    view.resize(850, 400)
+    snapshot = LayerPipelineSnapshot("project", "layer", (
+        PipelineLane("lane", "Lane", (
+            PipelineNode("source", "Images", "source", representation_id="source"),
+            PipelineNode("cif", "CIF", "vector", representation_id="cif"),
+        ), (("source", "cif"),)),
+    ))
+    # A prior arrangement whose two cards overlap, e.g. after a step changed the
+    # pipeline. The first card keeps its spot and the colliding one is nudged.
+    settings.setValue("layer-manager/project/layer/node/source", QPointF(300, 100))
+    settings.setValue("layer-manager/project/layer/node/cif", QPointF(320, 104))
+    view.set_snapshot(snapshot)
+    source, cif = view._items["source"], view._items["cif"]
+    assert source.pos() == QPointF(300, 100)
+    assert not source.sceneBoundingRect().intersects(cif.sceneBoundingRect())
 
 
 def test_automatic_layout_places_parallel_jobs_in_one_column(qtbot, tmp_path):

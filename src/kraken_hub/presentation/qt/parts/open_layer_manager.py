@@ -92,7 +92,6 @@ class OpenLayerManagerMixin:
             )
             dialog.layerSelected.connect(self._layer_manager_select)
             dialog.orderChanged.connect(self._layer_manager_reorder)
-            dialog.representationActivated.connect(self._layer_manager_activate)
             dialog.nodeActionRequested.connect(self._layer_manager_action)
             dialog.selectionActionRequested.connect(self._layer_manager_selection_action)
             dialog.layerActionRequested.connect(self._layer_manager_layer_action)

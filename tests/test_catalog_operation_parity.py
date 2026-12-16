@@ -177,6 +177,38 @@ def test_audited_shared_operation_signatures_match():
         assert set(local.parameters) == set(remote.parameters), name
 
 
+def test_apply_stitching_layout_contract_matches_between_backends():
+    """Same signature, same guard semantics: If-Match only when supplied."""
+    import inspect
+    from kraken_hub.composition import EmbeddedProjectService
+
+    local_signature = inspect.signature(EmbeddedProjectService.apply_stitching_layout)
+    remote_signature = inspect.signature(RemoteServerProjectService.apply_stitching_layout)
+    assert set(local_signature.parameters) == set(remote_signature.parameters)
+
+    service = object.__new__(RemoteServerProjectService)
+    calls = []
+    service._call = lambda method, path, **kwargs: calls.append((method, path, kwargs)) or {"moved": 0}
+    arguments = dict(
+        principal=None, project_id="p", layer_id="l", representation_id="r",
+        stitching_version_id="v", idempotency_key="key",
+    )
+    assert service.apply_stitching_layout(**arguments) == {"moved": 0}
+    # No hidden auto-fetched revision: the guard exists only when requested,
+    # exactly like the embedded backend (which would not even have _stream_revision).
+    assert calls[-1][2]["if_match"] is None
+    service.apply_stitching_layout(**arguments, expected_revision=7)
+    assert calls[-1][2]["if_match"] == 7
+    with pytest.raises(ValueError, match="dry_run"):
+        service.apply_stitching_layout(**arguments, dry_run="yes")
+    with pytest.raises(ValueError, match="dry_run"):
+        EmbeddedProjectService.apply_stitching_layout(
+            object.__new__(EmbeddedProjectService),
+            principal=None, project_id="p", layer_id="l", representation_id="r",
+            stitching_version_id="v", dry_run="yes", idempotency_key="key",
+        )
+
+
 def test_positional_project_reads_route_to_remote_catalog(tmp_path):
     server, local, _session, project, _layer, representation, _context, _root = import_setup(tmp_path)
     remote = object.__new__(RemoteServerProjectService)

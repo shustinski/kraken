@@ -324,6 +324,14 @@ class ArchiveArtifactSeriesCommand:
 
 
 @dataclass(frozen=True, slots=True)
+class UnarchiveArtifactSeriesCommand:
+    context: CommandContext
+    project_id: ProjectId
+    series_id: ArtifactSeriesId
+    expected_series_revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class ActivateArtifactVersionCommand:
     context: CommandContext
     project_id: ProjectId
@@ -638,5 +646,6 @@ __all__ = [
     "StoredContent",
     "SubmitPluginJobCommand",
     "SynchronizePluginJobCommand",
+    "UnarchiveArtifactSeriesCommand",
     "UpdateRepresentationNoteCommand",
 ]

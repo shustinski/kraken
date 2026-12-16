@@ -34,7 +34,8 @@ class RepresentationDialog:
         self.bdt_picker = ClickableLabel("Раскладка по файлу сшивки (BDT)…")
         self.bdt_picker.setObjectName("representationBdtPicker")
         self.bdt_picker.setToolTip(
-            "Необязательно: разместить кадры по координатам I,J из файла раскладки сшивки (.bdt)"
+            "Необязательно: разместить кадры по координатам I,J из файла раскладки сшивки (.bdt). "
+            "При работе через сервер файл должен быть доступен серверу по тому же пути."
         )
         self.bdt_picker.setStyleSheet("color: #60A5FA; text-decoration: underline;")
         self.bdt_picker.clicked.connect(self._choose_bdt_file)

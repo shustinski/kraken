@@ -200,6 +200,8 @@ class CreateRepresentationMixin:
                 raise NotFoundError("Representation was not found in the project and layer")
             if representation.state.value == "archived":
                 raise ConflictError("Archived representation is read-only")
+            if layer.state.value == "archived":
+                raise ConflictError("Archived layer is read-only")
             if not isinstance(payload.get("dry_run", False), bool):
                 raise ValidationError("dry_run must be a boolean")
             version = self.projections.get_artifact_version(
@@ -215,7 +217,7 @@ class CreateRepresentationMixin:
                 dry_run=bool(payload.get("dry_run", False)),
                 expected_stream_revision=context.expected_revision,
                 projections=self.projections, events=self.events, uow_factory=self.uow_factory,
-                profiles=self.profiles, clock=SystemClock(), blobs=self.uow_factory.blobs,
+                profiles=self.profiles, clock=SystemClock(),
                 gitlab_identity_verified=True,
             )
         except Exception as exc:

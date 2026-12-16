@@ -31,7 +31,6 @@ class BdtLayoutMixin:
         from kraken_manager.application.bdt_layout import apply_bdt_layout
         from kraken_manager.application.errors import ConflictError, NotFoundError
         from kraken_manager.domain.stitching import StitchingKind, validate_stitching_file
-        from kraken_manager.infrastructure.blob.filesystem import FilesystemBlobStore
         from kraken_manager.infrastructure.filesystem import FilesystemEventStore
 
         if not isinstance(dry_run, bool):
@@ -56,6 +55,8 @@ class BdtLayoutMixin:
                 raise NotFoundError("Representation was not found in the project and layer")
             if representation.state.value == "archived":
                 raise ConflictError("Archived representation is read-only")
+            if layer.state.value == "archived":
+                raise ConflictError("Archived layer is read-only")
             version = uow.projections.get_artifact_version(ArtifactVersionId(str(stitching_version_id)))
             series = None if version is None else uow.projections.get_artifact_series(version.series_id)
             validate_stitching_file(project.id, layer.id, StitchingKind.INTRA_LAYER, version, series)
@@ -70,5 +71,4 @@ class BdtLayoutMixin:
             projections=self._projection(project.id),
             events=FilesystemEventStore(self.catalog_root, identifier),
             uow_factory=self._uow(identifier), profiles=self.profiles, clock=self.clock,
-            blobs=FilesystemBlobStore.for_project(self.catalog_root, identifier),
         )

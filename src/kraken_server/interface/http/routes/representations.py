@@ -186,6 +186,6 @@ def register(ctx: HttpContext) -> None:
         operation = getattr(backend, "apply_stitching_layout", None)
         if operation is None:
             raise HTTPException(status_code=503, detail="Применение раскладки BDT недоступно на сервере")
-        context = command_context(actor, idempotency_key, if_match, revision_required=True)
+        context = command_context(actor, idempotency_key, if_match, revision_required=False)
         async with heavy_operations:
             return await run_in_threadpool(operation, project_id, layer_id, representation_id, payload, context)

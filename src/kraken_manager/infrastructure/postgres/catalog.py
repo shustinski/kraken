@@ -344,6 +344,12 @@ class CatalogProjection:
         files = self._file_table(kind)
         if files is None:
             return
+        if getattr(model, "archived", False):
+            # A readable grid row describes a present frame; an archived file
+            # (e.g. vacated by a BDT relayout) must not stay as a ghost row.
+            sa, _ = _sqlalchemy()
+            connection.execute(sa.delete(files).where(files.c.series_id == str(model.id)))
+            return
         coordinates = frame_coordinates(model.name, self._project_width(connection, str(model.project_id)))
         x, y = (None, None) if coordinates is None else coordinates
         insert = _dialect_insert(connection)
@@ -394,18 +400,29 @@ class CatalogProjection:
             return
         table, row = located
         external = getattr(model, "external", None)
+        values: dict[str, Any] = {
+            "filename": model.filename,
+            "media_type": model.media_type,
+            "size_bytes": int(model.size_bytes),
+            "file_uri": None if external is None else external.uri,
+        }
+        # The authoritative position is parameters.x/y of the active version;
+        # filename-derived coordinates are only a fallback for old versions.
+        parameters = getattr(model, "parameters", None) or {}
+        x, y = parameters.get("x"), parameters.get("y")
+        if (
+            isinstance(x, int) and not isinstance(x, bool)
+            and isinstance(y, int) and not isinstance(y, bool)
+        ):
+            values["x"] = x
+            values["y"] = y
         connection.execute(
             sa.update(table)
             .where(
                 table.c.representation_id == str(row.representation_id),
                 table.c.frame_id == str(row.frame_id),
             )
-            .values(
-                filename=model.filename,
-                media_type=model.media_type,
-                size_bytes=int(model.size_bytes),
-                file_uri=None if external is None else external.uri,
-            )
+            .values(**values)
         )
 
 

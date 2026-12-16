@@ -13,21 +13,24 @@ converges on re-run (crash-safe):
    has no frame become report entries (``unmatched_bdt_records``).
 3. A blocking conflict exists only when a permutation cannot resolve: a BDT
    target coordinate is occupied by a frame that is itself absent from the
-   BDT, the target series is archived, or non-terminal work (issued/running
+   BDT, or non-terminal work (issued/running
    work orders, open review batches) overlaps an affected coordinate.
 4. Apply writes the correct content at every BDT target coordinate whose
-   active content does not already carry the expected file stem.  Content is
-   read from the pre-move snapshot of the source version's immutable blob, so
-   cycles of displaced frames need no special ordering.  Writing a new active
-   version into the deterministic target series never destroys the content of
-   any other coordinate.
-5. Coordinates that held a matched frame, are not a BDT target, and receive
-   no correct content are vacated by archiving their frame series (this is
-   the only way to make a frame empty).
+   active content does not already carry the expected file stem.  The write
+   references the immutable blob of the source version from the pre-move
+   snapshot — no content is re-uploaded — so cycles of displaced frames need
+   no special ordering.  Writing a new active version into the deterministic
+   target series never destroys the content of any other coordinate.  A
+   deterministic target series that an earlier layout vacated is restored
+   from the archive as part of the same apply.
+5. Coordinates that held a matched frame, receive no correct content, and are
+   not another move's target are vacated by archiving their frame series
+   (this is the only way to make a frame empty).
 
 Crash safety: every artifact write and archive carries a deterministic
 idempotency key derived from the operation key (``{key}:{x}:{y}`` for the
-version, ``{key}:{x}:{y}:series`` / ``:archive`` for series operations), and
+version, ``{key}:{x}:{y}:series`` / ``:archive`` / ``:unarchive`` for series
+operations), and
 the completed report is stored as ``LayerBdtLayoutAppliedV1`` on the layer
 stream under the operation key itself.  Any re-run with the same key replays
 the stored report; a partially applied run recomputes from the snapshot, finds
@@ -38,12 +41,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from kraken_manager.application.artifact_lifecycle import ArchiveArtifactSeriesHandler
+from kraken_manager.application.artifact_lifecycle import (
+    ArchiveArtifactSeriesHandler,
+    UnarchiveArtifactSeriesHandler,
+)
 from kraken_manager.application.dto import (
     AddArtifactVersionCommand,
     ArchiveArtifactSeriesCommand,
     CommandContext,
     CreateArtifactSeriesCommand,
+    StoredContent,
+    UnarchiveArtifactSeriesCommand,
 )
 from kraken_manager.application.errors import ConcurrencyError, ConflictError
 from kraken_manager.application.use_cases import AddArtifactVersionHandler, CreateArtifactSeriesHandler
@@ -109,6 +117,25 @@ def _placed_frames(
     return current, by_stem
 
 
+def _selection_bounding_box(selection: Any) -> tuple[int, int, int, int] | None:
+    """Inclusive (x1, y1, x2, y2) outer bound of a frame selection, if any."""
+    x_low = y_low = None
+    x_high = y_high = None
+    for rectangle in getattr(selection, "rectangles", ()):
+        x_low = rectangle.x1 if x_low is None else min(x_low, rectangle.x1)
+        y_low = rectangle.y1 if y_low is None else min(y_low, rectangle.y1)
+        x_high = rectangle.x2 if x_high is None else max(x_high, rectangle.x2)
+        y_high = rectangle.y2 if y_high is None else max(y_high, rectangle.y2)
+    for row_range in getattr(selection, "row_ranges", ()):
+        x_low = row_range.x_start if x_low is None else min(x_low, row_range.x_start)
+        y_low = row_range.y if y_low is None else min(y_low, row_range.y)
+        x_high = row_range.x_end if x_high is None else max(x_high, row_range.x_end)
+        y_high = row_range.y if y_high is None else max(y_high, row_range.y)
+    if x_low is None or y_low is None:
+        return None
+    return int(x_low), int(y_low), int(x_high), int(y_high)
+
+
 def _work_conflicts(
     *,
     projections: Any,
@@ -119,8 +146,20 @@ def _work_conflicts(
     """Blocking conflicts with non-terminal work that overlaps the affected frames."""
     conflicts: list[str] = []
     coordinates = tuple(FrameCoordinate(x, y) for (x, y) in sorted(affected_coordinates))
+    affected_x1 = min(coordinate.x for coordinate in coordinates)
+    affected_y1 = min(coordinate.y for coordinate in coordinates)
+    affected_x2 = max(coordinate.x for coordinate in coordinates)
+    affected_y2 = max(coordinate.y for coordinate in coordinates)
     for order in projections.list_work_orders(project.id):
         if str(order.layer_id) != str(layer.id) or order.state not in _ACTIVE_ORDER_STATES:
+            continue
+        # Cheap bounding-box prefilter: the exact per-coordinate check below is
+        # O(affected), which is far too slow for a whole-grid relayout.
+        bounds = _selection_bounding_box(order.selection)
+        if bounds is not None and (
+            bounds[2] < affected_x1 or bounds[0] > affected_x2
+            or bounds[3] < affected_y1 or bounds[1] > affected_y2
+        ):
             continue
         if any(order.selection.contains(coordinate) for coordinate in coordinates):
             conflicts.append(
@@ -153,15 +192,15 @@ def apply_bdt_layout(
     uow_factory: Any,
     profiles: Any,
     clock: Any,
-    blobs: Any,
     gitlab_identity_verified: bool = True,
 ) -> dict[str, Any]:
     """Reconcile the representation's frames with the BDT layout; return a report.
 
-    ``blobs`` provides ``iter_bytes(reference)`` for the snapshot content and
     ``projections``/``events`` are the project-scoped stores used for reads,
-    the idempotent replay and the completion event.  The caller authorizes
-    MANAGE_STRUCTURE and validates the stitching version before calling.
+    the idempotent replay and the completion event.  Moves reference existing
+    immutable blobs, so no frame content is ever re-uploaded.  The caller
+    authorizes MANAGE_STRUCTURE and validates the stitching version before
+    calling.
     """
     if isinstance(dry_run, str):
         raise ValueError("dry_run must be a boolean")
@@ -206,6 +245,7 @@ def apply_bdt_layout(
     unmatched_frames = sum(1 for key in stem_counts if key not in mapping)
     unmatched_records = []
     moves: list[dict[str, Any]] = []
+    restores: list[tuple[ArtifactSeries, tuple[int, int]]] = []
     unchanged = 0
     matched = 0
     for record in sorted(document.records, key=lambda item: (item.y, item.x, item.key)):
@@ -230,7 +270,9 @@ def apply_bdt_layout(
         if occupant is None:
             target_series = projections.get_artifact_series(ArtifactSeriesId(str(target_series_id)))
             if target_series is not None and target_series.archived:
-                blocking.append(f"кадр в позиции ({record.x}, {record.y}) архивирован — раскладка не может его обновить")
+                # A series this or an earlier layout vacated is restored below;
+                # refusing it here would make vacated coordinates unusable forever.
+                restores.append((target_series, (record.x, record.y)))
         moves.append({
             "x": record.x,
             "y": record.y,
@@ -261,11 +303,15 @@ def apply_bdt_layout(
     for move in moves:
         affected.add((move["from_x"], move["from_y"]))
         affected.add((move["x"], move["y"]))
-    bdt_target_coordinates = set(mapping.values())
+    # A source coordinate is vacated unless another move writes correct content
+    # there.  A BDT record without a matching frame places nothing, so a
+    # coordinate claimed only by such an unmatched record must still be vacated
+    # — otherwise the moved frame would stay active at both places forever.
+    receiving = {(move["x"], move["y"]) for move in moves}
     vacated: list[tuple[ArtifactSeries, tuple[int, int]]] = []
     for move in moves:
         coordinate = (move["from_x"], move["from_y"])
-        if coordinate not in bdt_target_coordinates:
+        if coordinate not in receiving:
             vacated.append((move["source_series"], coordinate))
     if affected:
         blocking.extend(_work_conflicts(
@@ -279,9 +325,31 @@ def apply_bdt_layout(
     if dry_run:
         return report
 
+    # Optimistic-concurrency gate before the first mutation: a stale If-Match
+    # must leave the placement byte-identical and write no completion event.
+    # None of the artifact handlers below append to the layer-pipeline stream,
+    # so this revision stays valid for the completion append at the end.
+    revision = events.current_revision(stream_id)
+    if expected_stream_revision is not None and expected_stream_revision != revision:
+        raise ConcurrencyError(
+            f"Expected layer stream revision {expected_stream_revision}, found {revision}"
+        )
+
     add_versions = AddArtifactVersionHandler(uow_factory, profiles, clock)
     create_series = CreateArtifactSeriesHandler(uow_factory, profiles, clock)
     archive_series = ArchiveArtifactSeriesHandler(uow_factory, profiles, clock)
+    unarchive_series = UnarchiveArtifactSeriesHandler(uow_factory, profiles, clock)
+    for series, (x, y) in sorted(set(restores), key=lambda item: (item[1][1], item[1][0])):
+        unarchive_series(UnarchiveArtifactSeriesCommand(
+            context=CommandContext(
+                actor=principal,
+                gitlab_identity_verified=gitlab_identity_verified,
+                idempotency_key=f"{idempotency_key}:{x}:{y}:unarchive",
+            ),
+            project_id=project.id,
+            series_id=series.id,
+            expected_series_revision=series.revision,
+        ))
     for move in moves:
         x, y = move["x"], move["y"]
         source_version: ArtifactVersion = move["source_version"]
@@ -329,7 +397,9 @@ def apply_bdt_layout(
                 file_history="batch",
                 batch_key=idempotency_key,
             ),
-            blobs.iter_bytes(source_version.blob),
+            # The content already lives in an immutable blob: reference it
+            # instead of streaming every frame through the blob store again.
+            stored=StoredContent(blob=source_version.blob, already_existed=True),
         )
     for series, (x, y) in sorted(vacated, key=lambda item: (item[1][1], item[1][0])):
         archive_series(ArchiveArtifactSeriesCommand(
@@ -343,11 +413,6 @@ def apply_bdt_layout(
             expected_series_revision=series.revision,
         ))
 
-    revision = events.current_revision(stream_id)
-    if expected_stream_revision is not None and expected_stream_revision != revision:
-        raise ConcurrencyError(
-            f"Expected layer stream revision {expected_stream_revision}, found {revision}"
-        )
     event = EventEnvelope.create(
         stream_id=stream_id,
         project_id=project.id,

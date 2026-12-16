@@ -339,7 +339,10 @@ def test_apply_stitching_layout_route_validates_auth_and_headers() -> None:
     auth = {"Authorization": "Bearer developer"}
     assert client.post(url, json=body, headers=auth).status_code == 422  # Idempotency-Key required
     key = {**auth, "Idempotency-Key": "layout"}
-    assert client.post(url, json=body, headers=key).status_code == 422  # If-Match required
+    # If-Match is an optional guard now, exactly like the embedded backend.
+    response = client.post(url, json=body, headers=key)
+    assert response.status_code == 200
+    assert calls[-1][-1].expected_revision is None
     both = {**key, "If-Match": "7"}
     response = client.post(url, json=body, headers=both)
     assert response.status_code == 200
@@ -407,3 +410,120 @@ def test_layout_applied_event_is_written_to_the_layer_stream(tmp_path) -> None:
     payload = events[0].payload
     assert payload["representation_id"] == str(images.id)
     assert payload["moved"] == report["moved"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Reviewer regressions: vacate guard, If-Match ordering, archived states
+# ---------------------------------------------------------------------------
+
+
+def test_frame_moved_away_from_an_unmatched_record_coordinate_stays_single(tmp_path) -> None:
+    """A coordinate claimed only by an unmatched BDT record must still be vacated."""
+    local, session, project, layer, images = _setup(tmp_path)
+    _import(local, session, project, layer, images, {"a.jpg": (1, 1), "b.jpg": (2, 1)})
+    # a.jpg really moves to (2, 2); (1, 1) is claimed only by the ghost record,
+    # which places no content there.
+    version = _bdt_version(local, session, project, layer, [("a.jpg", 2, 2), ("ghost.jpg", 1, 1)])
+    report = _apply(local, session, project, layer, images, version)
+    assert report["blocking_conflicts"] == []
+    placement = _placement(local, project, layer, images)
+    assert {coordinate: item[0] for coordinate, item in placement.items()} == {
+        (2, 2): "a.jpg", (2, 1): "b.jpg",
+    }
+    # Exactly one active copy per stem: the vacated (1, 1) must not keep a.jpg.
+    stems = sorted(item[0] for item in placement.values())
+    assert stems == ["a.jpg", "b.jpg"]
+    # A later apply is not permanently blocked by a duplicate-stem conflict.
+    again = _bdt_version(
+        local, session, project, layer, [("a.jpg", 2, 2), ("ghost.jpg", 1, 1)], filename="again.bdt"
+    )
+    second = _apply(local, session, project, layer, images, again)
+    assert second["blocking_conflicts"] == []
+    assert (second["moved"], second["unchanged"]) == (0, 1)
+
+
+def test_stale_expected_revision_refuses_the_layout_without_mutating(tmp_path) -> None:
+    from kraken_manager.application.errors import ConcurrencyError
+    from kraken_manager.infrastructure.filesystem import FilesystemEventStore
+
+    local, session, project, layer, images = _setup(tmp_path)
+    _import(local, session, project, layer, images, {"a.jpg": (1, 1), "b.jpg": (2, 1)})
+    version = _bdt_version(local, session, project, layer, [("a.jpg", 2, 1), ("b.jpg", 1, 1)])
+    events = FilesystemEventStore(local.catalog_root, str(project.id))
+    fresh = events.current_revision(f"layer-pipeline:{layer.id}")
+    applied = local.apply_stitching_layout(
+        principal=session.principal, project_id=project.id, layer_id=layer.id,
+        representation_id=images.id, stitching_version_id=str(version.id),
+        idempotency_key="layout-guarded", expected_revision=fresh,
+    )
+    assert applied["moved"] == 2
+    placement = _placement(local, project, layer, images)
+    history = local.history(project.id)
+    # The same (now stale) revision must not change the placement at all and
+    # must not write a completion event either.
+    with pytest.raises(ConcurrencyError):
+        local.apply_stitching_layout(
+            principal=session.principal, project_id=project.id, layer_id=layer.id,
+            representation_id=images.id, stitching_version_id=str(version.id),
+            idempotency_key="layout-stale", expected_revision=fresh,
+        )
+    assert _placement(local, project, layer, images) == placement
+    assert local.history(project.id) == history
+
+
+def test_archived_layer_refuses_the_layout(tmp_path) -> None:
+    local, session, project, layer, images = _setup(tmp_path)
+    _import(local, session, project, layer, images, {"a.jpg": (1, 1), "b.jpg": (2, 1)})
+    version = _bdt_version(local, session, project, layer, [("a.jpg", 2, 1), ("b.jpg", 1, 1)])
+    current = next(item for item in local.list_layers(project.id) if item.id == layer.id)
+    local.archive_layer(
+        principal=session.principal, project=local.get_project(project.id),
+        layer=current, idempotency_key="archive-layer",
+    )
+    with pytest.raises(ConflictError, match="Archived layer is read-only"):
+        _apply(local, session, project, layer, images, version)
+
+
+def test_archived_layer_refuses_the_layout_on_the_server_path(tmp_path) -> None:
+    from kraken_server.services import CommandContext
+    from kraken_server.services import ConflictError as ServerConflictError
+    from test_server_workspace_inputs_parts.server_layer import _unbound_server_layer
+
+    server, local, session, project, layer, representation, _context = _unbound_server_layer(tmp_path)
+    server.profiles, server.identities = local.profiles, local.identities
+    current = next(item for item in local.list_layers(project.id) if item.id == layer.id)
+    local.archive_layer(
+        principal=session.principal, project=local.get_project(project.id),
+        layer=current, idempotency_key="archive-layer",
+    )
+    with pytest.raises(ServerConflictError, match="Archived layer is read-only"):
+        server.apply_stitching_layout(
+            str(project.id), str(layer.id), str(representation.id),
+            {"stitching_version_id": str(uuid4()), "dry_run": True},
+            CommandContext(str(session.principal.id), "layout", None),
+        )
+
+
+def test_layout_can_reuse_a_coordinate_vacated_by_an_earlier_layout(tmp_path) -> None:
+    local, session, project, layer, images = _setup(tmp_path)
+    _import(local, session, project, layer, images, {"a.jpg": (1, 1), "b.jpg": (2, 1)})
+    first = _bdt_version(local, session, project, layer, [("a.jpg", 2, 2), ("b.jpg", 2, 1)])
+    report = _apply(local, session, project, layer, images, first)
+    assert report["blocking_conflicts"] == []
+    assert {c: item[0] for c, item in _placement(local, project, layer, images).items()} == {
+        (2, 2): "a.jpg", (2, 1): "b.jpg",
+    }
+    # (1, 1) is now an empty frame whose deterministic series is archived; a
+    # second layout placing a frame there must restore the series, not refuse.
+    second = _bdt_version(
+        local, session, project, layer, [("a.jpg", 1, 1), ("b.jpg", 2, 1)], filename="back.bdt"
+    )
+    again = _apply(local, session, project, layer, images, second)
+    assert again["blocking_conflicts"] == []
+    assert again["moved"] == 1
+    assert {c: item[0] for c, item in _placement(local, project, layer, images).items()} == {
+        (1, 1): "a.jpg", (2, 1): "b.jpg",
+    }
+    assert any(
+        event.event_type == "ArtifactSeriesUnarchived" for event in local.history(project.id)
+    )

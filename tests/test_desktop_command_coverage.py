@@ -68,6 +68,15 @@ TECHNICAL_TYPE_ALLOWLIST = frozenset(
     }
 )
 
+# Commands executed automatically inside another user-visible flow; they have
+# no separate Desktop/Qt route of their own.
+INTERNAL_COMMAND_ALLOWLIST = frozenset(
+    {
+        # BDT relayout restores frame series it (or an earlier layout) vacated.
+        "UnarchiveArtifactSeriesCommand",
+    }
+)
+
 
 def test_every_application_command_is_routed_to_desktop_service_and_qt() -> None:
     commands = {
@@ -75,7 +84,7 @@ def test_every_application_command_is_routed_to_desktop_service_and_qt() -> None
         for name, value in vars(dto).items()
         if name.endswith("Command") and inspect.isclass(value)
     }
-    assert commands == set(DESKTOP_COMMAND_ROUTES)
+    assert commands == set(DESKTOP_COMMAND_ROUTES) | INTERNAL_COMMAND_ALLOWLIST
 
     ui_source = _desktop_ui_source()
     for command, (service_method, ui_marker) in DESKTOP_COMMAND_ROUTES.items():

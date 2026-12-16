@@ -231,7 +231,8 @@ class LayerCreationDialog(QDialog):
         self.bdt_toggle.setObjectName("layerBdtToggle")
         self.bdt_toggle.setToolTip(
             "Разместить кадры по координатам I,J из текстового файла раскладки сшивки (.bdt), "
-            "а не по номерам в именах файлов"
+            "а не по номерам в именах файлов. "
+            "При работе через сервер файл должен быть доступен серверу по тому же пути."
         )
         self.bdt_source = _DirectoryField(
             title="Выберите файл раскладки BDT",

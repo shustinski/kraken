@@ -141,11 +141,10 @@ def test_single_frame_scopes_performers_batches_and_analysis(tmp_path, monkeypat
 
     def selected_performers(**filters):
         calls.append(filters)
-        # A frame-scoped read must restrict every performer lookup (version authors by
-        # principal, frame reviewers by performer); it must never load the whole roster.
-        assert "principal_ids" in filters or "performer_ids" in filters, filters
-        if "principal_ids" in filters:
-            assert set(filters["principal_ids"]) == {str(owner.principal.id)}
+        # The matrix "Исполнитель" is resolved from the reviewer assigned to the frame's
+        # covering review batch, not from the author of the displayed version. A single-frame
+        # read therefore still fetches only that one reviewer (scoped), never the author.
+        assert set(filters["performer_ids"]) == {str(performer.id)}
         return performers(**filters)
 
     def no_history(*args, **kwargs):

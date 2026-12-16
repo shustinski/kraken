@@ -46,7 +46,6 @@ def register(ctx: HttpContext) -> None:
         from kraken_manager.application.authorization import AuthorizationPolicy
         from kraken_manager.domain.identity import Permission, Principal, PrincipalProvider, SystemRole, parse_project_role
         from kraken_manager.domain.roles import current_acting_role
-        from kraken_server.storage_profiles import ServerStorageProfiles
 
         actor = current_session(subject)
         person = Principal(
@@ -57,7 +56,9 @@ def register(ctx: HttpContext) -> None:
         if not person.active:
             raise HTTPException(status_code=403, detail="Account is inactive")
         policy = AuthorizationPolicy(ctx.access_mode)
-        storage = ServerStorageProfiles().profile
+        # The route composes the backend; it must not import the persistence layer. The server's
+        # storage profile catalog is owned by the backend, so the profile comes from there.
+        storage = backend.profiles.profile
         projects = (
             backend.list_projects() if ctx.access_mode == "trusted_network"
             else backend.list_projects_for_principal(subject.principal_id)

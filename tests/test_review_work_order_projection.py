@@ -42,6 +42,21 @@ def test_review_decision_updates_linked_work_and_survives_replay(tmp_path, decis
     assert service._projection(project.id).get_work_order(order.id) == stored
 
 
+def test_unreviewed_frames_have_no_matrix_performer(tmp_path):
+    """A frame nobody checked must not show an 'Исполнитель'. The author of the displayed
+    version is shown in the layer block, never as the matrix performer, so the matrix/detail
+    read stays consistent with the viewport read even when the importing principal is itself
+    a registered performer (the Atmega1 layout, where every frame's author leaked 'S')."""
+    from kraken_manager.domain.identity import Performer
+    service = _service(tmp_path)
+    owner, _performer, project, layer, images, _vectors = _project_with_frames(service, tmp_path / 'source')
+    # Link a performer to the principal that authored every imported frame.
+    service.performers.create(Performer.create(
+        name="Импортер Проверяющий", color="#aabbcc", principal_id=owner.principal.id))
+    cells = service.frame_cells(project.id, layer.id, images.id)
+    assert cells and all(c.performer_initials == "" and c.performer_color == "" for c in cells)
+
+
 def test_review_assignee_is_the_matrix_performer(tmp_path):
     """The matrix 'Исполнитель' is the person who checked the frame, not who vectorized
     it (the latter is shown in the layer block). The assigned reviewer therefore appears

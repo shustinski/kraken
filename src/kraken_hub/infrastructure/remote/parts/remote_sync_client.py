@@ -10,8 +10,21 @@ from kraken_hub.application.workspace import (
 
 from kraken_hub.infrastructure.remote.parts.module_state import LOGGER
 
+# The server rejects a dead session at the WS handshake (401/403) or closes
+# an unauthenticated socket with 4401 before accept. Retrying those is futile:
+# only a fresh sign-in can produce a usable token.
+_AUTH_REJECT_STATUSES = frozenset({401, 403})
+_AUTH_EXPIRED_CLOSE_CODE = 4401
+
 class RemoteSyncClient:
-    """Background WebSocket subscriber that emits ProjectEventWake callbacks."""
+    """Background WebSocket subscriber that emits ProjectEventWake callbacks.
+
+    When the server rejects the session token the worker stops for good and
+    ``on_auth_expired`` fires exactly once; the same client never reconnects,
+    a re-login installs a new client. Ordinary transport failures retry with
+    an exponential backoff between ``retry_base_seconds`` and
+    ``retry_max_seconds``.
+    """
 
     def __init__(
         self,
@@ -21,12 +34,19 @@ class RemoteSyncClient:
         on_event: Callable[[ProjectEventWake], None],
         on_catalog: Callable[[], None] | None = None,
         on_status: Callable[[str], None] | None = None,
+        on_auth_expired: Callable[[], None] | None = None,
+        retry_base_seconds: float = 1.0,
+        retry_max_seconds: float = 30.0,
     ) -> None:
         self._ws_url = self._to_ws_url(base_url)
         self._token = token
         self._on_event = on_event
         self._on_catalog = on_catalog
         self._on_status = on_status
+        self._on_auth_expired = on_auth_expired
+        self._retry_base_seconds = float(retry_base_seconds)
+        self._retry_max_seconds = float(retry_max_seconds)
+        self._auth_expired = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._send_lock = threading.Lock()
@@ -45,6 +65,8 @@ class RemoteSyncClient:
         return base_url.rstrip("/") + "/api/v1/ws"
 
     def start(self) -> None:
+        if self._auth_expired.is_set():
+            return
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
@@ -95,10 +117,20 @@ class RemoteSyncClient:
 
     def _run(self) -> None:
         try:
-            from websocket import WebSocketApp  # type: ignore
+            from websocket import WebSocketApp, WebSocketBadStatusException  # type: ignore
         except ImportError:
             self._status("offline")
             return
+
+        def expire_auth() -> None:
+            # Called only from this worker thread, so the event doubles as
+            # the exactly-once guard for the callback.
+            if self._auth_expired.is_set():
+                return
+            self._auth_expired.set()
+            self._status("auth_expired")
+            if self._on_auth_expired is not None:
+                self._on_auth_expired()
 
         def on_message(_ws: Any, message: str) -> None:
             try:
@@ -134,7 +166,8 @@ class RemoteSyncClient:
             elif kind in {"error", "authorization.denied"}:
                 LOGGER.warning("Kraken remote WebSocket %s: %s", kind, payload)
 
-        def on_open(ws: Any) -> None:
+        def on_open(ws: Any, opened: threading.Event) -> None:
+            opened.set()
             self._ws = ws
             if self._catalog:
                 self._send({"type": "subscribe", "catalog": True})
@@ -146,22 +179,50 @@ class RemoteSyncClient:
             if self._on_catalog is not None:
                 self._on_catalog()
 
-        def on_close(_ws: Any, *_args: object) -> None:
+        def on_close(_ws: Any, close_status_code: Any = None, *_args: object) -> None:
             self._ws = None
-            if not self._stop.is_set():
+            if close_status_code == _AUTH_EXPIRED_CLOSE_CODE:
+                expire_auth()
+                return
+            if not self._stop.is_set() and not self._auth_expired.is_set():
                 self._status("reconnecting")
 
-        while not self._stop.is_set():
+        def on_error(_ws: Any, exc: BaseException) -> None:
+            # websocket-client routes the rejected handshake here instead of
+            # letting run_forever raise: 401/403 means the session is dead.
+            if (
+                isinstance(exc, WebSocketBadStatusException)
+                and exc.status_code in _AUTH_REJECT_STATUSES
+            ):
+                expire_auth()
+            else:
+                LOGGER.warning("Kraken remote WebSocket error: %s", exc)
+
+        failures = 0
+        while not self._stop.is_set() and not self._auth_expired.is_set():
+            opened = threading.Event()
             app = WebSocketApp(
                 self._ws_url,
                 header=[f"Authorization: Bearer {self._token}"],
                 on_message=on_message,
-                on_open=on_open,
+                on_open=lambda ws: on_open(ws, opened),
                 on_close=on_close,
+                on_error=on_error,
             )
             try:
                 app.run_forever(ping_interval=20, ping_timeout=10)
             except (OSError, RuntimeError):
                 LOGGER.exception("Kraken remote WebSocket loop failed")
-            if self._stop.wait(2.0):
+            except WebSocketBadStatusException as exc:
+                if exc.status_code in _AUTH_REJECT_STATUSES:
+                    expire_auth()
+                else:
+                    LOGGER.warning("Kraken remote WebSocket handshake failed: %s", exc)
+            if self._auth_expired.is_set():
+                break
+            if opened.is_set():
+                failures = 0
+            delay = min(self._retry_base_seconds * (2 ** failures), self._retry_max_seconds)
+            failures += 1
+            if self._stop.wait(delay):
                 break

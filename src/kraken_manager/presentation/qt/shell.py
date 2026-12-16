@@ -641,6 +641,7 @@ class ProjectManagerShell(QMainWindow):
             "synchronized": "● Синхронизировано",
             "reconnecting": "● Переподключение…",
             "offline": "● Офлайн",
+            "auth_expired": "● Сессия завершена — войдите снова",
         }
         label = self._sync_status_label
         label.setText(labels.get(str(status), str(status)))

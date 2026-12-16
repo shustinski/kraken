@@ -4,6 +4,7 @@ from kraken_hub.application.workspace import (
     ProjectEventWake,
 )
 
+from kraken_hub.infrastructure.remote.parts.module_state import LOGGER
 from kraken_hub.infrastructure.remote.parts.remote_sync_client import RemoteSyncClient
 
 
@@ -24,12 +25,18 @@ class StartSyncMixin:
             for handler in list(self._status_handlers):
                 handler(status)
 
+        def on_auth_expired() -> None:
+            # UI-реакция («войдите снова») идёт по наблюдателю статуса:
+            # статус «auth_expired» уже доставлен тем же потоком колбэков.
+            LOGGER.warning("Kraken Server отверг токен сессии: для синхронизации нужен новый вход")
+
         self._sync = RemoteSyncClient(
             self.base_url,
             token=self.auth.access_token,
             on_event=on_event,
             on_catalog=on_catalog,
             on_status=on_status,
+            on_auth_expired=on_auth_expired,
         )
         self._sync.subscribe_catalog()
         self._sync.start()

@@ -165,6 +165,23 @@ class PollAgentJobsMixin:
                         self._on_remote_wake(ProjectEventWake(
                             project_id=project_id, event_type="sync.reconnected", event_id="",
                         ))
+        if status == "auth_expired":
+            self._prompt_relogin()
+
+    def _prompt_relogin(self) -> None:
+        """Сервер отверг токен сессии: сообщить и предложить войти стандартным окном входа.
+
+        Успешный вход на серверной вкладке вызывает configure_remote_local,
+        который останавливает умерший синхронизатор и поднимает новый со
+        свежим токеном (composition._install_remote). Отмена оставляет
+        приложение локально со статусом «сессия завершена».
+        """
+        from PyQt6.QtWidgets import QMessageBox
+
+        from kraken_hub.presentation.qt.parts.login import _login
+
+        QMessageBox.information(self.shell, "Kraken", "Сессия на сервере завершена. Войдите снова.")
+        _login(self.shell, self.service)
 
     def _drain_live_wakes(self) -> None:
         wakes = list(self._pending_wakes.values())

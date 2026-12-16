@@ -380,18 +380,77 @@ def test_shared_stylesheet_includes_dock_titlebar_icon_assets():
     assert "titlebar-normal-icon" in stylesheet
 
 
+def _patch_probe(monkeypatch, *, which_uv: bool, importable: bool):
+    """Pin the offline probe so tests do not depend on the dev workspace state."""
+    monkeypatch.setattr(
+        "kraken_hub.infrastructure.agent.launch.shutil.which",
+        lambda name: "uv" if (name == "uv" and which_uv) else None,
+    )
+    monkeypatch.setattr(
+        "kraken_hub.infrastructure.agent.launch.importlib.util.find_spec",
+        lambda name: object() if importable else None,
+    )
+
+
 def test_hub_prefers_root_plugin_launcher(tmp_path, monkeypatch):
+    # Plugin not importable here (e.g. frozen Hub) + uv available -> uv launcher.
     plugin_root = tmp_path / "plugins" / "contour"
     plugin_root.mkdir(parents=True)
     (plugin_root / "__main__.py").write_text("print('contour')\n", encoding="utf-8")
-    monkeypatch.setattr(
-        "kraken_hub.infrastructure.agent.launch.shutil.which",
-        lambda name: "uv" if name == "uv" else None,
-    )
+    _patch_probe(monkeypatch, which_uv=True, importable=False)
 
     command = hub_app.build_launch_command(PluginMetadata(id="contour", display_name="Contour"), root=tmp_path)
 
     assert command == ["uv", "run", "python", "__main__.py"]
+
+
+def test_hub_uses_current_interpreter_when_plugin_importable_with_main(tmp_path, monkeypatch):
+    # Dev session inside the workspace interpreter: the plugin is already installed,
+    # so launch it with the running interpreter instead of uv (which re-resolves and
+    # fails offline). uv presence must not change the outcome here.
+    plugin_root = tmp_path / "plugins" / "contour"
+    plugin_root.mkdir(parents=True)
+    (plugin_root / "__main__.py").write_text("print('contour')\n", encoding="utf-8")
+    _patch_probe(monkeypatch, which_uv=True, importable=True)
+
+    command = hub_app.build_launch_command(PluginMetadata(id="contour", display_name="Contour"), root=tmp_path)
+
+    assert command == [sys.executable, str(plugin_root / "__main__.py")]
+    assert "uv" not in command
+
+
+def test_hub_uses_module_flag_when_importable_without_main(tmp_path, monkeypatch):
+    plugin_root = tmp_path / "plugins" / "contour"
+    plugin_root.mkdir(parents=True)
+    _patch_probe(monkeypatch, which_uv=True, importable=True)
+
+    command = hub_app.build_launch_command(PluginMetadata(id="contour", display_name="Contour"), root=tmp_path)
+
+    assert command == [sys.executable, "-m", "contour"]
+    assert "uv" not in command
+
+
+def test_hub_falls_back_to_main_without_uv_when_not_importable(tmp_path, monkeypatch):
+    # No uv, plugin not importable: the historical __main__.py fallback still applies.
+    plugin_root = tmp_path / "plugins" / "contour"
+    plugin_root.mkdir(parents=True)
+    (plugin_root / "__main__.py").write_text("print('contour')\n", encoding="utf-8")
+    _patch_probe(monkeypatch, which_uv=False, importable=False)
+
+    command = hub_app.build_launch_command(PluginMetadata(id="contour", display_name="Contour"), root=tmp_path)
+
+    assert command == [sys.executable, str(plugin_root / "__main__.py")]
+
+
+def test_hub_falls_back_to_module_flag_without_uv_and_main(tmp_path, monkeypatch):
+    # No uv, not importable, no __main__.py, no executable.command -> module fallback.
+    plugin_root = tmp_path / "plugins" / "contour"
+    plugin_root.mkdir(parents=True)
+    _patch_probe(monkeypatch, which_uv=False, importable=False)
+
+    command = hub_app.build_launch_command(PluginMetadata(id="contour", display_name="Contour"), root=tmp_path)
+
+    assert command == [sys.executable, "-m", "contour"]
 
 
 def test_bundled_plugins_have_standalone_launchers():

@@ -21,6 +21,25 @@ from kraken_manager.domain.layer_board import (
     parameter_lines,
     selection_kind,
 )
+from kraken_manager.presentation.qt.layer_management_parts.format_scalar import format_creation_date
+
+FOOTER_LINE_HEIGHT = 16
+
+
+def _provenance_footer(details: dict) -> str:
+    """Single muted line «дд.мм.гггг · автор» shown at the bottom of a node.
+
+    Falls back to the job event ``время`` when a node carries no explicit
+    ``создан``. The author is dropped when unknown; the whole line disappears
+    when neither a creation stamp nor an author is available.
+    """
+    stamp = details.get("создан") or details.get("время")
+    date_text = format_creation_date(stamp)
+    if not date_text:
+        return ""
+    author = str(details.get("автор") or "").strip()
+    return f"{date_text} · {author}" if author else date_text
+
 
 class PipelineNodeItem(QGraphicsRectItem):
     COLORS = {
@@ -52,6 +71,7 @@ class PipelineNodeItem(QGraphicsRectItem):
         selected_nodes: Callable[[], tuple[PipelineNode, ...]] | None = None,
     ) -> None:
         self._parameter_lines = _node_parameter_lines(node)
+        footer_text = _provenance_footer(node.details)
         note = str(node.details.get("note") or "").strip()
         note_item = QGraphicsTextItem() if note else None
         note_height = 0.0
@@ -60,7 +80,12 @@ class PipelineNodeItem(QGraphicsRectItem):
             note_item.setTextWidth(166)
             note_item.document().setDocumentMargin(0)
             note_height = note_item.boundingRect().height() + 8
-        height = 72 + note_height + 16 * len(self._parameter_lines)
+        height = (
+            72
+            + note_height
+            + 16 * len(self._parameter_lines)
+            + (FOOTER_LINE_HEIGHT if footer_text else 0)
+        )
         super().__init__(0, 0, 190, height)
         self.node = node
         self._press_screen_pos = None
@@ -103,6 +128,13 @@ class PipelineNodeItem(QGraphicsRectItem):
             parameter = QGraphicsSimpleTextItem(line[:42], self)
             parameter.setBrush(QColor("#e5e7eb"))
             parameter.setPos(12, 58 + note_height + offset * 16)
+        if footer_text:
+            footer = QGraphicsSimpleTextItem(footer_text[:42], self)
+            footer.setBrush(QColor("#9ca3af"))
+            footer_font = footer.font()
+            footer_font.setPointSize(max(7, footer_font.pointSize() - 1))
+            footer.setFont(footer_font)
+            footer.setPos(12, height - FOOTER_LINE_HEIGHT - 2)
         visible = {"время", "автор", "программа", "прогресс", "ошибка", "создан"}
         self.setToolTip("\n".join(f"{key}: {value}" for key, value in node.details.items() if key in visible and value))
         port_color = QColor("#22d3ee" if node.kind in {"source", "binary"} else "#facc15")

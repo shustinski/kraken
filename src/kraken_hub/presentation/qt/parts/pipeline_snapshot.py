@@ -68,6 +68,8 @@ _PIPELINE_HISTORY_TYPES = (
     "LayerStitchingStatusChangedV1",
     "LayerPipelineWorkflowV1",
     "KarakalAnalysisPublished",
+    # Representation creation events carry the actor who added each source/series block.
+    "RepresentationCreated",
 )
 
 _OPERATION_TITLES = {
@@ -110,6 +112,7 @@ class PipelineSnapshotMixin:
             if event.event_type == "PluginJobCreated"
             and str(event.payload.get("manifest", {}).get("layer_id", "")) == str(layer_id)
         ]
+        creators = _representation_creators(project_history)
         latest_job_events = {}
         applied_parameters = {}
         applied_results = {}
@@ -242,6 +245,7 @@ class PipelineSnapshotMixin:
                             else source.source
                         ),
                         "создан": source.created_at.isoformat(),
+                        "автор": creators.get(str(source.id), ""),
                         "note": source.note,
                     },
                 )
@@ -455,6 +459,8 @@ class PipelineSnapshotMixin:
                             details={
                                 "job_id": job_id,
                                 "capability": capability,
+                                "создан": current_event.recorded_at.isoformat(),
+                                "автор": _actor_name(current_event),
                                 "artifact_version_ids": tuple(output_versions),
                                 "pipeline_event_id": event.event_id,
                                 "deletable": True,
@@ -469,7 +475,12 @@ class PipelineSnapshotMixin:
                 lane_nodes.append(
                     PipelineNode(
                         str(value.id), value.name, "binary", "Бинарные изображения",
-                        str(value.id), value.active, details={"создан": value.created_at.isoformat(), "note": value.note},
+                        str(value.id), value.active,
+                        details={
+                            "создан": value.created_at.isoformat(),
+                            "автор": creators.get(str(value.id), ""),
+                            "note": value.note,
+                        },
                     )
                 )
                 if not any(target == str(value.id) for _, target in lane_edges):
@@ -483,7 +494,11 @@ class PipelineSnapshotMixin:
                         "★ Активный CIF" if value == active_cif else "CIF",
                         str(value.id),
                         value == active_cif,
-                        details={"создан": value.created_at.isoformat(), "note": value.note},
+                        details={
+                            "создан": value.created_at.isoformat(),
+                            "автор": creators.get(str(value.id), ""),
+                            "note": value.note,
+                        },
                     )
                 )
                 if not any(target == str(value.id) for _, target in lane_edges):
@@ -491,7 +506,12 @@ class PipelineSnapshotMixin:
             for value in lane_confidence:
                 lane_nodes.append(PipelineNode(
                     str(value.id), "Уверенность модели", "confidence", value.name,
-                    str(value.id), value.active, details={"создан": value.created_at.isoformat(), "note": value.note},
+                    str(value.id), value.active,
+                    details={
+                        "создан": value.created_at.isoformat(),
+                        "автор": creators.get(str(value.id), ""),
+                        "note": value.note,
+                    },
                 ))
                 if not any(target == str(value.id) for _, target in lane_edges):
                     lane_edges.append((str(source.id), str(value.id)))
@@ -506,6 +526,7 @@ class PipelineSnapshotMixin:
                         property_events=(_property_event(publication),),
                         details={
                             "время": karakal_run.created_at,
+                            "автор": _actor_name(publication),
                             "версия": karakal_run.plugin_version,
                             "параметры": karakal_run.parameters,
                             "отчёт": karakal_run.report,
@@ -547,6 +568,34 @@ class PipelineSnapshotMixin:
 def _payload(event) -> Mapping:
     payload = getattr(event, "payload", None)
     return payload if isinstance(payload, Mapping) else {}
+
+
+def _actor_name(event) -> str:
+    return str(getattr(getattr(event, "actor", None), "display_name", "") or "")
+
+
+def _representation_creators(project_history) -> dict[str, str]:
+    """Map each representation id to the display name of whoever created it.
+
+    Derived from ``RepresentationCreated`` events; the oldest creation event wins
+    so a re-issue never overwrites the original author. Representations with no
+    such event (legacy or unknown actors) are simply absent, never fabricated.
+    """
+    ordered = sorted(
+        (
+            event
+            for event in project_history
+            if event.event_type == "RepresentationCreated"
+        ),
+        key=lambda event: (event.recorded_at, str(event.event_id)),
+    )
+    creators: dict[str, str] = {}
+    for event in ordered:
+        identifier = str(_payload(event).get("representation_id", ""))
+        name = _actor_name(event)
+        if identifier and name:
+            creators.setdefault(identifier, name)
+    return creators
 
 
 def _linked_version_ids(event) -> tuple[str, ...]:

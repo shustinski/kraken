@@ -126,6 +126,26 @@ def _local_timestamp(value: str) -> str:
     return parsed.strftime("%d.%m.%Y %H:%M:%S")
 
 
+def format_creation_date(value: object) -> str:
+    """Date part (``D.M.YYYY``) of a creation stamp, or ``""`` when unusable.
+
+    Reuses the project's ISO-timestamp convention (see :func:`_local_timestamp`),
+    so the pipeline footer and the properties dialog format dates identically.
+    """
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        if value is None or value == "":
+            return ""
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return ""
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone()
+    return parsed.strftime("%d.%m.%Y")
+
+
 _PROPERTY_STATES = {
     "waiting_for_user": "Ожидает действий пользователя",
     "queued": "В очереди", "running": "Выполняется", "succeeded": "Завершено",

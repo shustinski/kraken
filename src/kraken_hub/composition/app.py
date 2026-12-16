@@ -173,6 +173,9 @@ def run_legacy_gui(items: list[PluginInventoryItem], *, update_url: str = "") ->
     app = QApplication(sys.argv)
     configure_application_identity(app, app_id="Kraken.Hub", icon_name="kraken")
     app.setApplicationVersion(application_version())
+    from kraken_hub.presentation.qt.preferences_dialog import check_program_integrity
+
+    check_program_integrity()
     from kraken_core.theme import THEME_SYSTEM, apply_app_theme
 
     apply_app_theme(str(QSettings("Kraken", "KrakenHub").value("appearance/theme", THEME_SYSTEM)), app)

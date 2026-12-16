@@ -23,6 +23,22 @@ from kraken_core.frame_matrix import profiling
 from kraken_core.safe_files import open_regular_read
 
 
+def matrix_session_scope(layer_id: object, representation_ids: object) -> str:
+    """Display scope of a matrix session: the selected layer plus active representations.
+
+    ``FrameMatrixWidget.set_session`` resets every thumbnail whenever this value
+    changes for the same project, so it must stay limited to what the employee is
+    actually looking at. Content freshness within a scope is guaranteed elsewhere:
+    per-cell thumbnails are keyed by server-provided content-addressed asset ids,
+    and mosaics are keyed by the viewport payload revision. The global project
+    revision is deliberately excluded so that unrelated edits (CIF upload,
+    pipeline-step delete) do not blank the displayed thumbnails.
+    """
+
+    selected = ",".join(str(value) for value in (representation_ids or ()) if str(value))
+    return f"{layer_id or 'none'}:{selected}"
+
+
 def _content_revision(layer_id: str, representation_ids: tuple[str, ...], server_revision: object) -> str:
     """Revision of the displayed content; mosaic cache keys are shared by every layer of a project.
 
@@ -342,4 +358,4 @@ class KrakenMatrixAssetSource:
         return output.data().data()
 
 
-__all__ = ["KrakenMatrixAssetSource", "KrakenMatrixDataSource"]
+__all__ = ["KrakenMatrixAssetSource", "KrakenMatrixDataSource", "matrix_session_scope"]

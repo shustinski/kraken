@@ -13,7 +13,11 @@ from kraken_manager.presentation.qt import (
     ProjectWorkspacePage,
 )
 from kraken_manager.presentation.qt.models import ProjectListItem
-from kraken_hub.presentation.qt.matrix_source import KrakenMatrixAssetSource, KrakenMatrixDataSource
+from kraken_hub.presentation.qt.matrix_source import (
+    KrakenMatrixAssetSource,
+    KrakenMatrixDataSource,
+    matrix_session_scope,
+)
 
 
 class OpenProjectMixin:
@@ -99,7 +103,21 @@ class OpenProjectMixin:
                 namespace=str(project.id),
                 width=project.width,
                 height=project.height,
-                source_revision=str(project.revision),
+                # No layer or representation is selected yet; the first
+                # _select_layer refresh replaces this scope. Keeping it a
+                # non-empty display scope (never the project revision) avoids
+                # a spurious reset on every later unrelated project edit.
+                source_revision=matrix_session_scope(
+                    getattr(workspace, "_selected_layer_id", None),
+                    tuple(
+                        str(value)
+                        for value in (
+                            workspace.image_representation_combo.currentData(),
+                            workspace.vector_representation_combo.currentData(),
+                        )
+                        if value
+                    ),
+                ),
                 orientation=project.orientation.value,
                 generation=0,
             ),

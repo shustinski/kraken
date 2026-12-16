@@ -9,6 +9,7 @@ from kraken_manager.domain.identity import Permission
 from kraken_manager.presentation.qt.models import ProjectListItem
 from kraken_hub.application.workspace import ProjectEventWake
 from kraken_hub.presentation.qt.parts.gateway_job import _linked_file_jobs
+from kraken_hub.presentation.qt.matrix_source import matrix_session_scope
 from kraken_hub.presentation.qt.parts.my_work_panel import _call_with_projects, _catalog_projects
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 from kraken_hub.presentation.qt.parts.session_summary import refresh_shell_session_summary
@@ -130,8 +131,22 @@ class PollAgentJobsMixin:
                             namespace=str(project.id),
                             width=project.width,
                             height=project.height,
-                            # New file versions need fresh tiles even when the project revision is unchanged.
-                            source_revision="" if "artifacts" in topics else str(project.revision),
+                            # Display scope only. New file versions still refresh:
+                            # a viewport request runs right after set_session, changed
+                            # cells carry new content-addressed keys and refetch, while
+                            # unchanged cells keep their thumbnails. The global project
+                            # revision is excluded so unrelated edits do not blank cells.
+                            source_revision=matrix_session_scope(
+                                selected_layer,
+                                tuple(
+                                    str(value)
+                                    for value in (
+                                        workspace.image_representation_combo.currentData(),
+                                        workspace.vector_representation_combo.currentData(),
+                                    )
+                                    if value
+                                ),
+                            ),
                             orientation=project.orientation.value,
                             generation=getattr(session, "generation", 0) + 1,
                         ),

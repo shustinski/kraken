@@ -17,6 +17,7 @@ from kraken_hub.application.notifications import ProjectEventWake
 from kraken_hub.composition import EmbeddedProjectService
 from kraken_hub.presentation.qt import manager_app
 from kraken_hub.presentation.qt.manager_app import DesktopController
+from kraken_hub.presentation.qt.matrix_source import matrix_session_scope
 from kraken_manager.domain.project import GridOrientation
 from kraken_manager.presentation.qt import FrameSelection, ProjectListItem, ProjectManagerShell
 
@@ -288,5 +289,22 @@ def test_open_layer_shows_new_cif_and_versions_on_server_events(environment, tmp
     assert workspace.vector_representation_combo.currentData() == str(vector.id)
     previous = workspace.matrix_view.session().generation
     deliver("ArtifactVersionAdded")
-    assert workspace.matrix_view.session().generation > previous
-    assert not workspace.matrix_view.session().source_revision
+    session_after = workspace.matrix_view.session()
+    assert session_after.generation > previous
+    # The artifacts wake must carry the display scope (layer + active
+    # representations), not an empty string: an empty revision always forced a
+    # full thumbnail reset, and the project revision would too on unrelated edits.
+    assert session_after.source_revision == matrix_session_scope(
+        str(layer.id),
+        tuple(
+            str(value)
+            for value in (
+                workspace.image_representation_combo.currentData(),
+                workspace.vector_representation_combo.currentData(),
+            )
+            if value
+        ),
+    )
+    scope_before_second_wake = session_after.source_revision
+    deliver("ArtifactVersionAdded")
+    assert workspace.matrix_view.session().source_revision == scope_before_second_wake

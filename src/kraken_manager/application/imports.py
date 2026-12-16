@@ -29,6 +29,9 @@ class ImportMappingMode(StrEnum):
     ROW_MAJOR_SUFFIX = "row_major_suffix"
     REGEX = "regex"
     EXPLICIT = "explicit"
+    # Coordinates come from a parsed BDT stitch-layout file, keyed by the
+    # casefolded source-file stem (see kraken_manager.domain.bdt).
+    BDT = "bdt"
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +107,7 @@ class ImportPlanner:
         mode: ImportMappingMode,
         regex: str | None = None,
         explicit: Mapping[str, tuple[int, int]] | None = None,
+        bdt: Mapping[str, tuple[int, int]] | None = None,
     ) -> ImportPlan:
         if isinstance(width, bool) or isinstance(height, bool) or width < 1 or height < 1:
             raise ValueError("import grid dimensions must be positive")
@@ -118,6 +122,8 @@ class ImportPlanner:
                 raise ValueError(f"invalid import regex: {exc}") from exc
             if not {"x", "y"}.issubset(pattern.groupindex):
                 raise ValueError("import regex requires named groups 'x' and 'y'")
+        if mode is ImportMappingMode.BDT and not bdt:
+            raise ValueError("bdt mapping requires parsed BDT coordinates")
         explicit = explicit or {}
         row_major_base = 1
         if mode is ImportMappingMode.ROW_MAJOR_SUFFIX:
@@ -131,6 +137,18 @@ class ImportPlanner:
 
         issues: list[ImportIssue] = []
         items: list[ImportPlanItem] = []
+        if mode is ImportMappingMode.BDT and bdt:
+            max_x = max((coordinate[0] for coordinate in bdt.values()), default=0)
+            max_y = max((coordinate[1] for coordinate in bdt.values()), default=0)
+            if max_x > width or max_y > height:
+                issues.append(
+                    ImportIssue(
+                        "bdt_grid_mismatch",
+                        f"The BDT layout uses coordinates up to ({max_x}, {max_y}) "
+                        f"but the project grid is {width} x {height}",
+                        True,
+                    )
+                )
         source_keys = [source.source_key.casefold() for source in sources]
         duplicate_keys = sorted(key for key, count in Counter(source_keys).items() if count > 1)
         if duplicate_keys:
@@ -166,6 +184,7 @@ class ImportPlanner:
                 pattern=pattern,
                 explicit=explicit,
                 row_major_base=row_major_base,
+                bdt=bdt,
             )
             if coordinate is None:
                 issues.append(
@@ -231,12 +250,19 @@ class ImportPlanner:
         pattern: re.Pattern[str] | None,
         explicit: Mapping[str, tuple[int, int]],
         row_major_base: int,
+        bdt: Mapping[str, tuple[int, int]] | None = None,
     ) -> tuple[int, int] | None:
         if mode is ImportMappingMode.EXPLICIT:
             value = explicit.get(source.source_key)
             if value is None or len(value) != 2:
                 return None
             return int(value[0]), int(value[1])
+        if mode is ImportMappingMode.BDT:
+            assert bdt is not None
+            normalized = source.display_name.replace("\\", "/").rsplit("/", 1)[-1]
+            stem = normalized.rsplit(".", 1)[0]
+            value = bdt.get(stem.casefold())
+            return None if value is None else (int(value[0]), int(value[1]))
         normalized = source.display_name.replace("\\", "/").rsplit("/", 1)[-1]
         stem = normalized.rsplit(".", 1)[0]
         if mode is ImportMappingMode.XY_FILENAME:

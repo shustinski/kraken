@@ -133,7 +133,12 @@ def _atomic_text(path: Path, payload: str) -> None:
             stream.write(payload.encode("utf-8"))
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        # The agent reads progress.json concurrently to report progress; on Windows a
+        # rename over a file the reader still has open raises AccessDenied. Tolerate the
+        # brief sharing collision instead of aborting an otherwise healthy training run.
+        from kraken_core.safe_files import replace_atomic_with_retry
+
+        replace_atomic_with_retry(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

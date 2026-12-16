@@ -37,6 +37,7 @@ class InspectorSession:
         self._max_rss_growth_bytes: int | None = None
         self._login_password = ""
         self._server_url = ""
+        self._attach: dict[str, str] | None = None
         self._campaigns: dict[str, dict] = {}
         self._campaign_lock = threading.Lock()
         self._campaign_thread: threading.Thread | None = None
@@ -158,7 +159,16 @@ class InspectorSession:
         )
         return result.stdout.strip() if result.returncode == 0 else "unknown"
 
-    def launch_hub(self, *, server_url: str = "", timeout: float = 45, _reuse_data: bool = False) -> dict:
+    def launch_hub(
+        self,
+        *,
+        server_url: str = "",
+        timeout: float = 45,
+        _reuse_data: bool = False,
+        attach_url: str = "",
+        attach_username: str = "",
+        attach_password: str = "",
+    ) -> dict:
         if self.process is not None and self.process.poll() is None:
             raise RuntimeError("Hub is already running in this Inspector session")
         if not (self.workspace / "src" / "kraken_hub").is_dir():
@@ -171,8 +181,20 @@ class InspectorSession:
             self._login_password = secrets.token_urlsafe(24)
         if self.run_dir is None:
             raise RuntimeError("No Inspector data to restart")
-        if server_url and (self._managed_server is None or server_url != self._managed_server.url):
+        attach = bool(attach_url)
+        if attach:
+            if self._managed_server is not None:
+                raise RuntimeError("Cannot attach to an existing server while a disposable server is owned")
+            if not attach_username:
+                raise ValueError("attach_username is required to attach to an existing server")
+            if server_url and server_url.rstrip("/") != attach_url.rstrip("/"):
+                raise ValueError("server_url and attach_url must match")
+            server_url = attach_url.rstrip("/")
+            self._attach = {"url": server_url, "username": attach_username, "password": attach_password}
+        elif server_url and (self._managed_server is None or server_url != self._managed_server.url):
             raise ValueError("Hub may connect only to the disposable server owned by this Inspector session")
+        else:
+            self._attach = None
         if self._managed_server is not None:
             server_url = self._managed_server.url
         self._server_url = server_url
@@ -192,9 +214,13 @@ class InspectorSession:
         )
         if server_url:
             env["KRAKEN_SERVER_URL"] = server_url
-            assert self._managed_server is not None
-            env["KRAKEN_INSPECTOR_SERVER_USERNAME"] = self._managed_server.username
-            env["KRAKEN_INSPECTOR_SERVER_PASSWORD"] = self._managed_server.password
+            if attach:
+                env["KRAKEN_INSPECTOR_SERVER_USERNAME"] = self._attach["username"]
+                env["KRAKEN_INSPECTOR_SERVER_PASSWORD"] = self._attach["password"]
+            else:
+                assert self._managed_server is not None
+                env["KRAKEN_INSPECTOR_SERVER_USERNAME"] = self._managed_server.username
+                env["KRAKEN_INSPECTOR_SERVER_PASSWORD"] = self._managed_server.password
         else:
             env.pop("KRAKEN_SERVER_URL", None)
         command = [
@@ -239,7 +265,15 @@ class InspectorSession:
         if self.run_dir is None:
             raise RuntimeError("Hub has not been launched")
         self.stop()
-        return self.launch_hub(server_url=self._server_url, timeout=timeout, _reuse_data=True)
+        attach = self._attach or {}
+        return self.launch_hub(
+            server_url=self._server_url,
+            timeout=timeout,
+            _reuse_data=True,
+            attach_url=attach.get("url", ""),
+            attach_username=attach.get("username", ""),
+            attach_password=attach.get("password", ""),
+        )
 
     def _request(self, payload: dict, *, timeout_ms: int = 5000) -> dict:
         if not self.socket_name or not self.token:

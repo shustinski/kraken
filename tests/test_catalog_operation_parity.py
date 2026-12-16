@@ -87,6 +87,36 @@ def test_server_import_detects_file_changes_after_planning(tmp_path):
         server.commit_managed_import(str(project.id), str(layer.id), str(representation.id), {"plan": plan}, context)
 
 
+@pytest.mark.parametrize("location", ["local", "server"])
+def test_bdt_import_plan_maps_identically_on_both_backends(tmp_path, location):
+    from kraken_manager.application.imports import ImportMappingMode
+
+    server, local, _session, project, _layer, _representation, context, root = import_setup(tmp_path)
+    layout = tmp_path / "frames.bdt"
+    lines = ["SizeFX=  2000 SizeFY=  2000 LMa=   66 NameBDF=TEST"]
+    for name, i, j in (("1_1.jpg", 2, 2), ("2_1.jpg", 1, 1)):
+        lines.append(f"Type=  4(bmp256) NameFile=X\\dir\\{name}")
+        lines.append("X=      0 Y=      0 *Scale=   1.000 Calculate=  4 Capt Level=   1.000")
+        lines.append(f"J,I={j:6d}{i:6d}")
+    layout.write_bytes(("\r\n".join(lines) + "\r\n").encode("latin-1"))
+    if location == "local":
+        service = local
+    else:
+        service = object.__new__(RemoteServerProjectService)
+
+        def call(method, path, **kwargs):
+            assert method == "POST" and path.endswith("/import-plan")
+            return server.plan_import_directory(str(project.id), kwargs["payload"], context)
+
+        service._call = call
+    plan = service.plan_import_directory(
+        project=project, directory=root, mode=ImportMappingMode.BDT, bdt_path=layout,
+    )
+    assert {(item.source.display_name, item.x, item.y) for item in plan.items} == {
+        ("1_1.jpg", 2, 2), ("2_1.jpg", 1, 1),
+    }
+
+
 def test_history_filters_and_frame_bounds_match_local_contract():
     service = object.__new__(RemoteServerProjectService)
     cutoff = datetime(2026, 1, 1, tzinfo=UTC)
@@ -145,6 +175,38 @@ def test_audited_shared_operation_signatures_match():
         local = inspect.signature(getattr(EmbeddedProjectService, name))
         remote = inspect.signature(getattr(RemoteServerProjectService, name))
         assert set(local.parameters) == set(remote.parameters), name
+
+
+def test_apply_stitching_layout_contract_matches_between_backends():
+    """Same signature, same guard semantics: If-Match only when supplied."""
+    import inspect
+    from kraken_hub.composition import EmbeddedProjectService
+
+    local_signature = inspect.signature(EmbeddedProjectService.apply_stitching_layout)
+    remote_signature = inspect.signature(RemoteServerProjectService.apply_stitching_layout)
+    assert set(local_signature.parameters) == set(remote_signature.parameters)
+
+    service = object.__new__(RemoteServerProjectService)
+    calls = []
+    service._call = lambda method, path, **kwargs: calls.append((method, path, kwargs)) or {"moved": 0}
+    arguments = dict(
+        principal=None, project_id="p", layer_id="l", representation_id="r",
+        stitching_version_id="v", idempotency_key="key",
+    )
+    assert service.apply_stitching_layout(**arguments) == {"moved": 0}
+    # No hidden auto-fetched revision: the guard exists only when requested,
+    # exactly like the embedded backend (which would not even have _stream_revision).
+    assert calls[-1][2]["if_match"] is None
+    service.apply_stitching_layout(**arguments, expected_revision=7)
+    assert calls[-1][2]["if_match"] == 7
+    with pytest.raises(ValueError, match="dry_run"):
+        service.apply_stitching_layout(**arguments, dry_run="yes")
+    with pytest.raises(ValueError, match="dry_run"):
+        EmbeddedProjectService.apply_stitching_layout(
+            object.__new__(EmbeddedProjectService),
+            principal=None, project_id="p", layer_id="l", representation_id="r",
+            stitching_version_id="v", dry_run="yes", idempotency_key="key",
+        )
 
 
 def test_positional_project_reads_route_to_remote_catalog(tmp_path):

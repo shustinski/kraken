@@ -10,6 +10,7 @@ from kraken_manager.application.dto import (
     CreateNoteCommand,
     RenameArtifactSeriesCommand,
     ReviseNoteCommand,
+    UnarchiveArtifactSeriesCommand,
 )
 from kraken_manager.application.errors import ConcurrencyError, ConflictError, NotFoundError
 from kraken_manager.application.ports import Clock, StorageProfileCatalog, UnitOfWork, UnitOfWorkFactory
@@ -118,42 +119,99 @@ class RenameArtifactSeriesHandler(_AuthorizedHandler):
 class ArchiveArtifactSeriesHandler(_AuthorizedHandler):
     def __call__(self, command: ArchiveArtifactSeriesCommand) -> ArtifactSeries:
         with self._uow_factory() as uow:
-            self._project(uow, command, Permission.IMPORT_ARTIFACT)
+            project = self._project(uow, command, Permission.IMPORT_ARTIFACT)
             prior = self._prior(uow, command, "ArtifactSeriesArchived")
             series = uow.projections.get_artifact_series(command.series_id)
             if series is None or series.project_id != command.project_id:
                 raise NotFoundError("Artifact series was not found")
             if prior is not None:
                 return series
-            archived = series.archive(
-                expected_revision=command.expected_series_revision,
-            )
-            if archived is series:
-                raise ConflictError("Artifact series is already archived")
-            stream = _series_stream(series.id)
-            stream_revision = uow.event_store.current_revision(stream)
-            now = self._clock.now()
-            event = EventEnvelope.create(
-                stream_id=stream,
-                project_id=series.project_id,
-                revision=stream_revision + 1,
-                event_type="ArtifactSeriesArchived",
-                payload={
-                    "artifact_series_id": series.id,
-                    "archived": True,
-                    "series_revision": archived.revision,
-                },
-                actor=ActorSnapshot.from_principal(command.context.actor),
-                recorded_at=now,
-                effective_at=command.context.effective_at,
-                performer_id=command.context.performer_id,
-                correlation_id=command.context.correlation_id,
-                idempotency_key=command.context.idempotency_key,
-            )
-            uow.event_store.append(stream, expected_revision=stream_revision, events=(event,))
-            uow.projections.save_artifact_series(archived)
+            archived = self.record(uow, project, command)
             uow.commit()
             return archived
+
+    def record(self, uow: UnitOfWork, project: object, command: ArchiveArtifactSeriesCommand) -> ArtifactSeries:
+        """Archive the series inside ``uow`` (already authorized for ``project``) without committing."""
+        series = uow.projections.get_artifact_series(command.series_id)
+        if series is None or series.project_id != command.project_id:
+            raise NotFoundError("Artifact series was not found")
+        archived = series.archive(
+            expected_revision=command.expected_series_revision,
+        )
+        if archived is series:
+            raise ConflictError("Artifact series is already archived")
+        stream = _series_stream(series.id)
+        stream_revision = uow.event_store.current_revision(stream)
+        now = self._clock.now()
+        event = EventEnvelope.create(
+            stream_id=stream,
+            project_id=series.project_id,
+            revision=stream_revision + 1,
+            event_type="ArtifactSeriesArchived",
+            payload={
+                "artifact_series_id": series.id,
+                "archived": True,
+                "series_revision": archived.revision,
+            },
+            actor=ActorSnapshot.from_principal(command.context.actor),
+            recorded_at=now,
+            effective_at=command.context.effective_at,
+            performer_id=command.context.performer_id,
+            correlation_id=command.context.correlation_id,
+            idempotency_key=command.context.idempotency_key,
+        )
+        uow.event_store.append(stream, expected_revision=stream_revision, events=(event,))
+        uow.projections.save_artifact_series(archived)
+        return archived
+
+
+class UnarchiveArtifactSeriesHandler(_AuthorizedHandler):
+    def __call__(self, command: UnarchiveArtifactSeriesCommand) -> ArtifactSeries:
+        with self._uow_factory() as uow:
+            project = self._project(uow, command, Permission.IMPORT_ARTIFACT)
+            prior = self._prior(uow, command, "ArtifactSeriesUnarchived")
+            series = uow.projections.get_artifact_series(command.series_id)
+            if series is None or series.project_id != command.project_id:
+                raise NotFoundError("Artifact series was not found")
+            if prior is not None:
+                return series
+            restored = self.record(uow, project, command)
+            uow.commit()
+            return restored
+
+    def record(self, uow: UnitOfWork, project: object, command: UnarchiveArtifactSeriesCommand) -> ArtifactSeries:
+        """Restore the series inside ``uow`` (already authorized for ``project``) without committing."""
+        series = uow.projections.get_artifact_series(command.series_id)
+        if series is None or series.project_id != command.project_id:
+            raise NotFoundError("Artifact series was not found")
+        restored = series.unarchive(
+            expected_revision=command.expected_series_revision,
+        )
+        if restored is series:
+            raise ConflictError("Artifact series is not archived")
+        stream = _series_stream(series.id)
+        stream_revision = uow.event_store.current_revision(stream)
+        now = self._clock.now()
+        event = EventEnvelope.create(
+            stream_id=stream,
+            project_id=series.project_id,
+            revision=stream_revision + 1,
+            event_type="ArtifactSeriesUnarchived",
+            payload={
+                "artifact_series_id": series.id,
+                "archived": False,
+                "series_revision": restored.revision,
+            },
+            actor=ActorSnapshot.from_principal(command.context.actor),
+            recorded_at=now,
+            effective_at=command.context.effective_at,
+            performer_id=command.context.performer_id,
+            correlation_id=command.context.correlation_id,
+            idempotency_key=command.context.idempotency_key,
+        )
+        uow.event_store.append(stream, expected_revision=stream_revision, events=(event,))
+        uow.projections.save_artifact_series(restored)
+        return restored
 
 
 class ActivateArtifactVersionHandler(_AuthorizedHandler):
@@ -391,4 +449,5 @@ __all__ = [
     "CreateNoteHandler",
     "RenameArtifactSeriesHandler",
     "ReviseNoteHandler",
+    "UnarchiveArtifactSeriesHandler",
 ]

@@ -69,6 +69,9 @@ def run_manager_gui(
     profiling.configure(directory)
     configure_application_identity(app, app_id="Kraken.ProjectManager", icon_name="kraken")
     app.setApplicationVersion(application_version)
+    from kraken_hub.presentation.qt.preferences_dialog import check_program_integrity
+
+    check_program_integrity()
     apply_app_theme(str(QSettings("Kraken", "KrakenHub").value("appearance/theme", THEME_SYSTEM)), app)
     local = service.local_administration
     # _login gets the full service: the domain/server tabs call configure_remote_local,

@@ -185,6 +185,13 @@ class ArtifactSeries:
             raise DomainValidationError(f"expected artifact series revision {expected_revision}, found {self.revision}")
         return replace(self, archived=True, revision=self.revision + 1)
 
+    def unarchive(self, *, expected_revision: int | None = None) -> Self:
+        if not self.archived:
+            return self
+        if expected_revision is not None and expected_revision != self.revision:
+            raise DomainValidationError(f"expected artifact series revision {expected_revision}, found {self.revision}")
+        return replace(self, archived=False, revision=self.revision + 1)
+
 
 def deterministic_frame_series_id(
     representation_id: RepresentationId | str,

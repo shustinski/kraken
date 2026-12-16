@@ -219,6 +219,96 @@ def _single_default(accounts: list[ProgramAccount]) -> list[ProgramAccount]:
     ]
 
 
+def _confirm_integrity_reset(
+    parent: QWidget | None,
+    settings: QSettings,
+    registry_path,
+    settings_problems: list[str],
+    settings_keys: list[str],
+    registry_problems: list[str],
+) -> bool:
+    """Показывает найденные повреждения и предлагает сброс; возвращает True, если сброс выполнен."""
+    from kraken_hub.infrastructure.settings_integrity import (
+        reset_hub_settings,
+        reset_plugin_registry,
+        settings_backup_note,
+    )
+
+    if settings_problems and registry_problems:
+        header = "Обнаружены проблемы в настройках и реестре плагинов:"
+    elif registry_problems:
+        header = "Обнаружены проблемы в реестре плагинов:"
+    else:
+        header = "Обнаружены проблемы в настройках:"
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle("Проверка настроек")
+    box.setText(header + "\n\n" + "\n".join(f"— {problem}" for problem in settings_problems + registry_problems))
+    notes = ["Сброс затронет только повреждённые значения, остальные останутся."]
+    if settings_problems:
+        notes.append(settings_backup_note(settings, settings_keys))
+    if registry_problems:
+        notes.append(
+            "Файл реестра плагинов будет сохранён рядом с собой, а Hub создаст новый при старте агента."
+        )
+    box.setInformativeText(" ".join(notes))
+    reset_button = box.addButton("Сбросить", QMessageBox.ButtonRole.AcceptRole)
+    box.addButton("Оставить", QMessageBox.ButtonRole.RejectRole)
+    box.exec()
+    if box.clickedButton() is not reset_button:
+        return False
+    # Каждую сторону сбрасываем отдельно: сбой диска на одной не должен
+    # выглядеть как отказ всего сброса, когда вторая уже исправлена.
+    settings_error: str | None = None
+    registry_error: str | None = None
+    if settings_problems:
+        try:
+            reset_hub_settings(settings, settings_keys)
+        except OSError as exc:
+            settings_error = exc.strerror or str(exc)
+    if registry_problems:
+        try:
+            reset_plugin_registry(registry_path)
+        except OSError as exc:
+            registry_error = exc.strerror or str(exc)
+    if settings_error is not None or registry_error is not None:
+        if settings_error is None and registry_error is not None and settings_problems:
+            message = f"Настройки сброшены, реестр плагинов — нет: {registry_error}"
+        elif registry_error is None and settings_error is not None and registry_problems:
+            message = f"Реестр плагинов сброшен, настройки — нет: {settings_error}"
+        else:
+            reason = settings_error if settings_error is not None else registry_error
+            message = f"Не удалось выполнить сброс: {reason}"
+        # Сбой диска не должен ронять запуск: сообщаем причину и продолжаем как при «Оставить».
+        QMessageBox.critical(parent, "Проверка настроек", message)
+        return False
+    return True
+
+
+def check_program_integrity(parent: QWidget | None = None) -> bool:
+    """Проверяет настройки и реестр плагинов; при повреждениях предлагает сброс к значениям по умолчанию.
+
+    Вызывается на старте Hub до появления окна входа; возвращает True, если
+    были найдены повреждения.
+    """
+    from kraken_hub.infrastructure.settings_integrity import (
+        default_plugin_registry_path,
+        validate_hub_settings,
+        validate_plugin_registry,
+    )
+
+    settings = program_settings()
+    registry_path = default_plugin_registry_path()
+    settings_problems, settings_keys = validate_hub_settings(settings)
+    registry_problems = validate_plugin_registry(registry_path)
+    if not settings_problems and not registry_problems:
+        return False
+    _confirm_integrity_reset(
+        parent, settings, registry_path, settings_problems, settings_keys, registry_problems
+    )
+    return True
+
+
 class ProgramPreferencesDialog(QDialog):
     """Preferences window: a page list on the left and the selected page on the right."""
 
@@ -275,6 +365,8 @@ class ProgramPreferencesDialog(QDialog):
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         apply_button.clicked.connect(self._apply)
+        integrity_button = buttons.addButton("Проверить корректность…", QDialogButtonBox.ButtonRole.ActionRole)
+        integrity_button.clicked.connect(self._check_integrity)
         root.addWidget(buttons)
 
         self._pages.currentItemChanged.connect(self._show_page)
@@ -465,6 +557,34 @@ class ProgramPreferencesDialog(QDialog):
         self._accounts = load_program_accounts(self._settings)
         self._refresh_accounts()
         return True
+
+    def _check_integrity(self) -> None:
+        from kraken_hub.infrastructure.settings_integrity import (
+            default_plugin_registry_path,
+            validate_hub_settings,
+            validate_plugin_registry,
+        )
+
+        registry_path = default_plugin_registry_path()
+        settings_problems, settings_keys = validate_hub_settings(self._settings)
+        registry_problems = validate_plugin_registry(registry_path)
+        if not settings_problems and not registry_problems:
+            QMessageBox.information(self, "Проверка корректности", "Ошибок в настройках и реестре плагинов не найдено.")
+            return
+        if _confirm_integrity_reset(
+            self, self._settings, registry_path, settings_problems, settings_keys, registry_problems
+        ):
+            self._reload_after_reset()
+
+    def _reload_after_reset(self) -> None:
+        from kraken_core.theme import THEME_SYSTEM, normalize_theme
+
+        self._server_url.setText(program_server_url(self._settings))
+        theme = normalize_theme(str(self._settings.value("appearance/theme", THEME_SYSTEM)))
+        index = self._theme.findData(theme)
+        self._theme.setCurrentIndex(max(0, index))
+        self._accounts = load_program_accounts(self._settings)
+        self._refresh_accounts()
 
     def _accept(self) -> None:
         if self._apply():

@@ -22,6 +22,7 @@ _EVENT_TYPE_LABELS: dict[str, str] = {
     "ArtifactSeriesCreated": "Добавлен файл",
     "ArtifactSeriesRenamed": "Файл переименован",
     "ArtifactSeriesArchived": "Файл перенесён в архив",
+    "ArtifactSeriesUnarchived": "Файл восстановлен из архива",
     "ArtifactVersionCreated": "Создана версия файла",
     "ArtifactVersionActivated": "Выбрана версия файла",
     "ArtifactVersionReviewConfirmed": "Версия подтверждена без изменений",

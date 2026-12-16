@@ -658,6 +658,7 @@ class PostgresEventStore:
                 # generic references from other domains still match as before.
                 artifact_events = (
                     "ArtifactSeriesCreated", "ArtifactSeriesRenamed", "ArtifactSeriesArchived",
+                    "ArtifactSeriesUnarchived",
                     "ArtifactVersionCreated", "ArtifactVersionActivated", "ExternalArtifactVersionAdded",
                     "ArtifactVersionReviewConfirmed",
                 )

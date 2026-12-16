@@ -317,7 +317,7 @@ class ProjectionRebuilder:
             )
             self._save("artifact_series", series, event)
             return True
-        if event.event_type in {"ArtifactSeriesRenamed", "ArtifactSeriesArchived"}:
+        if event.event_type in {"ArtifactSeriesRenamed", "ArtifactSeriesArchived", "ArtifactSeriesUnarchived"}:
             series = self.store.get_artifact_series(
                 ArtifactSeriesId(str(payload["artifact_series_id"]))
             )

@@ -31,6 +31,14 @@ class RepresentationDialog:
             self.source_picker.fontMetrics().horizontalAdvance(self.source_picker.text()) + 8
         )
         self.source_picker.clicked.connect(self._choose_source_folder)
+        self.bdt_picker = ClickableLabel("Раскладка по файлу сшивки (BDT)…")
+        self.bdt_picker.setObjectName("representationBdtPicker")
+        self.bdt_picker.setToolTip(
+            "Необязательно: разместить кадры по координатам I,J из файла раскладки сшивки (.bdt). "
+            "При работе через сервер файл должен быть доступен серверу по тому же пути."
+        )
+        self.bdt_picker.setStyleSheet("color: #60A5FA; text-decoration: underline;")
+        self.bdt_picker.clicked.connect(self._choose_bdt_file)
         # Kept hidden for automation/API compatibility; the visible source
         # control is deliberately only the ClickableLabel.
         self._source_compatibility = QLineEdit(self.dialog)
@@ -51,6 +59,7 @@ class RepresentationDialog:
         form = QFormLayout(self.dialog)
         form.addRow("Название", self.name)
         form.addRow("Источник", self.source_picker)
+        form.addRow("Раскладка", self.bdt_picker)
         form.addRow(self.active)
         form.addRow("Примечание", self.note)
         form.addRow(self.buttons)
@@ -58,6 +67,21 @@ class RepresentationDialog:
     @property
     def source_directory(self) -> str:
         return str(self.source_picker.property("sourceDirectory") or "")
+
+    @property
+    def bdt_path(self) -> str:
+        """Optional BDT stitch-layout file for placing frames by coordinates."""
+        return str(self.bdt_picker.property("bdtPath") or "")
+
+    def _choose_bdt_file(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+
+        filename, _ = QFileDialog.getOpenFileName(
+            self.dialog, "Файл раскладки сшивки (BDT)", "", "Файлы раскладки BDT (*.bdt);;Все файлы (*)",
+        )
+        if filename:
+            self.bdt_picker.setProperty("bdtPath", filename)
+            self.bdt_picker.setText(filename)
 
     def _choose_source_folder(self) -> None:
         from PyQt6.QtWidgets import QFileDialog

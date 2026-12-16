@@ -54,7 +54,8 @@ class AddRepresentationMixin:
                     import_plan = self.service.plan_import_directory(
                         project=project,
                         directory=source_directory,
-                        mode=ImportMappingMode.ROW_MAJOR_SUFFIX,
+                        mode=ImportMappingMode.BDT if form.bdt_path else ImportMappingMode.ROW_MAJOR_SUFFIX,
+                        bdt_path=form.bdt_path or None,
                         kind=kind,
                     )
                 except Exception as exc:

@@ -157,6 +157,74 @@ class CatalogProjectionTests(unittest.TestCase):
         self.assertEqual(image_count, [])
         self.assertEqual(stored, "0000.cif")
 
+    def test_active_version_parameters_win_over_filename_coordinates(self) -> None:
+        """A BDT relayout moves content: parameters.x/y are the readable truth."""
+        from kraken_manager.domain.artifacts import BlobRef
+
+        with self.engine.begin() as connection:
+            self.catalog.sync(connection, "project", self.project, {"updated_at": NOW})
+            self.catalog.sync(connection, "layer", self.layer, {"updated_at": NOW})
+            self.catalog.sync(
+                connection, "representation", self.representation, {"active": True, "updated_at": NOW}
+            )
+            series = ArtifactSeries.for_frame(
+                project_id=self.project.id,
+                layer_id=self.layer.id,
+                representation_id=self.representation.id,
+                frame_id=self.project.frame_id_at(5, 7),
+                name="frame-0001.jpg",
+            )
+            self.catalog.sync(connection, "artifact_series", series, {"updated_at": NOW})
+            fallback = connection.execute(
+                select(self.tables["images"].c.x, self.tables["images"].c.y)
+            ).one()
+            version = ArtifactVersion.managed(
+                series_id=series.id,
+                blob=BlobRef("a" * 64, 7),
+                media_type="image/jpeg",
+                filename="frame-0001.jpg",
+                author_principal_id=Principal.local(subject="reader", display_name="Reader").id,
+                created_at=NOW,
+                parameters={"x": 5, "y": 7, "mapping": "bdt-relayout"},
+            )
+            self.catalog.sync(
+                connection,
+                "artifact_version",
+                version,
+                {"active": True, "updated_at": NOW, "project_id": str(self.project.id)},
+            )
+            placed = connection.execute(
+                select(self.tables["images"].c.x, self.tables["images"].c.y)
+            ).one()
+        self.assertEqual((fallback.x, fallback.y), (2, 1))  # filename-derived fallback
+        self.assertEqual((placed.x, placed.y), (5, 7))  # authoritative parameters
+
+    def test_archived_series_removes_the_readable_row(self) -> None:
+        """A series vacated by a relayout must not stay as a ghost frame row."""
+        from dataclasses import replace
+
+        with self.engine.begin() as connection:
+            self.catalog.sync(connection, "project", self.project, {"updated_at": NOW})
+            self.catalog.sync(connection, "layer", self.layer, {"updated_at": NOW})
+            self.catalog.sync(
+                connection, "representation", self.representation, {"active": True, "updated_at": NOW}
+            )
+            series = ArtifactSeries.for_frame(
+                project_id=self.project.id,
+                layer_id=self.layer.id,
+                representation_id=self.representation.id,
+                frame_id=self.project.frame_id_at(3, 2),
+                name="0011.jpg",
+            )
+            self.catalog.sync(connection, "artifact_series", series, {"updated_at": NOW})
+            self.assertEqual(
+                connection.execute(select(self.tables["images"].c.filename)).all(), [("0011.jpg",)]
+            )
+            self.catalog.sync(
+                connection, "artifact_series", replace(series, archived=True), {"updated_at": NOW}
+            )
+            self.assertEqual(connection.execute(select(self.tables["images"].c.filename)).all(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

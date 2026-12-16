@@ -3,6 +3,7 @@ from __future__ import annotations
 from kraken_manager.presentation.qt.models import ProjectListItem
 
 from kraken_hub.presentation.qt.parts.deletion_reason_dialog import _deletion_reason_dialog
+from kraken_hub.presentation.qt.parts.name_confirmation import confirmation_matches
 
 
 class DeleteProjectMixin:
@@ -52,11 +53,12 @@ class DeleteProjectMixin:
         dialog.setCancelButtonText("Отмена")
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        if dialog.textValue() != project.name:
+        if not confirmation_matches(dialog.textValue(), project.name):
             QMessageBox.warning(
                 self.shell,
                 "Удаление не подтверждено",
-                "Введённое имя не совпадает с названием проекта.",
+                f"Введённое имя не совпадает с названием проекта «{project.name}». "
+                "Попробуйте ввести его вручную без пробелов.",
             )
             return
 
@@ -67,7 +69,7 @@ class DeleteProjectMixin:
             self.service.delete_project(
                 principal=self.session.principal,
                 project=project,
-                confirmation_name=dialog.textValue(),
+                confirmation_name=project.name,
             )
         except Exception as exc:
             self._error(str(exc))

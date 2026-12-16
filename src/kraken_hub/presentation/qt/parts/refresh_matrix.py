@@ -4,6 +4,7 @@ from kraken_core.frame_matrix import (
     MatrixSession,
 )
 from kraken_core.frame_matrix.qt import FrameMatrixWidget
+from kraken_hub.presentation.qt.matrix_source import matrix_session_scope
 
 
 class RefreshMatrixMixin:
@@ -40,7 +41,7 @@ class RefreshMatrixMixin:
                 namespace=str(project.id),
                 width=project.width,
                 height=project.height,
-                source_revision=f"{project.revision}:{layer_id}:{','.join(representation_ids)}",
+                source_revision=matrix_session_scope(layer_id, representation_ids),
                 orientation=project.orientation.value,
                 generation=generation,
             ),

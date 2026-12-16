@@ -2,6 +2,7 @@
 from __future__ import annotations
 from uuid import uuid4
 from kraken_manager.domain.project import RepresentationKind
+from .name_confirmation import confirmation_matches
 from .pipeline_controller import PipelineControllerMixin
 
 
@@ -101,11 +102,12 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
             if confirmation_dialog.exec() != QDialog.DialogCode.Accepted:
                 return
             confirmation = confirmation_dialog.textValue()
-            if confirmation != layer.name:
+            if not confirmation_matches(confirmation, layer.name):
                 QMessageBox.warning(
                     self.shell,
                     "Удаление не подтверждено",
-                    "Введённое имя не совпадает с названием слоя.",
+                    f"Введённое имя не совпадает с названием слоя «{layer.name}». "
+                    "Попробуйте ввести его вручную без пробелов.",
                 )
                 return
             try:
@@ -113,7 +115,7 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
                     principal=self.session.principal,
                     project=project,
                     layer=layer,
-                    confirmation_name=confirmation,
+                    confirmation_name=layer.name,
                     idempotency_key=str(uuid4()),
                 )
             except Exception as exc:

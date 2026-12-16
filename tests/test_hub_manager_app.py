@@ -108,6 +108,14 @@ from test_hub_manager_app_parts.contour_vectorize_receives import (
     test_local_administration_page_is_wired_for_desktop_session,
     test_layer_manager_reports_history_failure_without_opening_dialog,
 )
+from test_hub_manager_app_parts.delete_project_confirmation_tolerant import (
+    test_delete_project_confirmation_accepts_invisible_name_variant,
+    test_delete_project_confirmation_blocks_wrong_name_and_shows_expected,
+)
+from test_hub_manager_app_parts.layer_delete_confirmation_tolerant import (
+    test_layer_delete_confirmation_accepts_invisible_name_variant,
+    test_layer_delete_confirmation_blocks_wrong_name_and_shows_expected,
+)
 
 pytest.importorskip("PyQt6")
 

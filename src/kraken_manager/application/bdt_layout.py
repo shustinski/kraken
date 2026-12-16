@@ -64,7 +64,7 @@ from kraken_manager.domain.artifacts import (
 from kraken_manager.domain.bdt import parse_bdt
 from kraken_manager.domain.common import ArtifactSeriesId
 from kraken_manager.domain.events import ActorSnapshot, EventEnvelope, ProgramSnapshot
-from kraken_manager.domain.identity import Principal
+from kraken_manager.domain.identity import Permission, Principal
 from kraken_manager.domain.project import FrameCoordinate, Layer, Project, Representation, deterministic_frame_id
 from kraken_manager.domain.work_orders import WorkOrderState
 from kraken_manager.domain.workflows import ReviewBatchState
@@ -325,106 +325,133 @@ def apply_bdt_layout(
     if dry_run:
         return report
 
-    # Optimistic-concurrency gate before the first mutation: a stale If-Match
-    # must leave the placement byte-identical and write no completion event.
-    # None of the artifact handlers below append to the layer-pipeline stream,
-    # so this revision stays valid for the completion append at the end.
-    revision = events.current_revision(stream_id)
-    if expected_stream_revision is not None and expected_stream_revision != revision:
-        raise ConcurrencyError(
-            f"Expected layer stream revision {expected_stream_revision}, found {revision}"
-        )
-
+    # Every artifact write, series restore/create/vacate and the completion
+    # event run inside ONE unit of work.  A single commit means a concurrent
+    # reader of the active-version projection (the BDT engine's own
+    # ``list_active_artifact_versions`` or an HTTP ``GET /frames``) never sees a
+    # half-applied placement — a frame active at two coordinates, or a
+    # coordinate holding neither the old nor the new content — and a failure
+    # part-way rolls the whole relayout back so the placement stays
+    # byte-identical instead of becoming permanently inconsistent.
     add_versions = AddArtifactVersionHandler(uow_factory, profiles, clock)
     create_series = CreateArtifactSeriesHandler(uow_factory, profiles, clock)
     archive_series = ArchiveArtifactSeriesHandler(uow_factory, profiles, clock)
     unarchive_series = UnarchiveArtifactSeriesHandler(uow_factory, profiles, clock)
-    for series, (x, y) in sorted(set(restores), key=lambda item: (item[1][1], item[1][0])):
-        unarchive_series(UnarchiveArtifactSeriesCommand(
-            context=CommandContext(
-                actor=principal,
-                gitlab_identity_verified=gitlab_identity_verified,
-                idempotency_key=f"{idempotency_key}:{x}:{y}:unarchive",
-            ),
+    with uow_factory() as uow:
+        authorized, _ = add_versions._load_project_and_authorize(
+            uow,
             project_id=project.id,
-            series_id=series.id,
-            expected_series_revision=series.revision,
-        ))
-    for move in moves:
-        x, y = move["x"], move["y"]
-        source_version: ArtifactVersion = move["source_version"]
-        per_key = f"{idempotency_key}:{x}:{y}"
-        frame_id = str(deterministic_frame_id(project.id, x, y))
-        series_id = ArtifactSeriesId(str(move["series_id"]))
-        if projections.get_artifact_series(series_id) is None:
-            create_series(CreateArtifactSeriesCommand(
-                context=CommandContext(
-                    actor=principal,
-                    gitlab_identity_verified=gitlab_identity_verified,
-                    idempotency_key=f"{per_key}:series",
-                ),
-                project_id=project.id,
-                scope=ArtifactScope.FRAME_REPRESENTATION,
-                name=source_version.filename,
-                layer_id=layer.id,
-                representation_id=representation.id,
-                frame_id=frame_id,
-                series_id=series_id,
-                file_history="batch",
-                batch_key=idempotency_key,
-            ))
-        add_versions(
-            AddArtifactVersionCommand(
-                context=CommandContext(
-                    actor=principal,
-                    gitlab_identity_verified=gitlab_identity_verified,
-                    idempotency_key=per_key,
-                ),
-                project_id=project.id,
-                series_id=series_id,
-                filename=source_version.filename,
-                media_type=source_version.media_type,
-                expected_series_revision=events.current_revision(f"artifact-series:{series_id}"),
-                input_version_ids=(source_version.id,),
-                tool_name="Раскладка кадров по BDT",
-                parameters={
-                    "x": x,
-                    "y": y,
-                    "mapping": "bdt-relayout",
-                    "source_frame_id": str(move["source_series"].frame_id or ""),
-                },
-                expected_sha256=source_version.sha256,
-                file_history="batch",
-                batch_key=idempotency_key,
-            ),
-            # The content already lives in an immutable blob: reference it
-            # instead of streaming every frame through the blob store again.
-            stored=StoredContent(blob=source_version.blob, already_existed=True),
+            actor=principal,
+            permission=Permission.IMPORT_ARTIFACT,
+            gitlab_identity_verified=gitlab_identity_verified,
         )
-    for series, (x, y) in sorted(vacated, key=lambda item: (item[1][1], item[1][0])):
-        archive_series(ArchiveArtifactSeriesCommand(
-            context=CommandContext(
-                actor=principal,
-                gitlab_identity_verified=gitlab_identity_verified,
-                idempotency_key=f"{idempotency_key}:vacate:{x}:{y}",
-            ),
-            project_id=project.id,
-            series_id=series.id,
-            expected_series_revision=series.revision,
-        ))
+        # Optimistic-concurrency gate before the first mutation: a stale
+        # If-Match must leave the placement byte-identical and write no
+        # completion event.  None of the operations below appends to the
+        # layer-pipeline stream, so this revision stays valid for the completion
+        # append at the end of the same transaction.
+        revision = uow.event_store.current_revision(stream_id)
+        if expected_stream_revision is not None and expected_stream_revision != revision:
+            raise ConcurrencyError(
+                f"Expected layer stream revision {expected_stream_revision}, found {revision}"
+            )
+        for series, (x, y) in sorted(set(restores), key=lambda item: (item[1][1], item[1][0])):
+            current = uow.projections.get_artifact_series(series.id)
+            if current is None or not current.archived:
+                continue
+            unarchive_series.record(uow, authorized, UnarchiveArtifactSeriesCommand(
+                context=CommandContext(
+                    actor=principal,
+                    gitlab_identity_verified=gitlab_identity_verified,
+                    idempotency_key=f"{idempotency_key}:{x}:{y}:unarchive",
+                ),
+                project_id=project.id,
+                series_id=series.id,
+                expected_series_revision=current.revision,
+            ))
+        for move in moves:
+            x, y = move["x"], move["y"]
+            source_version: ArtifactVersion = move["source_version"]
+            per_key = f"{idempotency_key}:{x}:{y}"
+            frame_id = str(deterministic_frame_id(project.id, x, y))
+            series_id = ArtifactSeriesId(str(move["series_id"]))
+            if uow.projections.get_artifact_series(series_id) is None:
+                create_series.record(uow, authorized, CreateArtifactSeriesCommand(
+                    context=CommandContext(
+                        actor=principal,
+                        gitlab_identity_verified=gitlab_identity_verified,
+                        idempotency_key=f"{per_key}:series",
+                    ),
+                    project_id=project.id,
+                    scope=ArtifactScope.FRAME_REPRESENTATION,
+                    name=source_version.filename,
+                    layer_id=layer.id,
+                    representation_id=representation.id,
+                    frame_id=frame_id,
+                    series_id=series_id,
+                    file_history="batch",
+                    batch_key=idempotency_key,
+                ))
+            add_versions.record(
+                uow,
+                AddArtifactVersionCommand(
+                    context=CommandContext(
+                        actor=principal,
+                        gitlab_identity_verified=gitlab_identity_verified,
+                        idempotency_key=per_key,
+                    ),
+                    project_id=project.id,
+                    series_id=series_id,
+                    filename=source_version.filename,
+                    media_type=source_version.media_type,
+                    expected_series_revision=uow.event_store.current_revision(
+                        f"artifact-series:{series_id}"
+                    ),
+                    input_version_ids=(source_version.id,),
+                    tool_name="Раскладка кадров по BDT",
+                    parameters={
+                        "x": x,
+                        "y": y,
+                        "mapping": "bdt-relayout",
+                        "source_frame_id": str(move["source_series"].frame_id or ""),
+                    },
+                    expected_sha256=source_version.sha256,
+                    file_history="batch",
+                    batch_key=idempotency_key,
+                ),
+                # The content already lives in an immutable blob: reference it
+                # instead of streaming every frame through the blob store again.
+                StoredContent(blob=source_version.blob, already_existed=True),
+                project=authorized,
+            )
+        for series, (x, y) in sorted(vacated, key=lambda item: (item[1][1], item[1][0])):
+            current = uow.projections.get_artifact_series(series.id)
+            if current is None or current.archived:
+                continue
+            archive_series.record(uow, authorized, ArchiveArtifactSeriesCommand(
+                context=CommandContext(
+                    actor=principal,
+                    gitlab_identity_verified=gitlab_identity_verified,
+                    idempotency_key=f"{idempotency_key}:vacate:{x}:{y}",
+                ),
+                project_id=project.id,
+                series_id=series.id,
+                expected_series_revision=current.revision,
+            ))
 
-    event = EventEnvelope.create(
-        stream_id=stream_id,
-        project_id=project.id,
-        revision=revision + 1,
-        event_type=LAYOUT_EVENT_TYPE,
-        payload=report,
-        actor=ActorSnapshot.from_principal(principal),
-        program=_LAYOUT_PROGRAM,
-        recorded_at=clock.now(),
-        idempotency_key=idempotency_key,
-    )
-    events.append(stream_id, expected_revision=revision, events=(event,))
+        event = EventEnvelope.create(
+            stream_id=stream_id,
+            project_id=project.id,
+            revision=revision + 1,
+            event_type=LAYOUT_EVENT_TYPE,
+            payload=report,
+            actor=ActorSnapshot.from_principal(principal),
+            program=_LAYOUT_PROGRAM,
+            recorded_at=clock.now(),
+            idempotency_key=idempotency_key,
+        )
+        uow.event_store.append(stream_id, expected_revision=revision, events=(event,))
+        uow.commit()
     return report
 
 

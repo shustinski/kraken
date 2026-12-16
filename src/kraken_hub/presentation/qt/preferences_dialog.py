@@ -224,31 +224,49 @@ def _confirm_integrity_reset(
     settings: QSettings,
     registry_path,
     settings_problems: list[str],
+    settings_keys: list[str],
     registry_problems: list[str],
 ) -> bool:
     """Показывает найденные повреждения и предлагает сброс; возвращает True, если сброс выполнен."""
+    from kraken_hub.infrastructure.settings_integrity import (
+        reset_hub_settings,
+        reset_plugin_registry,
+        settings_backup_note,
+    )
+
+    if settings_problems and registry_problems:
+        header = "Обнаружены проблемы в настройках и реестре плагинов:"
+    elif registry_problems:
+        header = "Обнаружены проблемы в реестре плагинов:"
+    else:
+        header = "Обнаружены проблемы в настройках:"
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Icon.Warning)
     box.setWindowTitle("Проверка настроек")
-    box.setText(
-        "Обнаружены проблемы в настройках:\n\n"
-        + "\n".join(f"— {problem}" for problem in settings_problems + registry_problems)
-    )
-    box.setInformativeText(
-        "Можно вернуть настройки программы и реестр плагинов к значениям по умолчанию. "
-        "Текущие файлы будут сохранены в резервных копиях."
-    )
+    box.setText(header + "\n\n" + "\n".join(f"— {problem}" for problem in settings_problems + registry_problems))
+    notes = ["Сброс затронет только повреждённые значения, остальные останутся."]
+    if settings_problems:
+        notes.append(settings_backup_note(settings))
+    if registry_problems:
+        notes.append(
+            "Файл реестра плагинов будет сохранён рядом с собой, а Hub создаст новый при старте агента."
+        )
+    box.setInformativeText(" ".join(notes))
     reset_button = box.addButton("Сбросить", QMessageBox.ButtonRole.AcceptRole)
     box.addButton("Оставить", QMessageBox.ButtonRole.RejectRole)
     box.exec()
     if box.clickedButton() is not reset_button:
         return False
-    from kraken_hub.infrastructure.settings_integrity import reset_hub_settings, reset_plugin_registry
-
-    if settings_problems:
-        reset_hub_settings(settings)
-    if registry_problems:
-        reset_plugin_registry(registry_path)
+    try:
+        if settings_problems:
+            reset_hub_settings(settings, settings_keys)
+        if registry_problems:
+            reset_plugin_registry(registry_path)
+    except OSError as exc:
+        # Сбой диска не должен ронять запуск: сообщаем причину и продолжаем как при «Оставить».
+        reason = exc.strerror or str(exc)
+        QMessageBox.critical(parent, "Проверка настроек", f"Не удалось выполнить сброс: {reason}")
+        return False
     return True
 
 
@@ -266,11 +284,13 @@ def check_program_integrity(parent: QWidget | None = None) -> bool:
 
     settings = program_settings()
     registry_path = default_plugin_registry_path()
-    settings_problems = validate_hub_settings(settings)
+    settings_problems, settings_keys = validate_hub_settings(settings)
     registry_problems = validate_plugin_registry(registry_path)
     if not settings_problems and not registry_problems:
         return False
-    _confirm_integrity_reset(parent, settings, registry_path, settings_problems, registry_problems)
+    _confirm_integrity_reset(
+        parent, settings, registry_path, settings_problems, settings_keys, registry_problems
+    )
     return True
 
 
@@ -531,12 +551,14 @@ class ProgramPreferencesDialog(QDialog):
         )
 
         registry_path = default_plugin_registry_path()
-        settings_problems = validate_hub_settings(self._settings)
+        settings_problems, settings_keys = validate_hub_settings(self._settings)
         registry_problems = validate_plugin_registry(registry_path)
         if not settings_problems and not registry_problems:
             QMessageBox.information(self, "Проверка корректности", "Ошибок в настройках и реестре плагинов не найдено.")
             return
-        if _confirm_integrity_reset(self, self._settings, registry_path, settings_problems, registry_problems):
+        if _confirm_integrity_reset(
+            self, self._settings, registry_path, settings_problems, settings_keys, registry_problems
+        ):
             self._reload_after_reset()
 
     def _reload_after_reset(self) -> None:

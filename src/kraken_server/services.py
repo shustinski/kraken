@@ -51,6 +51,19 @@ class InMemoryServerServices(
 ):
     """Sparse, concurrency-safe development backend used by API tests."""
 
+    @property
+    def profiles(self) -> Any:
+        # Routes read the storage profile catalog from the backend, never from
+        # the persistence layer directly; the development backend serves the
+        # same default catalog the persistent server builds by default.
+        catalog = getattr(self, "_profiles", None)
+        if catalog is None:
+            from .persistent_services_parts.layer_source_scan import ServerStorageProfiles
+
+            catalog = ServerStorageProfiles()
+            self._profiles = catalog
+        return catalog
+
 # Imported so existing callers and tests can patch or import these names
 # from this module after the implementation moved into focused units.
 _FACADE_EXPORTS = (

@@ -201,6 +201,29 @@ class ProjectApplication:
     ) -> tuple[ArtifactVersion, ...]:
         return self._project_operations(project_id).artifact_versions(project_id, series_id)
 
+    def apply_stitching_layout(
+        self,
+        *,
+        principal: Principal,
+        project_id: object,
+        layer_id: object,
+        representation_id: object,
+        stitching_version_id: str,
+        dry_run: bool = False,
+        idempotency_key: str,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
+        return self._project_operations(project_id).apply_stitching_layout(
+            principal=principal,
+            project_id=project_id,
+            layer_id=layer_id,
+            representation_id=representation_id,
+            stitching_version_id=stitching_version_id,
+            dry_run=dry_run,
+            idempotency_key=idempotency_key,
+            expected_revision=expected_revision,
+        )
+
     def assign_project_role(
         self,
         *,
@@ -988,9 +1011,10 @@ class ProjectApplication:
         mode: ImportMappingMode = ImportMappingMode.XY_FILENAME,
         regex: str | None = None,
         kind: RepresentationKind = RepresentationKind.IMAGE,
+        bdt_path: PathLike[str] | str | None = None,
     ) -> ImportPlan:
         return self._project_operations(project.id).plan_import_directory(
-            project=project, directory=directory, mode=mode, regex=regex, kind=kind
+            project=project, directory=directory, mode=mode, regex=regex, kind=kind, bdt_path=bdt_path
         )
 
     def plan_legacy_work_order_migration(self, *, principal: object, project_id: object) -> object:

@@ -87,6 +87,36 @@ def test_server_import_detects_file_changes_after_planning(tmp_path):
         server.commit_managed_import(str(project.id), str(layer.id), str(representation.id), {"plan": plan}, context)
 
 
+@pytest.mark.parametrize("location", ["local", "server"])
+def test_bdt_import_plan_maps_identically_on_both_backends(tmp_path, location):
+    from kraken_manager.application.imports import ImportMappingMode
+
+    server, local, _session, project, _layer, _representation, context, root = import_setup(tmp_path)
+    layout = tmp_path / "frames.bdt"
+    lines = ["SizeFX=  2000 SizeFY=  2000 LMa=   66 NameBDF=TEST"]
+    for name, i, j in (("1_1.jpg", 2, 2), ("2_1.jpg", 1, 1)):
+        lines.append(f"Type=  4(bmp256) NameFile=X\\dir\\{name}")
+        lines.append("X=      0 Y=      0 *Scale=   1.000 Calculate=  4 Capt Level=   1.000")
+        lines.append(f"J,I={j:6d}{i:6d}")
+    layout.write_bytes(("\r\n".join(lines) + "\r\n").encode("latin-1"))
+    if location == "local":
+        service = local
+    else:
+        service = object.__new__(RemoteServerProjectService)
+
+        def call(method, path, **kwargs):
+            assert method == "POST" and path.endswith("/import-plan")
+            return server.plan_import_directory(str(project.id), kwargs["payload"], context)
+
+        service._call = call
+    plan = service.plan_import_directory(
+        project=project, directory=root, mode=ImportMappingMode.BDT, bdt_path=layout,
+    )
+    assert {(item.source.display_name, item.x, item.y) for item in plan.items} == {
+        ("1_1.jpg", 2, 2), ("2_1.jpg", 1, 1),
+    }
+
+
 def test_history_filters_and_frame_bounds_match_local_contract():
     service = object.__new__(RemoteServerProjectService)
     cutoff = datetime(2026, 1, 1, tzinfo=UTC)

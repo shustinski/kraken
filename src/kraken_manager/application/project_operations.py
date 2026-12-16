@@ -817,7 +817,21 @@ class WorkspaceOperations(Protocol):
         mode: ImportMappingMode = ...,
         regex: str | None = ...,
         kind: RepresentationKind = ...,
+        bdt_path: PathLike[str] | str | None = ...,
     ) -> ImportPlan: ...
+
+    def apply_stitching_layout(
+        self,
+        *,
+        principal: Principal,
+        project_id: object,
+        layer_id: object,
+        representation_id: object,
+        stitching_version_id: str,
+        dry_run: bool = ...,
+        idempotency_key: str,
+        expected_revision: int | None = ...,
+    ) -> dict[str, Any]: ...
 
     def project_workspace(self, project_id: ProjectId | str) -> ProjectWorkspaceBinding | None: ...
 

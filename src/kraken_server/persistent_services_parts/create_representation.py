@@ -65,6 +65,7 @@ class CreateRepresentationMixin:
         from kraken_manager.application.imports import (
             ImportIssue,
             ImportMappingMode,
+            ImportPlan,
             ImportPlanner,
             ImportSource,
             import_source_suffixes,
@@ -78,6 +79,30 @@ class CreateRepresentationMixin:
             root = ensure_regular_directory(self.resolve_storage_path(payload["directory"]))
             kind = RepresentationKind(payload.get("kind", "image"))
             suffixes = import_source_suffixes(kind)
+            mode = ImportMappingMode(payload.get("mode", "xy_filename"))
+            bdt_mapping = None
+            if mode is ImportMappingMode.BDT:
+                from kraken_manager.domain.bdt import parse_bdt
+
+                bdt_path_value = payload.get("bdt_path")
+                if not isinstance(bdt_path_value, str) or not bdt_path_value.strip():
+                    raise ValidationError("Файл раскладки BDT не указан")
+                with open_regular_read(self.resolve_storage_path(bdt_path_value)) as bdt_stream:
+                    bdt_document = parse_bdt(bdt_stream.read())
+                if not bdt_document.valid:
+                    plan = ImportPlan(
+                        width=project.width,
+                        height=project.height,
+                        items=(),
+                        issues=tuple(
+                            ImportIssue("bdt_parse", f"Строка {error.line}: {error.message}", True)
+                            for error in bdt_document.errors
+                        ),
+                        total_bytes=0,
+                        missing_coordinates=0,
+                    )
+                    return encode_model(plan)
+                bdt_mapping = bdt_document.mapping()
             sources = []
             ignored = 0
             for path in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
@@ -93,7 +118,7 @@ class CreateRepresentationMixin:
                 sources.append(ImportSource(str(path), path.name, path.stat().st_size, digest.hexdigest()))
             plan = ImportPlanner().plan(
                 width=project.width, height=project.height, sources=tuple(sources),
-                mode=ImportMappingMode(payload.get("mode", "xy_filename")), regex=payload.get("regex"),
+                mode=mode, regex=payload.get("regex"), bdt=bdt_mapping,
             )
             label = (
                 "vector files (CIF)"
@@ -156,6 +181,46 @@ class CreateRepresentationMixin:
     def representation_frame_count(self, project_id, layer_id, representation_id):
         return self.projections.representation_frame_count(_project_id(project_id), _layer_id(layer_id),
                                                           validate_uuid(str(representation_id)))
+
+    def apply_stitching_layout(self, project_id, layer_id, representation_id, payload, context):
+        """Reapply a BDT stitch-layout to the frames of one image representation."""
+        from kraken_manager.application.bdt_layout import apply_bdt_layout
+        from kraken_manager.domain.common import ArtifactVersionId
+        from kraken_manager.domain.stitching import StitchingKind, validate_stitching_file
+        from kraken_server.persistent_services_parts.layer_source_scan import SystemClock
+
+        try:
+            project, actor = self._authorize_representation_import(project_id, context)
+            layer = self.projections.get_layer(_layer_id(layer_id))
+            representation = self.projections.get_representation(RepresentationId(str(representation_id)))
+            if (
+                layer is None or representation is None
+                or layer.project_id != project.id or representation.layer_id != layer.id
+            ):
+                raise NotFoundError("Representation was not found in the project and layer")
+            if representation.state.value == "archived":
+                raise ConflictError("Archived representation is read-only")
+            if not isinstance(payload.get("dry_run", False), bool):
+                raise ValidationError("dry_run must be a boolean")
+            version = self.projections.get_artifact_version(
+                ArtifactVersionId(str(payload.get("stitching_version_id", "")))
+            )
+            series = None if version is None else self.projections.get_artifact_series(version.series_id)
+            validate_stitching_file(project.id, layer.id, StitchingKind.INTRA_LAYER, version, series)
+            return apply_bdt_layout(
+                principal=actor, project=project, layer=layer, representation=representation,
+                stitching_version_id=str(payload.get("stitching_version_id", "")),
+                stitching_bytes=self.uow_factory.blobs.read(version.blob),
+                idempotency_key=context.idempotency_key,
+                dry_run=bool(payload.get("dry_run", False)),
+                expected_stream_revision=context.expected_revision,
+                projections=self.projections, events=self.events, uow_factory=self.uow_factory,
+                profiles=self.profiles, clock=SystemClock(), blobs=self.uow_factory.blobs,
+                gitlab_identity_verified=True,
+            )
+        except Exception as exc:
+            self._translate_lifecycle_error(exc)
+            raise AssertionError("unreachable")
 
     def get_representation(
         self, project_id: str, representation_id: str,

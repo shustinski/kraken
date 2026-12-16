@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from kraken_manager.domain.artifacts import ArtifactScope
+from kraken_manager.domain.project import RepresentationKind
 from kraken_manager.domain.stitching import StitchingKind, stitching_series_id
 from kraken_hub.presentation.qt.parts.layer_create_thread import _BackgroundCallThread
 
@@ -34,6 +35,7 @@ class StitchingDialog(QDialog):
         self._layer_id = str(layer_id)
         self._worker = None
         self._controls = {}
+        self._active_versions: dict[StitchingKind, object] = {}
         root = QVBoxLayout(self)
         self._status = QLabel(self)
         root.addWidget(self._status)
@@ -62,6 +64,14 @@ class StitchingDialog(QDialog):
             upload.clicked.connect(lambda _checked=False, k=kind: self._upload(k))
             primary.clicked.connect(lambda _checked=False, k=kind: self._make_primary(k))
             completed.clicked.connect(lambda checked, k=kind: self._mark(k, checked))
+        self.apply_layout = QPushButton("Применить раскладку BDT к кадрам", self)
+        self.apply_layout.setObjectName("applyBdtLayoutButton")
+        self.apply_layout.setEnabled(False)
+        self.apply_layout.setToolTip(
+            "Кнопка активна, когда основной файл внутрислойной сшивки имеет расширение .bdt"
+        )
+        self.apply_layout.clicked.connect(self._apply_bdt_layout)
+        root.addWidget(self.apply_layout)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
@@ -94,6 +104,7 @@ class StitchingDialog(QDialog):
                 () if series is None or series.archived else service.artifact_versions(self._project_id, series_id)
             )
             active = None if not versions else service.active_artifact_version(self._project_id, series_id)
+            self._active_versions[kind] = active
             variants.clear()
             for version in versions:
                 mark = " · основной" if active is not None and version.id == active.id else ""
@@ -104,6 +115,141 @@ class StitchingDialog(QDialog):
             completed.setEnabled(bool(versions))
             completed.setChecked(bool(versions) and statuses.get(kind.value, False))
             completed.setToolTip("Сначала загрузите файл этого вида сшивки" if not versions else "")
+        self._sync_layout_button()
+
+    def _sync_layout_button(self) -> None:
+        active = self._active_versions.get(StitchingKind.INTRA_LAYER)
+        ready = active is not None and str(active.filename).lower().endswith(".bdt")
+        self.apply_layout.setEnabled(bool(ready) and self._worker is None)
+        self.apply_layout.setToolTip(
+            "" if ready
+            else "Кнопка активна, когда основной файл внутрислойной сшивки имеет расширение .bdt"
+        )
+
+    def _set_inputs_enabled(self, enabled: bool) -> None:
+        for group, *_ in self._controls.values():
+            group.setEnabled(enabled)
+        self.apply_layout.setEnabled(enabled)
+
+    def _layout_representation(self):
+        """The layer's active image (source) representation — target of a BDT relayout."""
+        images = [
+            item for item in self._controller.service.list_representations(self._project_id, self._layer_id)
+            if item.kind is RepresentationKind.IMAGE and item.state.value != "archived"
+        ]
+        return next((item for item in images if item.active), images[0] if images else None)
+
+    def _apply_bdt_layout(self) -> None:
+        if self._worker is not None:
+            return
+        active = self._active_versions.get(StitchingKind.INTRA_LAYER)
+        representation = self._layout_representation()
+        if active is None or representation is None:
+            QMessageBox.warning(
+                self, "Раскладка BDT", "Загрузите файл раскладки и добавьте изображения слоя."
+            )
+            return
+        service = self._controller.service
+        principal = self._controller.session.principal
+        version_id = str(active.id)
+        representation_id = str(representation.id)
+        self._status.setText("Проверка раскладки BDT…")
+        self._set_inputs_enabled(False)
+        worker = _BackgroundCallThread(
+            lambda: service.apply_stitching_layout(
+                principal=principal, project_id=self._project_id, layer_id=self._layer_id,
+                representation_id=representation_id, stitching_version_id=version_id,
+                dry_run=True, idempotency_key=f"bdt-preview:{version_id}:{uuid4()}",
+            ),
+            parent=self,
+        )
+        self._worker = worker
+
+        def failed(message: str) -> None:
+            self._status.setText("Не удалось применить раскладку")
+            QMessageBox.warning(self, "Раскладка BDT", message)
+
+        def succeeded(report: object) -> None:
+            values = report if isinstance(report, dict) else {}
+            conflicts = list(values.get("blocking_conflicts") or [])
+            if conflicts:
+                self._status.setText("Раскладка не применена")
+                QMessageBox.warning(
+                    self, "Раскладка BDT",
+                    "Есть конфликтующие кадры:\n" + "\n".join(f"• {item}" for item in conflicts),
+                )
+                return
+            answer = QMessageBox.question(
+                self, "Раскладка BDT",
+                "Переместить кадры по файлу раскладки?\n\n"
+                f"Совпало кадров: {values.get('matched', 0)}\n"
+                f"Переместить: {values.get('moved', 0)}\n"
+                f"Без изменений: {values.get('unchanged', 0)}\n"
+                f"Кадров вне раскладки (останутся на месте): {values.get('unmatched_frames', 0)}\n"
+                f"Записей BDT без кадров: {len(values.get('unmatched_bdt_records') or [])}",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self._status.setText("Раскладка отменена")
+                return
+            self._apply_bdt_layout_now(representation_id=representation_id, version_id=version_id)
+
+        def finished() -> None:
+            self._worker = None
+            self._set_inputs_enabled(True)
+            self.refresh()
+
+        worker.succeeded.connect(succeeded)
+        worker.failed.connect(failed)
+        worker.finished.connect(finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _apply_bdt_layout_now(self, *, representation_id: str, version_id: str) -> None:
+        service = self._controller.service
+        principal = self._controller.session.principal
+        self._status.setText("Применение раскладки BDT…")
+        self._set_inputs_enabled(False)
+        worker = _BackgroundCallThread(
+            lambda: service.apply_stitching_layout(
+                principal=principal, project_id=self._project_id, layer_id=self._layer_id,
+                representation_id=representation_id, stitching_version_id=version_id,
+                dry_run=False, idempotency_key=str(uuid4()),
+            ),
+            parent=self,
+        )
+        self._worker = worker
+
+        def succeeded(report: object) -> None:
+            values = report if isinstance(report, dict) else {}
+            self._status.setText("Раскладка применена")
+            QMessageBox.information(
+                self, "Раскладка BDT",
+                "Кадры размещены по файлу раскладки.\n\n"
+                f"Совпало кадров: {values.get('matched', 0)}\n"
+                f"Перемещено: {values.get('moved', 0)}\n"
+                f"Без изменений: {values.get('unchanged', 0)}\n"
+                f"Кадров вне раскладки (остались на месте): {values.get('unmatched_frames', 0)}\n"
+                f"Записей BDT без кадров: {len(values.get('unmatched_bdt_records') or [])}",
+            )
+
+        def failed(message: str) -> None:
+            self._status.setText("Не удалось применить раскладку")
+            QMessageBox.warning(self, "Раскладка BDT", message)
+
+        def finished() -> None:
+            self._worker = None
+            self._set_inputs_enabled(True)
+            try:
+                self.refresh()
+                self._controller._refresh_layer_pipeline(self._project_id, self._layer_id)
+            except Exception as exc:
+                failed(str(exc))
+
+        worker.succeeded.connect(succeeded)
+        worker.failed.connect(failed)
+        worker.finished.connect(finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     def _run(self, function):
         if self._worker is not None:

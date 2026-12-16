@@ -216,6 +216,7 @@ from .parts.delete_layer import DeleteLayerMixin
 from .parts.publish_workspace_plugin_result import PublishWorkspacePluginResultMixin
 from .parts.create_representation import CreateRepresentationMixin
 from .parts.commit_managed_import import CommitManagedImportMixin
+from .parts.bdt_layout import BdtLayoutMixin
 from .parts.materialize_representation_inputs import MaterializeRepresentationInputsMixin
 from .parts.rename_project import RenameProjectMixin
 from .parts.staging_entry_belongs_project import StagingEntryBelongsProjectMixin
@@ -272,6 +273,7 @@ class EmbeddedProjectService(
     PublishWorkspacePluginResultMixin,
     CreateRepresentationMixin,
     CommitManagedImportMixin,
+    BdtLayoutMixin,
     MaterializeRepresentationInputsMixin,
     RenameProjectMixin,
     StagingEntryBelongsProjectMixin,

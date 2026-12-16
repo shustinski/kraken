@@ -203,9 +203,30 @@ class CreateRepresentationMixin:
         mode: ImportMappingMode = ImportMappingMode.XY_FILENAME,
         regex: str | None = None,
         kind: RepresentationKind = RepresentationKind.IMAGE,
+        bdt_path: Path | str | None = None,
     ) -> ImportPlan:
         root = ensure_regular_directory(directory)
         suffixes = import_source_suffixes(kind)
+        bdt_mapping = None
+        if mode is ImportMappingMode.BDT:
+            from kraken_manager.domain.bdt import parse_bdt
+
+            if bdt_path is None or not str(bdt_path).strip():
+                raise ValueError("Файл раскладки BDT не указан")
+            document = parse_bdt(Path(bdt_path).read_bytes())
+            if not document.valid:
+                return ImportPlan(
+                    width=project.width,
+                    height=project.height,
+                    items=(),
+                    issues=tuple(
+                        ImportIssue("bdt_parse", f"Строка {error.line}: {error.message}", True)
+                        for error in document.errors
+                    ),
+                    total_bytes=0,
+                    missing_coordinates=0,
+                )
+            bdt_mapping = document.mapping()
         sources: list[ImportSource] = []
         ignored = 0
         for path in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
@@ -221,6 +242,7 @@ class CreateRepresentationMixin:
             sources=tuple(sources),
             mode=mode,
             regex=regex,
+            bdt=bdt_mapping,
         )
         label = (
             "vector files (CIF)"

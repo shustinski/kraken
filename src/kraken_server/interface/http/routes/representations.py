@@ -166,3 +166,26 @@ def register(ctx: HttpContext) -> None:
             payload,
             command_context(actor, idempotency_key, if_match, revision_required=True),
         )
+
+    @app.post(
+        f"{API_PREFIX}/projects/{{project_id}}/layers/{{layer_id}}/representations/{{representation_id}}/apply-stitching-layout"
+    )
+    async def apply_stitching_layout(
+        project_id: str,
+        layer_id: str,
+        representation_id: str,
+        payload: dict[str, Any],
+        actor: SessionPrincipal = Depends(shared_mutation_actor),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        if_match: str | None = Header(default=None, alias="If-Match"),
+    ) -> dict[str, Any]:
+        if not isinstance(payload.get("stitching_version_id"), str) or not payload["stitching_version_id"].strip():
+            raise ValidationError("A stitching file version is required")
+        if not isinstance(payload.get("dry_run", False), bool):
+            raise ValidationError("dry_run must be a boolean")
+        operation = getattr(backend, "apply_stitching_layout", None)
+        if operation is None:
+            raise HTTPException(status_code=503, detail="Применение раскладки BDT недоступно на сервере")
+        context = command_context(actor, idempotency_key, if_match, revision_required=True)
+        async with heavy_operations:
+            return await run_in_threadpool(operation, project_id, layer_id, representation_id, payload, context)

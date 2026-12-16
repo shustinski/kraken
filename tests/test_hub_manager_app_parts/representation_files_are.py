@@ -84,6 +84,7 @@ def test_representation_files_are_saved_without_blocking_qt(qapp, monkeypatch) -
             self.note = FieldStub("")
             self.active = FieldStub(True)
             self.source_directory = "C:/frames"
+            self.bdt_path = ""
 
         @staticmethod
         def exec():

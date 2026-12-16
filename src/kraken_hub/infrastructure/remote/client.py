@@ -99,6 +99,7 @@ from .parts.extract_review_archive import (
     RemoteAuth,
 )
 from .parts.remote_sync_client import RemoteSyncClient
+from .parts.apply_bdt_layout import ApplyBdtLayoutMixin
 from .parts.principal_server_payload import _principal_from_server_payload
 from .parts.remote_history_event import _RemoteHistoryEvent
 from .parts.analysis_runs import ServerAnalysisMixin
@@ -118,6 +119,7 @@ class RemoteServerProjectService(
     ListLayersMixin,
     RepresentationMixin,
     CreateRepresentationMixin,
+    ApplyBdtLayoutMixin,
     ChangeProjectRoleMixin,
     CreateArtifactSeriesMixin,
     AddManagedArtifactVersionMixin,

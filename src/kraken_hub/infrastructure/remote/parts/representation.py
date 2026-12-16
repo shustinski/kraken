@@ -32,14 +32,15 @@ class RepresentationMixin:
             raise RemoteServerError("Server returned an invalid layer file summary")
         return summary
 
-    def plan_import_directory(self, *, project, directory, mode=None, regex=None, kind=None):
+    def plan_import_directory(self, *, project, directory, mode=None, regex=None, kind=None, bdt_path=None):
         from kraken_manager.application.imports import ImportMappingMode, ImportPlan
         from kraken_manager.infrastructure.filesystem._codec import decode_model
 
         payload = self._call(
             "POST", f"/api/v1/projects/{project.id}/import-plan",
             payload={"directory": str(directory), "mode": (mode or ImportMappingMode.XY_FILENAME).value,
-                     "regex": regex, "kind": (kind or RepresentationKind.IMAGE).value},
+                     "regex": regex, "kind": (kind or RepresentationKind.IMAGE).value,
+                     **({} if not bdt_path else {"bdt_path": str(bdt_path)})},
         )
         return decode_model(ImportPlan, payload)
 

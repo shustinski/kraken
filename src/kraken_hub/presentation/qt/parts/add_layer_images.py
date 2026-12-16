@@ -69,7 +69,8 @@ class AddLayerImagesMixin:
             import_plan = self.service.plan_import_directory(
                 project=project,
                 directory=scan.working_directory,
-                mode=ImportMappingMode.ROW_MAJOR_SUFFIX,
+                mode=ImportMappingMode.BDT if dialog.bdt_path else ImportMappingMode.ROW_MAJOR_SUFFIX,
+                bdt_path=dialog.bdt_path or None,
                 kind=RepresentationKind.IMAGE,
             )
         except Exception as exc:

@@ -64,12 +64,13 @@ class _ScanThread(QThread):
 class _DirectoryField(QWidget):
     changed = pyqtSignal(str)
 
-    def __init__(self, *, title: str, object_name: str, parent=None) -> None:
+    def __init__(self, *, title: str, object_name: str, parent=None, file_filter: str = "", button_text: str = "Обзор…") -> None:
         super().__init__(parent)
         self.title = title
+        self.file_filter = file_filter
         self.edit = QLineEdit(self)
         self.edit.setObjectName(object_name)
-        self.button = QPushButton("Обзор…", self)
+        self.button = QPushButton(button_text, self)
         self.button.setObjectName(f"{object_name}Browse")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -79,6 +80,13 @@ class _DirectoryField(QWidget):
         self.edit.textChanged.connect(self.changed)
 
     def choose(self) -> None:
+        if self.file_filter:
+            filename, _ = QFileDialog.getOpenFileName(
+                self, self.title, self.edit.text().strip(), self.file_filter,
+            )
+            if filename:
+                self.edit.setText(filename)
+            return
         directory = QFileDialog.getExistingDirectory(
             self,
             self.title,
@@ -219,6 +227,25 @@ class LayerCreationDialog(QDialog):
         self.scan_button.clicked.connect(self.start_scan)
         self.disk_source.changed.connect(self._source_changed)
 
+        self.bdt_toggle = QCheckBox("Раскладка по файлу сшивки (BDT)", self.disk_tab)
+        self.bdt_toggle.setObjectName("layerBdtToggle")
+        self.bdt_toggle.setToolTip(
+            "Разместить кадры по координатам I,J из текстового файла раскладки сшивки (.bdt), "
+            "а не по номерам в именах файлов"
+        )
+        self.bdt_source = _DirectoryField(
+            title="Выберите файл раскладки BDT",
+            object_name="layerBdtSource",
+            parent=self.disk_tab,
+            file_filter="Файлы раскладки BDT (*.bdt);;Все файлы (*)",
+            button_text="Файл…",
+        )
+        self.bdt_source.setVisible(False)
+        layout.addWidget(self.bdt_toggle)
+        layout.addWidget(self.bdt_source)
+        self.bdt_toggle.toggled.connect(self.bdt_source.setVisible)
+        self.bdt_source.changed.connect(self._sync_validity)
+
         detection = QGroupBox("Обнаружено", self.disk_tab)
         detection_form = QFormLayout(detection)
         self.working_directory_label = QLabel("—", detection)
@@ -336,6 +363,13 @@ class LayerCreationDialog(QDialog):
     def layer_type(self) -> LayerType:
         return LayerType(str(self.type_combo.currentData()))
 
+    @property
+    def bdt_path(self) -> str:
+        """Selected BDT stitch-layout file on the disk tab; empty when not requested."""
+        if self.mode != "disk" or not self.bdt_toggle.isChecked():
+            return ""
+        return self.bdt_source.text()
+
     def conversion_settings(self) -> ImageConversionSettings:
         return ImageConversionSettings(
             target_format="jpg" if self.jpg_radio.isChecked() else "png",
@@ -451,7 +485,7 @@ class LayerCreationDialog(QDialog):
             except WorkspaceValidationError as exc:
                 self.validation_label.setText(str(exc))
         source_ready = (
-            bool(self.scan_result and self.scan_result.ready)
+            bool(self.scan_result and self.scan_result.ready and not (self.bdt_toggle.isChecked() and not self.bdt_source.text()))
             if self.mode == "disk"
             else bool(self.manual_images.text())
         )
@@ -473,6 +507,9 @@ class LayerCreationDialog(QDialog):
             return
         if self.mode == "disk" and not (self.scan_result and self.scan_result.ready):
             self.validation_label.setText("Сначала выполните успешное сканирование источника.")
+            return
+        if self.mode == "disk" and self.bdt_toggle.isChecked() and not self.bdt_source.text():
+            self.validation_label.setText("Укажите файл раскладки BDT или снимите отметку.")
             return
         if self.mode == "manual" and not self.manual_images.text():
             self.validation_label.setText("Укажите папку изображений.")

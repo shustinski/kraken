@@ -37,6 +37,7 @@ from contour.graphics.tool_mode_logic import (
 from contour.graphics.tools import BrushMode, DeleteVertexMode, EditorTool, PolygonCreateMode
 
 from contour.graphics.editor_view_parts.module_state import (
+    _PYRAMID_FRAME_FOLLOW_MS,
     _PYRAMID_VISIBLE_UPDATE_MS,
     _WHEEL_ZOOM_COALESCE_MS,
     _ZOOM_ANIMATION_FRAME_MS,
@@ -149,6 +150,10 @@ class ConstructionMixin:
         self._pyramid_visible_timer.setSingleShot(True)
         self._pyramid_visible_timer.setInterval(_PYRAMID_VISIBLE_UPDATE_MS)
         self._pyramid_visible_timer.timeout.connect(self._refresh_pyramid_visible_frames)
+        self._pyramid_frame_follow_timer = QTimer(self)
+        self._pyramid_frame_follow_timer.setSingleShot(True)
+        self._pyramid_frame_follow_timer.setInterval(_PYRAMID_FRAME_FOLLOW_MS)
+        self._pyramid_frame_follow_timer.timeout.connect(self._on_pyramid_frame_follow_timeout)
         self._gradient_field_x = None
         self._gradient_field_y = None
         self._gradient_field_peak = 0.0

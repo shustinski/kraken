@@ -186,7 +186,8 @@ def register(ctx: HttpContext) -> None:
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
         if_match: str | None = Header(default=None, alias="If-Match"),
     ) -> dict[str, Any]:
-        reason = str((payload or {}).get("reason") or "")
+        raw_reason = (payload or {}).get("reason")
+        reason = raw_reason if isinstance(raw_reason, str) else ""
         return backend.archive_layer(
             project_id,
             layer_id,

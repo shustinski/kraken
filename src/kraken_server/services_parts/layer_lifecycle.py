@@ -110,7 +110,7 @@ class LayerLifecycleMixin:
                 layer["state"] = "archived"
             elif operation == "restore":
                 if layer["state"] != "archived":
-                    raise ConflictError("Layer is not archived")
+                    raise ConflictError("Layer is already active")
                 layer["state"] = "active"
             layer["revision"] += 1
             snapshot = dict(layer)

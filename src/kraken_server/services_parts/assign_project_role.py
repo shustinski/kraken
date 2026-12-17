@@ -79,6 +79,10 @@ class AssignProjectRoleMixin(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     def archive_layer(
+        self, project_id: str, layer_id: str, context: CommandContext, *, reason: str = ""
+    ) -> dict[str, Any]: ...
+
+    def restore_layer(
         self, project_id: str, layer_id: str, context: CommandContext
     ) -> dict[str, Any]: ...
 

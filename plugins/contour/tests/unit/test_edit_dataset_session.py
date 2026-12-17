@@ -9,8 +9,10 @@ its ``manifest/frames.json``.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
@@ -194,6 +196,25 @@ def test_composition_lists_every_frame_input_with_coordinates(tmp_path) -> None:
 
 def test_streamed_edit_session_binds_pinned_cifs_to_their_frames(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("KRAKEN_ASSET_TOKEN", "secret")
+
+    payloads = {
+        "inputs/a.png": b"image-a",
+        "inputs/b.png": b"image-b",
+        "inputs/vectors/a.cif": CIF,
+        "inputs/vectors/b.cif": CIF,
+    }
+
+    class _StubAssetSource:
+        def __init__(self, *, base_url, job_id, inputs, token):
+            self.inputs = inputs
+
+        @contextmanager
+        def open(self, relative_path, *, profile=None):
+            yield io.BytesIO(payloads[relative_path])
+
+    # Loading an edit session unpacks the composition through the asset stream;
+    # the stub keeps this binding test offline like before.
+    monkeypatch.setattr("contour.kraken_bridge.ServerAssetSource", _StubAssetSource)
     root = tmp_path
     manifest = _manifest(edit_of=EDIT_OF)
     parameters = dict(manifest.parameters)
@@ -429,3 +450,190 @@ def test_case_mismatched_exported_stem_still_matches_its_frame(tmp_path) -> None
     with ZipFile(session.output_directory / "dataset.zip") as archive:
         composition = _composition(archive)
     assert composition["items"] == [{"frame_id": "frame-a", "image": "images/a.png", "cif": "cif/a.cif"}]
+
+
+# --- C1: an edit session republishes the whole edited composition --------------
+
+THREE = ("a", "b", "c")
+IMAGE_BYTES = {"a": b"image-a", "b": b"image-b", "c": b"image-c"}
+
+
+def _three_member_manifest() -> PluginJobManifest:
+    inputs: list[PluginFrameInput] = []
+    vectors: list[dict[str, str]] = []
+    for index, stem in enumerate(THREE, start=1):
+        inputs.append(
+            PluginFrameInput(
+                frame_id=f"frame-{stem}",
+                x=index,
+                y=1,
+                artifact_version_id=f"version-{stem}",
+                media_type="image/png",
+                relative_path=f"inputs/{stem}.png",
+                sha256=hashlib.sha256(IMAGE_BYTES[stem]).hexdigest(),
+            )
+        )
+        vectors.append(
+            {
+                "frame_id": f"frame-{stem}",
+                "artifact_version_id": f"cif-version-{stem}",
+                "sha256": hashlib.sha256(CIF).hexdigest(),
+                "relative_path": f"inputs/vectors/{stem}.cif",
+            }
+        )
+    return PluginJobManifest(
+        job_id="edit-job",
+        operation="frames.dataset.prepare.v1",
+        project_id="project",
+        layer_id="layer",
+        actor_id="actor",
+        target_representation_id="target",
+        inputs=tuple(inputs),
+        parameters={"vector_inputs": vectors, "edit_of": EDIT_OF},
+    )
+
+
+def _stage_three(root: Path) -> None:
+    (root / "inputs" / "vectors").mkdir(parents=True)
+    for stem in THREE:
+        (root / "inputs" / f"{stem}.png").write_bytes(IMAGE_BYTES[stem])
+        (root / "inputs" / "vectors" / f"{stem}.cif").write_bytes(CIF)
+
+
+def _load_edit_session(root: Path) -> ContourKrakenSession:
+    job = root / "job.json"
+    job.write_text(_three_member_manifest().to_json(), encoding="utf-8")
+    return ContourKrakenSession.load(
+        job_manifest=job, result_manifest=root / "result.json", staging_root=root
+    )
+
+
+def _edit_member(session: ContourKrakenSession, stem: str) -> None:
+    # What dataset-mode persistence writes when the user edits one frame.
+    (session.output_directory / "images" / f"{stem}.png").write_bytes(b"redrawn-" + stem.encode())
+    (session.output_directory / "cif" / f"{stem}.cif").write_bytes(b"edited " + stem.encode() + b" cif\n")
+
+
+def test_edit_session_load_unpacks_the_edited_version(tmp_path) -> None:
+    _stage_three(tmp_path)
+    session = _load_edit_session(tmp_path)
+
+    for stem in THREE:
+        assert (session.output_directory / "images" / f"{stem}.png").read_bytes() == IMAGE_BYTES[stem]
+        assert (session.output_directory / "cif" / f"{stem}.cif").read_bytes() == CIF
+
+
+def test_seed_keeps_files_written_by_an_interrupted_run(tmp_path) -> None:
+    _stage_three(tmp_path)
+    images = tmp_path / "outputs" / "images"
+    images.mkdir(parents=True)
+    (images / "a.png").write_bytes(b"earlier-redraw")
+
+    session = _load_edit_session(tmp_path)
+
+    assert (session.output_directory / "images" / "a.png").read_bytes() == b"earlier-redraw"
+    assert (session.output_directory / "images" / "b.png").read_bytes() == IMAGE_BYTES["b"]
+
+
+def test_republish_after_editing_one_of_three_keeps_every_untouched_member(tmp_path) -> None:
+    _stage_three(tmp_path)
+    session = _load_edit_session(tmp_path)
+    _edit_member(session, "b")
+
+    session._dataset_result()
+
+    with ZipFile(session.output_directory / "dataset.zip") as archive:
+        assert set(archive.namelist()) == {
+            *(f"images/{stem}.png" for stem in THREE),
+            *(f"cif/{stem}.cif" for stem in THREE),
+            "manifest/frames.json",
+        }
+        # Untouched members are byte-identical to the edited version's files.
+        assert archive.read("images/a.png") == IMAGE_BYTES["a"]
+        assert archive.read("images/c.png") == IMAGE_BYTES["c"]
+        assert archive.read("cif/a.cif") == CIF
+        assert archive.read("cif/c.cif") == CIF
+        assert archive.read("images/b.png") == b"redrawn-b"
+        composition = _composition(archive)
+    assert composition["items"] == [
+        {"frame_id": f"frame-{stem}", "image": f"images/{stem}.png", "cif": f"cif/{stem}.cif"}
+        for stem in THREE
+    ]
+
+
+def test_republish_after_removing_one_of_three_publishes_the_remaining_two(tmp_path) -> None:
+    _stage_three(tmp_path)
+    session = _load_edit_session(tmp_path)
+    _edit_member(session, "b")
+    session.drop_dataset_member("c")
+
+    session._dataset_result()
+
+    with ZipFile(session.output_directory / "dataset.zip") as archive:
+        assert set(archive.namelist()) == {
+            "images/a.png",
+            "images/b.png",
+            "cif/a.cif",
+            "cif/b.cif",
+            "manifest/frames.json",
+        }
+        composition = _composition(archive)
+    assert composition["items"] == [
+        {"frame_id": "frame-a", "image": "images/a.png", "cif": "cif/a.cif"},
+        {"frame_id": "frame-b", "image": "images/b.png", "cif": "cif/b.cif"},
+    ]
+
+
+def test_edit_session_seeds_streamed_members_from_the_server(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("KRAKEN_ASSET_TOKEN", "secret")
+    payloads = {
+        "inputs/a.png": b"stream-a",
+        "inputs/b.png": b"stream-b",
+        "inputs/vectors/a.cif": CIF,
+        "inputs/vectors/b.cif": CIF,
+    }
+
+    class _StubAssetSource:
+        def __init__(self, *, base_url, job_id, inputs, token):
+            self.inputs = inputs
+
+        @contextmanager
+        def open(self, relative_path, *, profile=None):
+            yield io.BytesIO(payloads[relative_path])
+
+    monkeypatch.setattr("contour.kraken_bridge.ServerAssetSource", _StubAssetSource)
+    manifest = _manifest(edit_of=EDIT_OF)
+    parameters = dict(manifest.parameters)
+    parameters["input_transport"] = "server"
+    parameters["server_url"] = "http://kraken.invalid"
+    streamed = PluginJobManifest(
+        job_id=manifest.job_id,
+        operation=manifest.operation,
+        project_id=manifest.project_id,
+        layer_id=manifest.layer_id,
+        actor_id=manifest.actor_id,
+        target_representation_id=manifest.target_representation_id,
+        inputs=manifest.inputs,
+        parameters=parameters,
+    )
+    job = tmp_path / "job.json"
+    job.write_text(streamed.to_json(), encoding="utf-8")
+
+    session = ContourKrakenSession.load(
+        job_manifest=job, result_manifest=tmp_path / "result.json", staging_root=tmp_path
+    )
+
+    # Nothing was staged on disk: the seeds came through the authenticated stream.
+    assert (session.output_directory / "images" / "a.png").read_bytes() == b"stream-a"
+    assert (session.output_directory / "images" / "b.png").read_bytes() == b"stream-b"
+    assert (session.output_directory / "cif" / "a.cif").read_bytes() == CIF
+    assert (session.output_directory / "cif" / "b.cif").read_bytes() == CIF
+
+
+def test_closing_an_edit_session_without_returning_publishes_nothing(tmp_path) -> None:
+    _stage_three(tmp_path)
+    session = _load_edit_session(tmp_path)
+    _edit_member(session, "b")
+
+    assert session.publish_saved_results() is False
+    assert not session.result_manifest_path.exists()

@@ -1,5 +1,6 @@
 """persistent_services: submit plugin job."""
 from __future__ import annotations
+import logging
 from collections.abc import Mapping
 from typing import Any
 from pathlib import Path
@@ -37,12 +38,60 @@ from kraken_server.persistent_services_parts.layer_source_scan import (
 # the real schema, this descriptor only reads it at submit time.
 _DATASET_MEMBER = dataset_member_table(sa.MetaData())
 
+_LOGGER = logging.getLogger(__name__)
+
 
 class SubmitPluginJobMixin:
+    def _dataset_member_ids(self, version_id: str) -> set[str]:
+        with self.engine.connect() as connection:
+            return {
+                str(frame_id)
+                for frame_id in connection.execute(
+                    sa.select(_DATASET_MEMBER.c.frame_id).where(
+                        _DATASET_MEMBER.c.dataset_artifact_version_id == version_id
+                    )
+                ).scalars()
+            }
+
+    def _recover_dataset_membership(self, project, version) -> set[str]:
+        """Rebuild one dataset version's membership rows from its published archive.
+
+        Publications (or a pruned catalog) without ``dataset_member`` rows still
+        carry their composition in ``manifest/frames.json`` inside the version's
+        ZIP blob. Recovering it keeps old выборки editable; the known frames are
+        the project's whole deterministic grid because the original job inputs are
+        no longer at hand. A blob without a composition records nothing.
+        """
+        from kraken_server.dataset_members import record_dataset_members
+
+        blobs = getattr(getattr(self, "uow_factory", None), "blobs", None)
+        if blobs is None or version.blob is None:
+            return set()
+        known_frame_ids = {
+            str(project.frame_id_at(x, y))
+            for y in range(1, project.height + 1)
+            for x in range(1, project.width + 1)
+        }
+        try:
+            with blobs.open(version.blob) as stream:
+                record_dataset_members(self.engine, str(version.id), stream, known_frame_ids=known_frame_ids)
+        except Exception:
+            _LOGGER.warning(
+                "Failed to recover dataset membership from the archive of version %s",
+                version.id,
+                exc_info=True,
+            )
+            return set()
+        return self._dataset_member_ids(str(version.id))
+
     def _resolve_dataset_edit(self, project, layer_id, parameters: dict[str, Any]) -> set[str]:
         """Validate ``edit_of`` and return the member frame ids of the edited выборка.
 
-        Rewrites ``parameters["edit_of"]`` into the canonical
+        The edit always builds on the newest version of the dataset series: an
+        ``edit_of`` naming a superseded version is remapped to the newest one
+        (the same ``(created_at, id)`` rule as the matrix projection) so a stale
+        client cannot fork the history off an old parent. Rewrites
+        ``parameters["edit_of"]`` into the canonical
         ``{artifact_version_id, artifact_series_id}`` pair that the result import
         uses to publish the new version into the existing dataset series.
         """
@@ -66,20 +115,19 @@ class SubmitPluginJobMixin:
             or str(series.id) != series_id
         ):
             raise ConflictError("The edited dataset does not belong to this project layer")
+        series_versions = self.projections.list_artifact_versions_for_series((str(series_id),)).get(str(series_id), ())
+        dataset_versions = [item for item in series_versions if is_training_dataset_artifact(item)]
+        if dataset_versions:
+            version = max(dataset_versions, key=lambda item: (item.created_at, str(item.id)))
+        version_id = str(version.id)
         engine = getattr(self, "engine", None)
         if engine is None:
             raise ConflictError("Dataset membership catalog is not available")
-        with engine.connect() as connection:
-            members = {
-                str(frame_id)
-                for frame_id in connection.execute(
-                    sa.select(_DATASET_MEMBER.c.frame_id).where(
-                        _DATASET_MEMBER.c.dataset_artifact_version_id == version_id
-                    )
-                ).scalars()
-            }
+        members = self._dataset_member_ids(version_id)
         if not members:
-            raise ConflictError("Состав выборки неизвестна: она создана до появления редактирования")
+            members = self._recover_dataset_membership(project, version)
+        if not members:
+            raise ConflictError("Состав выборки неизвестен: она создана до появления редактирования")
         parameters["edit_of"] = {"artifact_version_id": version_id, "artifact_series_id": series_id}
         return members
 
@@ -138,11 +186,19 @@ class SubmitPluginJobMixin:
                 {str(series_id) for _coordinate, _frame_id, series_id in coordinate_series}
             )
             kept_coordinates = []
+            members_without_version = 0
             for coordinate, frame_id, series_id in coordinate_series:
                 if member_frames is not None and str(frame_id) not in member_frames:
                     continue
                 version = active_versions.get(str(series_id))
                 if version is None:
+                    if member_frames is not None:
+                        # An edited выборка must stay openable when one member lost
+                        # its active image version: the member is dropped (and so
+                        # leaves the republished composition) instead of failing
+                        # the whole submission with a generic missing-inputs error.
+                        members_without_version += 1
+                        continue
                     missing.append(f"({coordinate.x}, {coordinate.y})")
                     continue
                 suffix = "." + version.filename.rsplit(".", 1)[-1] if "." in version.filename else ".bin"
@@ -167,8 +223,13 @@ class SubmitPluginJobMixin:
                 # Editing runs over the published composition only: the selection
                 # shrinks to the member frames (deterministic (y, x) order) so the
                 # manifest still covers it exactly.
+                if members_without_version:
+                    _LOGGER.warning(
+                        "Dataset edit dropped %d member(s) without an active image version",
+                        members_without_version,
+                    )
                 if not inputs:
-                    raise ConflictError("Ни один кадр выборки не найден среди входных изображений слоя")
+                    raise ConflictError("В выборке не осталось доступных кадров")
                 selection = FrameSelectionV1(
                     row_ranges=tuple(
                         FrameRowRange(y=coordinate.y, x_start=coordinate.x, x_end=coordinate.x)

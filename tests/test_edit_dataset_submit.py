@@ -22,12 +22,13 @@ import pytest
 import sqlalchemy as sa
 
 from kraken_core.plugin_protocol import PluginFrameOutput, PluginResultManifest
+from kraken_manager.domain.artifacts import deterministic_frame_series_id
 from kraken_manager.domain.project import RepresentationKind
 from kraken_server.dataset_members import dataset_member_table
 from kraken_server.services import CommandContext
 from test_server_workspace_inputs_parts.desktop_job import _desktop_job
 
-NO_MEMBERS_TEXT = "Состав выборки неизвестна: она создана до появления редактирования"
+NO_MEMBERS_TEXT = "Состав выборки неизвестен: она создана до появления редактирования"
 
 CIF_BODY = "L M1; P 0 0 10 0 10 10 0 10; E;\n"
 
@@ -262,6 +263,120 @@ def test_edit_import_publishes_a_second_version_in_the_same_series(tmp_path, mon
     assert [entry["id"] for entry in cells[(1, 1)]["datasets"]] == [str(second["id"])]
     # A frame dropped by the edit stops reporting the выборка.
     assert "datasets" not in cells[(1, 2)]
+
+
+# --- resilient membership resolution (final fix wave) -------------------------
+
+
+def _deactivate_image(env, frame_id: str) -> None:
+    series_id = deterministic_frame_series_id(env.source.id, frame_id)
+    active = env.server.projections.get_active_artifact_version(series_id)
+    assert active is not None
+    env.server.projections.save_artifact_version(active, activate=False)
+
+
+def _commit_member_cifs(env, tmp_path):
+    vectors = env.local.create_representation(
+        principal=env.session.principal,
+        project=env.project,
+        layer=env.layer,
+        name="CIF — Исходные изображения",
+        kind=RepresentationKind.VECTOR,
+        source_image_representation_id=env.source.id,
+        idempotency_key="fix-vectors",
+    )
+    cif_dir = tmp_path / "member-cifs"
+    cif_dir.mkdir()
+    for name in ("1_1.cif", "1_2.cif"):
+        (cif_dir / name).write_text(CIF_BODY, encoding="utf-8")
+    env.local.commit_managed_import(
+        principal=env.session.principal,
+        project=env.project,
+        layer=env.layer,
+        representation=vectors,
+        plan=env.local.plan_import_directory(project=env.project, directory=cif_dir, kind=RepresentationKind.VECTOR),
+        idempotency_key="member-cifs",
+    )
+    return vectors
+
+
+def test_edit_submit_drops_members_that_lost_their_active_version(tmp_path, monkeypatch) -> None:
+    env = _published_dataset(tmp_path, monkeypatch, composition="all")
+    _deactivate_image(env, env.frame_ids[1])
+
+    created = _edit_submit(env)
+
+    manifest = _queued_manifest(env, created["id"])
+    # The surviving member keeps a deterministic single-frame job instead of a
+    # hard «Missing input artifact versions» failure for the whole выборка.
+    assert {item["frame_id"] for item in manifest["inputs"]} == {env.frame_ids[0]}
+    assert [(row["y"], row["x_start"], row["x_end"]) for row in manifest["selection"]["row_ranges"]] == [(1, 1, 1)]
+
+
+def test_edit_submit_reports_a_selection_without_available_frames(tmp_path, monkeypatch) -> None:
+    env = _published_dataset(tmp_path, monkeypatch, composition="all")
+    for frame_id in env.frame_ids:
+        _deactivate_image(env, frame_id)
+
+    with pytest.raises(RuntimeError, match=re.escape("В выборке не осталось доступных кадров")):
+        _edit_submit(env)
+
+
+def test_edit_of_an_older_version_uses_the_newest_membership(tmp_path, monkeypatch) -> None:
+    env = _published_dataset(tmp_path, monkeypatch, composition="subset")  # v1: only frame_a
+    first = env.version
+    vectors = _commit_member_cifs(env, tmp_path)
+    # v2 in the same series, published without a composition manifest; its
+    # catalog membership says the newest выборка holds only frame_b.
+    created = _edit_submit(env, parameters={"vector_representation_id": str(vectors.id)})
+    imported = _import_publication(env.server, created["id"], _dataset_zip(None), env.frame_ids[0])
+    second = imported["versions"][0]
+    table = dataset_member_table(sa.MetaData())
+    with env.server.engine.begin() as connection:
+        connection.execute(
+            sa.insert(table).values(
+                dataset_artifact_version_id=str(second["id"]),
+                frame_id=env.frame_ids[1],
+                created_at=datetime.now(UTC),
+            )
+        )
+
+    remapped = _edit_submit(
+        env, version=first, parameters={"vector_representation_id": str(vectors.id)}
+    )
+
+    manifest = _queued_manifest(env, remapped["id"])
+    # Inputs and pinned CIFs follow the newest version's membership, and the new
+    # publication will parent onto the newest version, not the stale target.
+    assert manifest["parameters"]["edit_of"] == {
+        "artifact_version_id": str(second["id"]),
+        "artifact_series_id": str(first["series_id"]),
+    }
+    assert {item["frame_id"] for item in manifest["inputs"]} == {env.frame_ids[1]}
+    assert [item["frame_id"] for item in manifest["parameters"]["vector_inputs"]] == [env.frame_ids[1]]
+
+
+def test_edit_recovers_membership_from_the_published_archive(tmp_path, monkeypatch) -> None:
+    env = _published_dataset(tmp_path, monkeypatch, composition="all")
+    table = dataset_member_table(sa.MetaData())
+    with env.server.engine.begin() as connection:
+        connection.execute(sa.delete(table))
+
+    created = _edit_submit(env)
+
+    # The catalog row loss is healed from the version blob's manifest/frames.json.
+    manifest = _queued_manifest(env, created["id"])
+    assert {item["frame_id"] for item in manifest["inputs"]} == set(env.frame_ids)
+    with env.server.engine.connect() as connection:
+        recovered = {
+            str(frame_id)
+            for frame_id in connection.execute(
+                sa.select(table.c.frame_id).where(
+                    table.c.dataset_artifact_version_id == str(env.version["id"])
+                )
+            ).scalars()
+        }
+    assert recovered == set(env.frame_ids)
 
 
 # --- controller / UI wiring -------------------------------------------------

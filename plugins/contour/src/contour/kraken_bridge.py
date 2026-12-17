@@ -120,18 +120,22 @@ def _resolve_relative_file(root: Path, relative_path: str) -> Path:
     return candidate
 
 
-def _atomic_write(path: Path, payload: str) -> None:
+def _atomic_write_bytes(path: Path, payload: bytes) -> None:
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     if temporary.exists() or temporary.is_symlink():
         raise KrakenBridgeError(f"Temporary result path already exists: {temporary.name}")
     try:
         with temporary.open("xb") as stream:
-            stream.write(payload.encode("utf-8"))
+            stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _atomic_write(path: Path, payload: str) -> None:
+    _atomic_write_bytes(path, payload.encode("utf-8"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,7 +249,7 @@ class ContourKrakenSession:
             if stream_transport
             else None
         )
-        return cls(
+        session = cls(
             manifest=manifest,
             staging_root=root,
             job_manifest_path=manifest_path,
@@ -255,6 +259,11 @@ class ContourKrakenSession:
             server_source=server_source,
             vector_paths=tuple(vector_paths),
         )
+        if session.is_dataset_edit:
+            # The edit session starts from the edited version's unpacked composition
+            # (spec: «Вход сессии редактирования: развёрнутые images/+cif/»).
+            session._seed_dataset_edit_outputs()
+        return session
 
     @property
     def is_dataset_edit(self) -> bool:
@@ -290,6 +299,41 @@ class ContourKrakenSession:
                 if path.is_file() and path.stem.casefold() == normalized:
                     path.unlink(missing_ok=True)
         self.excluded_stems.add(normalized)
+
+    def _member_bytes(self, relative_path: str) -> bytes:
+        """Authoritative bytes of one manifest input, checksum-verified in transit."""
+        if self.server_source is not None:
+            try:
+                with self.server_source.open(relative_path) as stream:
+                    return stream.read()
+            except Exception as exc:
+                raise KrakenBridgeError(f"Could not fetch the edited выборка member {relative_path}: {exc}") from exc
+        return _resolve_relative_file(self.staging_root, relative_path).read_bytes()
+
+    def _seed_dataset_edit_outputs(self) -> None:
+        """Unpack the edited выборка into ``outputs/images`` + ``outputs/cif``.
+
+        Persistence rewrites only frames the user edits, so an archive built from
+        the outputs alone would silently shrink the выборка to touched frames.
+        Seeding every member from the job's pinned image and CIF versions keeps
+        untouched members byte-identical to the edited version. Files an earlier
+        interrupted run already exported are never replaced: they hold edits.
+        """
+        images = self.output_directory / "images"
+        labels = self.output_directory / "cif"
+        images.mkdir(exist_ok=True)
+        labels.mkdir(exist_ok=True)
+        for item in self.manifest.inputs:
+            source = Path(item.relative_path)
+            # Same target naming as the dataset exporter (a suffixless source becomes PNG).
+            name = source.name if source.suffix else f"{source.stem}.png"
+            target = images / name
+            if not target.exists() and not target.is_symlink():
+                _atomic_write_bytes(target, self._member_bytes(item.relative_path))
+        for vector in self.manifest.parameters.get("vector_inputs", ()):
+            target = labels / f"{Path(vector['relative_path']).stem}.cif"
+            if not target.exists() and not target.is_symlink():
+                _atomic_write_bytes(target, self._member_bytes(str(vector["relative_path"])))
 
     def build_result(self) -> PluginResultManifest:
         if self.manifest.operation == "frames.dataset.prepare.v1":
@@ -446,6 +490,12 @@ class ContourKrakenSession:
         """
         path = self.result_manifest_path
         if path.exists() or path.is_symlink():
+            return False
+        if self.is_dataset_edit:
+            # An explicit «Вернуть результаты в Kraken» is the only publication
+            # point for an edit session: the seeded composition is the edited
+            # version itself, so closing without returning must roll the
+            # выборка back rather than republish it untouched.
             return False
         try:
             self.write_result()

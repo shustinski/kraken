@@ -47,5 +47,6 @@ set_output_directory
 set_pipeline
 set_source_filter
 set_ui_language
+setup_dataset_composition
 start_batch_processing
 stop_batch_processing

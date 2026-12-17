@@ -76,6 +76,7 @@ class FrameCellData:
     status: str = "empty"
     performer_color: str | None = None
     performer_initials: str = ""
+    datasets: tuple[Mapping[str, object], ...] = field(default=(), compare=False, repr=False)
     label: str = ""
     tooltip: str = ""
     thumbnail: QPixmap | None = field(default=None, compare=False, repr=False)

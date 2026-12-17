@@ -74,6 +74,7 @@ _PIPELINE_HISTORY_TYPES = (
 
 _OPERATION_TITLES = {
     "prepare_dataset": "Создание выборки",
+    "edit_dataset": "Изменение выборки",
     "frames.dataset.prepare.v1": "Создание выборки",
     "vectorize": "Векторизация изображений",
     "frames.vectorize.v1": "Векторизация изображений",

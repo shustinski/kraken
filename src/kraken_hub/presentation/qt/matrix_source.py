@@ -148,6 +148,7 @@ class KrakenMatrixDataSource:
             asset_source_key = str(cell.get("asset_source_key") or cell.get("asset_sha256") or "")
             version = str(cell.get("artifact_version_id") or payload.get("revision") or "")
             asset_revision = str(cell.get("asset_revision") or version)
+            datasets = tuple(dict(entry) for entry in (cell.get("datasets") or ()))
             tooltip = (
                 "Отсутствует требуемый файл"
                 if cell.get("missing")
@@ -156,6 +157,11 @@ class KrakenMatrixDataSource:
                     f"SHA-256: {artifact_sha256}\nВерсия: {version}"
                 )
             )
+            labels = "; ".join(
+                str(entry.get("label") or "").strip() for entry in datasets if str(entry.get("label") or "").strip()
+            )
+            if labels:
+                tooltip = f"{tooltip}\nВыборки: {labels}"
             items.append(
                 MatrixItem(
                     key=str(cell.get("frame_id") or f"{x}:{y}"),
@@ -188,6 +194,7 @@ class KrakenMatrixDataSource:
                         "modified_at": str(cell.get("modified_at") or ""),
                         "performer_color": str(cell.get("performer_color") or ""),
                         "performer_initials": str(cell.get("performer_initials") or ""),
+                        "datasets": datasets,
                         "review_status": str(cell.get("review_status") or "not_checked"),
                         "quality": cell.get("quality"),
                     },

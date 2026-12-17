@@ -140,6 +140,7 @@ def _retranslate_ui_section_1(self):
     self.save_current_button.setText(self._tr("save_current_button"))
     self.export_dataset_button.setText(self._tr("export_dataset_button"))
     self.dataset_mode_checkbox.setText(self._tr("dataset_mode_checkbox"))
+    self.dataset_composition_title_label.setText(self._tr("dataset_composition_title"))
     for widget, tooltip_key in (
         (self.image_list, "image_list"),
         (self.vector_list, "vector_list_sidebar"),

@@ -1,5 +1,6 @@
 """plugin_jobs: call."""
 from __future__ import annotations
+from collections.abc import Mapping
 from uuid import UUID, uuid5
 from kraken_manager.application.dto import (
     ImportPluginResultCommand,
@@ -11,8 +12,9 @@ from kraken_manager.domain.artifacts import (
     ArtifactSeries,
     ArtifactVersion,
     deterministic_frame_series_id,
+    is_training_dataset_artifact,
 )
-from kraken_manager.domain.common import ArtifactSeriesId, ArtifactVersionId
+from kraken_manager.domain.common import ArtifactSeriesId, ArtifactVersionId, validate_uuid
 from kraken_manager.domain.events import ActorSnapshot, EventEnvelope, ProgramSnapshot
 from kraken_manager.domain.identity import Permission
 from kraken_manager.domain.project import ProjectState, StructureState
@@ -142,6 +144,15 @@ class CallMixin:
             dataset_output = original.capability == "frames.dataset.prepare.v1"
             model_output = original.capability == "dataset.model.train.v1"
             aggregate_output = dataset_output or model_output
+            # Выборка editing: the submit validated an existing dataset target and
+            # pinned the publication into that dataset's artifact series, so one
+            # logical выборка keeps one series across jobs (no new pipeline block).
+            edit_of = original.parameters.get("edit_of") if dataset_output else None
+            edit_series_id = (
+                str(edit_of["artifact_series_id"])
+                if isinstance(edit_of, Mapping) and edit_of.get("artifact_series_id")
+                else ""
+            )
             complete_selection = len(manifest.results) == 1 if aggregate_output else result_frames == set(inputs_by_frame)
             is_partial = (
                 manifest.outcome is PluginResultOutcome.PARTIAL
@@ -223,7 +234,9 @@ class CallMixin:
                 if input_version is None or input_version.sha256 != input_item.sha256:
                     raise ConflictError("A snapshotted plugin input version is missing or damaged")
                 series_id = (
-                    ArtifactSeriesId(
+                    ArtifactSeriesId(edit_series_id)
+                    if edit_series_id
+                    else ArtifactSeriesId(
                         str(
                             uuid5(
                                 UUID(str(job.id)),
@@ -235,6 +248,25 @@ class CallMixin:
                     else deterministic_frame_series_id(target.id, result.frame_id)
                 )
                 series = uow.projections.get_artifact_series(series_id)
+                if edit_series_id:
+                    # The edited block must still be a dataset-role publication in
+                    # exactly this series; imports never open a foreign or new one.
+                    try:
+                        edited_id = validate_uuid(
+                            str(edit_of.get("artifact_version_id") or "") if edit_of else "",
+                            field="edit_of.artifact_version_id",
+                        )
+                    except ValueError as exc:
+                        raise ConflictError("The dataset edit target is malformed") from exc
+                    edited = uow.projections.get_artifact_version(ArtifactVersionId(edited_id))
+                    if (
+                        series is None
+                        or series.archived
+                        or edited is None
+                        or not is_training_dataset_artifact(edited)
+                        or str(edited.series_id) != edit_series_id
+                    ):
+                        raise ConflictError("The dataset edit no longer matches its published выборка")
                 # Domain validation guarantees a normalized relative POSIX
                 # manifest path; application code must not depend on pathlib.
                 filename = result.relative_path.rsplit("/", 1)[-1]

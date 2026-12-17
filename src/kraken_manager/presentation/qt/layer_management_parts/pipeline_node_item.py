@@ -188,6 +188,7 @@ class PipelineNodeItem(QGraphicsRectItem):
                 ),
                 "dataset": (
                     ("Выдать работу…", "issue_work"),
+                    ("Изменить выборку", "edit_dataset"),
                     ("Обучить модель в NeuralImage", "train"),
                     ("Обучить на выбранном ПК…", "pool_train"),
                 ),

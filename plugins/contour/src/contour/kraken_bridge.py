@@ -12,7 +12,7 @@ import json
 import logging
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
 
@@ -120,18 +120,33 @@ def _resolve_relative_file(root: Path, relative_path: str) -> Path:
     return candidate
 
 
-def _atomic_write(path: Path, payload: str) -> None:
+def _atomic_write_bytes(path: Path, payload: bytes) -> None:
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     if temporary.exists() or temporary.is_symlink():
         raise KrakenBridgeError(f"Temporary result path already exists: {temporary.name}")
     try:
         with temporary.open("xb") as stream:
-            stream.write(payload.encode("utf-8"))
+            stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _atomic_write(path: Path, payload: str) -> None:
+    _atomic_write_bytes(path, payload.encode("utf-8"))
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetCompositionMember:
+    """One frame of an edited dataset composition shown in the Contour panel."""
+
+    stem: str
+    frame_id: str
+    x: int
+    y: int
+    image_path: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +161,9 @@ class ContourKrakenSession:
     output_directory: Path
     server_source: ServerAssetSource | None = None
     vector_paths: tuple[Path, ...] = ()
+    # Image stems (casefolded) removed from an edited composition; they stay out
+    # of the exported archive and manifest even if the frames get re-exported.
+    excluded_stems: set[str] = field(default_factory=set)
 
     @classmethod
     def load(
@@ -231,7 +249,7 @@ class ContourKrakenSession:
             if stream_transport
             else None
         )
-        return cls(
+        session = cls(
             manifest=manifest,
             staging_root=root,
             job_manifest_path=manifest_path,
@@ -241,6 +259,81 @@ class ContourKrakenSession:
             server_source=server_source,
             vector_paths=tuple(vector_paths),
         )
+        if session.is_dataset_edit:
+            # The edit session starts from the edited version's unpacked composition
+            # (spec: «Вход сессии редактирования: развёрнутые images/+cif/»).
+            session._seed_dataset_edit_outputs()
+        return session
+
+    @property
+    def is_dataset_edit(self) -> bool:
+        """True when this dataset-prepare job edits a published dataset version."""
+        if self.manifest.operation != PluginOperation.PREPARE_DATASET.value:
+            return False
+        edit_of = self.manifest.parameters.get("edit_of")
+        return isinstance(edit_of, Mapping) and bool(edit_of.get("artifact_version_id"))
+
+    def composition_members(self) -> tuple[DatasetCompositionMember, ...]:
+        """Frames of the current composition: one row per job image input."""
+        return tuple(
+            DatasetCompositionMember(
+                stem=Path(item.relative_path).stem,
+                frame_id=item.frame_id,
+                x=item.x,
+                y=item.y,
+                image_path=str(source_path),
+            )
+            for item, source_path in zip(self.manifest.inputs, self.input_paths, strict=True)
+        )
+
+    def drop_dataset_member(self, stem: str) -> None:
+        """Remove a member from the export scope and delete its exported files."""
+
+        normalized = str(stem).strip().casefold()
+        if not normalized:
+            return
+        for directory, suffix in ((self.output_directory / "images", "*"), (self.output_directory / "cif", "*.cif")):
+            if not directory.is_dir():
+                continue
+            for path in directory.glob(suffix):
+                if path.is_file() and path.stem.casefold() == normalized:
+                    path.unlink(missing_ok=True)
+        self.excluded_stems.add(normalized)
+
+    def _member_bytes(self, relative_path: str) -> bytes:
+        """Authoritative bytes of one manifest input, checksum-verified in transit."""
+        if self.server_source is not None:
+            try:
+                with self.server_source.open(relative_path) as stream:
+                    return stream.read()
+            except Exception as exc:
+                raise KrakenBridgeError(f"Could not fetch the edited выборка member {relative_path}: {exc}") from exc
+        return _resolve_relative_file(self.staging_root, relative_path).read_bytes()
+
+    def _seed_dataset_edit_outputs(self) -> None:
+        """Unpack the edited выборка into ``outputs/images`` + ``outputs/cif``.
+
+        Persistence rewrites only frames the user edits, so an archive built from
+        the outputs alone would silently shrink the выборка to touched frames.
+        Seeding every member from the job's pinned image and CIF versions keeps
+        untouched members byte-identical to the edited version. Files an earlier
+        interrupted run already exported are never replaced: they hold edits.
+        """
+        images = self.output_directory / "images"
+        labels = self.output_directory / "cif"
+        images.mkdir(exist_ok=True)
+        labels.mkdir(exist_ok=True)
+        for item in self.manifest.inputs:
+            source = Path(item.relative_path)
+            # Same target naming as the dataset exporter (a suffixless source becomes PNG).
+            name = source.name if source.suffix else f"{source.stem}.png"
+            target = images / name
+            if not target.exists() and not target.is_symlink():
+                _atomic_write_bytes(target, self._member_bytes(item.relative_path))
+        for vector in self.manifest.parameters.get("vector_inputs", ()):
+            target = labels / f"{Path(vector['relative_path']).stem}.cif"
+            if not target.exists() and not target.is_symlink():
+                _atomic_write_bytes(target, self._member_bytes(str(vector["relative_path"])))
 
     def build_result(self) -> PluginResultManifest:
         if self.manifest.operation == "frames.dataset.prepare.v1":
@@ -287,6 +380,21 @@ class ContourKrakenSession:
             errors=errors,
         )
 
+    def _frame_ids_by_stem(self) -> dict[str, str]:
+        """Map input image/CIF stems to frame ids, the same pairing the session matrix uses."""
+        frame_ids = {Path(item.relative_path).stem.casefold(): item.frame_id for item in self.manifest.inputs}
+        for vector in self.manifest.parameters.get("vector_inputs", ()):
+            stem = Path(vector["relative_path"]).stem.casefold()
+            frame_id = vector["frame_id"]
+            mapped = frame_ids.get(stem)
+            if mapped is not None and mapped != frame_id:
+                raise KrakenBridgeError(
+                    f"CIF input disagrees with the image frame mapped to stem {stem!r}: "
+                    f"{frame_id!r} versus {mapped!r}"
+                )
+            frame_ids[stem] = frame_id
+        return frame_ids
+
     def _dataset_result(self) -> PluginResultManifest:
         archives = sorted(
             path
@@ -297,11 +405,29 @@ class ContourKrakenSession:
         labels = self.output_directory / "cif"
         # Sample folders are authoritative; a previous ZIP is only a snapshot.
         if images.exists() or labels.exists() or not archives:
-            from zipfile import ZIP_DEFLATED, ZipFile
+            from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
-            pairs = [(path, labels / f"{path.stem}.cif") for path in sorted(images.glob("*")) if path.is_file()]
-            if not pairs or any(not label.is_file() for _image, label in pairs):
+            excluded = self.excluded_stems
+            pairs = [
+                (path, labels / f"{path.stem}.cif")
+                for path in sorted(images.glob("*"))
+                if path.is_file() and path.stem.casefold() not in excluded
+            ]
+            if not pairs:
+                raise KrakenBridgeError("Выборка пуста: в составе выборки не осталось кадров")
+            if any(not label.is_file() for _image, label in pairs):
                 raise KrakenBridgeError("Export samples with images and CIF labels before returning the dataset")
+            frame_ids = self._frame_ids_by_stem()
+            # Unknown stems stay archived but cannot be attributed to a frame.
+            items = [
+                {
+                    "frame_id": frame_ids[image.stem.casefold()],
+                    "image": image.relative_to(self.output_directory).as_posix(),
+                    "cif": label.relative_to(self.output_directory).as_posix(),
+                }
+                for image, label in pairs
+                if image.stem.casefold() in frame_ids
+            ]
             archive = self.output_directory / "dataset.zip"
             temporary = self.output_directory / ".dataset.zip.tmp"
             try:
@@ -310,6 +436,13 @@ class ContourKrakenSession:
                         for path in (image, label):
                             _resolve_relative_file(self.staging_root, path.relative_to(self.staging_root).as_posix())
                             stream.write(path, path.relative_to(self.output_directory).as_posix())
+                    stream.writestr(
+                        "manifest/frames.json",
+                        json.dumps({"schema_version": 1, "items": items}, separators=(",", ":")),
+                        # Repetitive manifest rows make the zip-bomb heuristic
+                        # reject high-ratio deflate; the file stays stored.
+                        compress_type=ZIP_STORED,
+                    )
                 os.replace(temporary, archive)
             finally:
                 temporary.unlink(missing_ok=True)
@@ -357,6 +490,12 @@ class ContourKrakenSession:
         """
         path = self.result_manifest_path
         if path.exists() or path.is_symlink():
+            return False
+        if self.is_dataset_edit:
+            # An explicit «Вернуть результаты в Kraken» is the only publication
+            # point for an edit session: the seeded composition is the edited
+            # version itself, so closing without returning must roll the
+            # выборка back rather than republish it untouched.
             return False
         try:
             self.write_result()
@@ -433,8 +572,8 @@ class ContourKrakenSession:
         # Staging names contain coordinates, not unique numeric frame suffixes.
         # Always use the manifest identity, including for local Agent jobs.
         if self.input_paths:
-            from .infrastructure.image_source import AssetImageLoader
             from .infrastructure.cif_source import AssetCifLoader
+            from .infrastructure.image_source import AssetImageLoader
             from .infrastructure.settings_store import IMAGE_LIST_MODE_EXPLICIT
 
             widget = window._widget
@@ -497,6 +636,16 @@ class ContourKrakenSession:
                 )
             else:
                 widget.load_images([str(path) for path in self.input_paths], image_list_mode=IMAGE_LIST_MODE_EXPLICIT)
+        if self.is_dataset_edit and hasattr(window._widget, "setup_dataset_composition"):
+            widget = window._widget
+            checkbox = getattr(widget, "dataset_mode_checkbox", None)
+            if checkbox is not None and not checkbox.isChecked():
+                # Edits must keep persisting into the dataset copy so the
+                # re-exported archive contains them; the launch normally does
+                # this via --dataset-dir, this guards direct session attaches.
+                checkbox.setChecked(True)
+            widget._dataset_composition_remove_handler = self.drop_dataset_member
+            widget.setup_dataset_composition(self.composition_members())
         if hasattr(window._widget, "lock_paths_for_kraken"):
             # Results are always collected from the job's staging directory,
             # so none of the visible paths can change what Kraken receives.
@@ -831,6 +980,7 @@ def prepare_contour_launch(
 __all__ = [
     "ContourKrakenSession",
     "ContourWorkspaceSession",
+    "DatasetCompositionMember",
     "KrakenBridgeError",
     "prepare_contour_launch",
 ]

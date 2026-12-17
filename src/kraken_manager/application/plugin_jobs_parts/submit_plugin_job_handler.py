@@ -19,7 +19,7 @@ from kraken_manager.domain.artifacts import (
     deterministic_frame_series_id,
     is_training_dataset_artifact,
 )
-from kraken_manager.domain.common import PluginJobId, RepresentationId
+from kraken_manager.domain.common import ArtifactVersionId, PluginJobId, RepresentationId, validate_uuid
 from kraken_manager.domain.events import ActorSnapshot, EventEnvelope
 from kraken_manager.domain.identity import Permission
 from kraken_manager.domain.project import ProjectState, RepresentationKind, StructureState
@@ -221,6 +221,42 @@ class SubmitPluginJobHandler:
                 if not pinned:
                     raise ConflictError("No published CIF versions are available; accept the returned vector result first")
                 parameters["vector_inputs"] = pinned
+            edit_of = parameters.get("edit_of") if command.capability == "frames.dataset.prepare.v1" else None
+            if edit_of is not None:
+                # Editing a published выборка: the result must land in the edited
+                # dataset's artifact series, so the target is validated here and
+                # normalized for the result-import stage in the stored manifest.
+                if (
+                    not isinstance(edit_of, Mapping)
+                    or not edit_of.get("artifact_version_id")
+                    or not edit_of.get("artifact_series_id")
+                ):
+                    raise ConflictError("edit_of must name the dataset version and its artifact series")
+                try:
+                    edit_version_id = validate_uuid(
+                        str(edit_of["artifact_version_id"]), field="edit_of.artifact_version_id"
+                    )
+                    edit_series_id = validate_uuid(
+                        str(edit_of["artifact_series_id"]), field="edit_of.artifact_series_id"
+                    )
+                except ValueError as exc:
+                    raise ConflictError("edit_of must contain valid artifact identifiers") from exc
+                edited_version = uow.projections.get_artifact_version(ArtifactVersionId(edit_version_id))
+                if edited_version is None or not is_training_dataset_artifact(edited_version):
+                    raise ConflictError("edit_of must reference a published dataset version")
+                edited_series = uow.projections.get_artifact_series(edited_version.series_id)
+                if (
+                    edited_series is None
+                    or edited_series.archived
+                    or edited_series.project_id != project.id
+                    or edited_series.layer_id != layer.id
+                    or str(edited_series.id) != edit_series_id
+                ):
+                    raise ConflictError("The edited dataset does not belong to this project layer")
+                parameters["edit_of"] = {
+                    "artifact_version_id": edit_version_id,
+                    "artifact_series_id": edit_series_id,
+                }
             if "model_version_id" in parameters:
                 from kraken_manager.application.model_inputs import resolve_model_input
                 from kraken_manager.application.quality import QualityService

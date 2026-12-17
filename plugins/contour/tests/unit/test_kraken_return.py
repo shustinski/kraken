@@ -326,7 +326,7 @@ def test_dataset_archive_refreshes_changed_added_and_removed_samples(tmp_path):
     result = session.build_result()
     archive_path = session.output_directory / "dataset.zip"
     with ZipFile(archive_path) as archive:
-        assert set(archive.namelist()) == {"images/b.png", "cif/b.cif"}
+        assert set(archive.namelist()) == {"images/b.png", "cif/b.cif", "manifest/frames.json"}
     assert result.outputs[0].sha256 == hashlib.sha256(archive_path.read_bytes()).hexdigest()
 
 

@@ -287,6 +287,13 @@ class ContourKrakenSession:
             errors=errors,
         )
 
+    def _frame_ids_by_stem(self) -> dict[str, str]:
+        """Map input image/CIF stems to frame ids, the same pairing the session matrix uses."""
+        frame_ids = {Path(item.relative_path).stem.casefold(): str(item.frame_id) for item in self.manifest.inputs}
+        for vector in self.manifest.parameters.get("vector_inputs", ()):
+            frame_ids[Path(str(vector["relative_path"])).stem.casefold()] = str(vector["frame_id"])
+        return frame_ids
+
     def _dataset_result(self) -> PluginResultManifest:
         archives = sorted(
             path
@@ -302,6 +309,17 @@ class ContourKrakenSession:
             pairs = [(path, labels / f"{path.stem}.cif") for path in sorted(images.glob("*")) if path.is_file()]
             if not pairs or any(not label.is_file() for _image, label in pairs):
                 raise KrakenBridgeError("Export samples with images and CIF labels before returning the dataset")
+            frame_ids = self._frame_ids_by_stem()
+            # Unknown stems stay archived but cannot be attributed to a frame.
+            items = [
+                {
+                    "frame_id": frame_ids[image.stem.casefold()],
+                    "image": image.relative_to(self.output_directory).as_posix(),
+                    "cif": label.relative_to(self.output_directory).as_posix(),
+                }
+                for image, label in pairs
+                if image.stem.casefold() in frame_ids
+            ]
             archive = self.output_directory / "dataset.zip"
             temporary = self.output_directory / ".dataset.zip.tmp"
             try:
@@ -310,6 +328,10 @@ class ContourKrakenSession:
                         for path in (image, label):
                             _resolve_relative_file(self.staging_root, path.relative_to(self.staging_root).as_posix())
                             stream.write(path, path.relative_to(self.output_directory).as_posix())
+                    stream.writestr(
+                        "manifest/frames.json",
+                        json.dumps({"schema_version": 1, "items": items}, separators=(",", ":")),
+                    )
                 os.replace(temporary, archive)
             finally:
                 temporary.unlink(missing_ok=True)
@@ -433,8 +455,8 @@ class ContourKrakenSession:
         # Staging names contain coordinates, not unique numeric frame suffixes.
         # Always use the manifest identity, including for local Agent jobs.
         if self.input_paths:
-            from .infrastructure.image_source import AssetImageLoader
             from .infrastructure.cif_source import AssetCifLoader
+            from .infrastructure.image_source import AssetImageLoader
             from .infrastructure.settings_store import IMAGE_LIST_MODE_EXPLICIT
 
             widget = window._widget

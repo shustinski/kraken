@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QListWidgetItem
 import contour.application.frame_lod as frame_lod_module
 from contour.application.frame_lod import FixedGridFrameLayout, PyramidFrameStore
 from contour.graphics.editor_view import PolygonEditorView
+from contour.graphics.editor_view_parts import follow_pyramid_current_frame as follow_module
 from contour.ui.frame_matrix_view import FrameMatrixGraphicsView
 
 
@@ -311,3 +312,59 @@ def test_viewport_follow_dialog_flag_cleared_after_cancel(_qt_application) -> No
     view._pyramid_frame_follow_timer.stop()
     view._on_pyramid_frame_follow_timeout()
     assert emitted == [2]
+
+
+def test_viewport_follow_rearms_only_on_new_movement_after_cancel(_qt_application) -> None:
+    # Инвариант против «спамa» диалогов: после отмены таймер спит; новое движение
+    # вида (refresh) при прежнем кандидате снова вооружает его.
+    view, emitted = _pyramid_view_following(_qt_application)
+    view.set_frame_navigation_guard(lambda: False)
+    view._on_pyramid_frame_follow_timeout()
+    assert emitted == []
+    assert not view._pyramid_frame_follow_timer.isActive()
+    view._refresh_pyramid_visible_frames()
+    assert view._pyramid_frame_follow_timer.isActive()
+
+
+class _FakeButtonApp:
+    def __init__(self, buttons: Qt.MouseButton) -> None:
+        self._buttons = buttons
+
+    def mouseButtons(self) -> Qt.MouseButton:
+        return self._buttons
+
+
+def test_viewport_follow_ignores_buttons_held_outside_view(_qt_application, monkeypatch) -> None:
+    # Нажата кнопка, но курсор не над нашим вью (нажатие в боковой панели) — не откладываем.
+    view, emitted = _pyramid_view_following(_qt_application)
+    monkeypatch.setattr(follow_module, "QApplication", _FakeButtonApp(Qt.MouseButton.LeftButton))
+    monkeypatch.setattr(view.viewport(), "underMouse", lambda: False)
+    view._on_pyramid_frame_follow_timeout()
+    assert emitted == [2]
+    assert view.current_frame_id() == 2
+
+
+def test_viewport_follow_defers_while_button_held_over_view(_qt_application, monkeypatch) -> None:
+    view, emitted = _pyramid_view_following(_qt_application)
+    monkeypatch.setattr(follow_module, "QApplication", _FakeButtonApp(Qt.MouseButton.LeftButton))
+    monkeypatch.setattr(view.viewport(), "underMouse", lambda: True)
+    view._on_pyramid_frame_follow_timeout()
+    assert emitted == []
+    assert view.current_frame_id() == 0
+    assert view._pyramid_frame_follow_timer.isActive()
+
+
+def test_viewport_follow_stops_rearming_when_candidate_gone_while_held(_qt_application) -> None:
+    # Пока кнопка удерживается, тик без кандидата не должен оставлять вооружённый
+    # таймер — иначе бесконечный холостой опрос при долгом удержании.
+    view, emitted = _pyramid_view_following(_qt_application)
+    view._pointer_buttons_down = lambda: True
+    view._on_pyramid_frame_follow_timeout()
+    assert view._pyramid_frame_follow_timer.isActive()
+    view._pyramid_frame_follow_timer.stop()
+    # Вид вернулся на текущий кадр: кандидата нет — тик не перезаряжается.
+    view.centerOn(QPointF(32.0, 24.0))
+    _qt_application.processEvents()
+    view._on_pyramid_frame_follow_timeout()
+    assert emitted == []
+    assert not view._pyramid_frame_follow_timer.isActive()

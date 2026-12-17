@@ -181,3 +181,101 @@ def test_frame_matrix_keeps_thumbnails_when_store_instance_is_unchanged(
     view.setPyramidFrameStore(store)
 
     assert view._pyramid_generation == generation
+
+
+def _grid_layout() -> FixedGridFrameLayout:
+    return FixedGridFrameLayout(frame_count=12, columns=4, frame_store=FakePyramidStore(), gap=4)
+
+
+def test_follow_candidate_prefers_frame_covering_viewport_better() -> None:
+    # Кадр 0 (x 0..64) виден на 24 px, кадр 1 (x 68..132) — целиком (в 2,7 раза больше).
+    assert _grid_layout().follow_candidate_frame_id(QRectF(40.0, 0.0, 100.0, 48.0), 0, 0) == 1
+
+
+def test_follow_candidate_keeps_current_when_advantage_below_ten_percent() -> None:
+    # Кадр 0 виден на 60 px (2880 px²), кадр 1 целиком (3072 px²) — запас всего ~6,7%.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(4.0, 0.0, 136.0, 48.0), 0, 0) is None
+
+
+def test_follow_candidate_switches_when_advantage_above_ten_percent() -> None:
+    # Кадр 0 виден на 50 px (2400 px²), кадр 1 целиком (3072 px²) — запас ~28%.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(14.0, 0.0, 126.0, 48.0), 0, 0) == 1
+
+
+def test_follow_candidate_keeps_current_on_area_tie() -> None:
+    # Кадры 1 и 2 видны целиком одинаково; текущий — 1.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(68.0, 0.0, 132.0, 48.0), 0, 1) is None
+
+
+def test_follow_candidate_breaks_area_ties_toward_viewport_center() -> None:
+    # Кадры 1,2,3 целиком; центр вьюпорта x=168 совпадает с центром кадра 2.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(68.0, 0.0, 200.0, 48.0), 0, 0) == 2
+
+
+def test_follow_candidate_returns_none_when_viewport_in_gap() -> None:
+    # Щель x 200..204 между кадрами 2 и 3.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(200.0, 0.0, 4.0, 48.0), 0, 0) is None
+
+
+def _pyramid_view_following(_qt_application):
+    """Вью 200x160 с пирамидой 4x3 (шаг 68x52); видна область вокруг кадра 2, текущий — 0.
+
+    centerOn(168, 24): вьюпорт x 68..268, y -56..104 — кадры 1,2,3,5,6,7 целиком
+    равной площади; центр вьюпорта совпадает с центром кадра 2.
+    """
+    view = PolygonEditorView()
+    store = FakePyramidStore()
+    view.set_pyramid_frame_store(store, frame_count=store.frame_count(), columns=4, enabled=True)
+    view.resize(200, 160)
+    view.show()
+    _qt_application.processEvents()
+    view.set_current_frame_id(0, center=False, emit_signal=False)
+    emitted: list[object] = []
+    view.frameNavigationRequested.connect(emitted.append)
+    view.centerOn(QPointF(168.0, 24.0))
+    _qt_application.processEvents()
+    view._refresh_pyramid_visible_frames()
+    assert view._pyramid_frame_follow_timer.isActive()
+    view._pyramid_frame_follow_timer.stop()
+    return view, emitted
+
+
+def test_viewport_follow_switches_to_dominant_frame_after_settle(_qt_application) -> None:
+    view, emitted = _pyramid_view_following(_qt_application)
+    view._on_pyramid_frame_follow_timeout()
+    assert emitted == [2]
+    assert view.current_frame_id() == 2
+    assert not view._pyramid_frame_follow_timer.isActive()
+
+
+def test_viewport_follow_respects_navigation_guard_cancel(_qt_application) -> None:
+    view, emitted = _pyramid_view_following(_qt_application)
+    view.set_frame_navigation_guard(lambda: False)
+    view._on_pyramid_frame_follow_timeout()
+    assert emitted == []
+    assert view.current_frame_id() == 0
+    assert not view._pyramid_frame_follow_timer.isActive()
+
+
+def test_viewport_follow_defers_while_pointer_buttons_down(_qt_application) -> None:
+    view, emitted = _pyramid_view_following(_qt_application)
+    view._pointer_buttons_down = lambda: True
+    view._on_pyramid_frame_follow_timeout()
+    assert emitted == []
+    assert view.current_frame_id() == 0
+    assert view._pyramid_frame_follow_timer.isActive()
+
+
+def test_viewport_follow_stays_when_current_frame_dominates(_qt_application) -> None:
+    # centerOn(32, 24): кадр 0 целиком, кадр 1 целиком (равная площадь) — переключения нет.
+    view = PolygonEditorView()
+    store = FakePyramidStore()
+    view.set_pyramid_frame_store(store, frame_count=store.frame_count(), columns=4, enabled=True)
+    view.resize(200, 160)
+    view.show()
+    _qt_application.processEvents()
+    view.set_current_frame_id(0, center=False, emit_signal=False)
+    view.centerOn(QPointF(32.0, 24.0))
+    _qt_application.processEvents()
+    view._refresh_pyramid_visible_frames()
+    assert not view._pyramid_frame_follow_timer.isActive()

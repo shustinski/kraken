@@ -72,6 +72,7 @@ class RefreshPyramidVisibleFramesMixin:
             self._ensure_pyramid_frame_item(frame_id)
         self._update_pyramid_selection_rect()
         self.editorViewportChanged.emit(viewport_rect)
+        self._schedule_pyramid_frame_follow(viewport_rect)
 
     def _ensure_pyramid_frame_item(self, frame_id: int) -> None:
         layout = self._pyramid_layout

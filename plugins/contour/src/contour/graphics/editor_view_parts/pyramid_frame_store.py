@@ -80,6 +80,7 @@ class PyramidFrameStoreMixin:
     ) -> None:
         """Enable a virtualized multi-frame pyramid display when a store is available."""
 
+        self._pyramid_frame_follow_timer.stop()
         self._clear_pyramid_items()
         self._pyramid_generation += 1
         self._pyramid_store = store

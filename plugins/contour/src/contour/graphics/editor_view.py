@@ -114,6 +114,7 @@ from .editor_view_parts.tool import ToolMixin
 from .editor_view_parts.polygons import PolygonsMixin
 from .editor_view_parts.pyramid_frame_store import PyramidFrameStoreMixin
 from .editor_view_parts.refresh_pyramid_visible_frames import RefreshPyramidVisibleFramesMixin
+from .editor_view_parts.follow_pyramid_current_frame import FollowPyramidCurrentFrameMixin
 from .editor_view_parts.polygon_overlay_hide_hold import PolygonOverlayHideHoldMixin
 from .editor_view_parts.wheel_event import WheelEventMixin
 from .editor_view_parts.mouse_press_event import MousePressEventMixin
@@ -133,6 +134,7 @@ class PolygonEditorView(
     PolygonsMixin,
     PyramidFrameStoreMixin,
     RefreshPyramidVisibleFramesMixin,
+    FollowPyramidCurrentFrameMixin,
     PolygonOverlayHideHoldMixin,
     WheelEventMixin,
     MousePressEventMixin,

@@ -27,4 +27,6 @@ _OPENGL_DISABLED_PLATFORMS = {"offscreen", "minimal"}
 
 _PYRAMID_VISIBLE_UPDATE_MS = config_int("editor", "pyramid_visible_update_ms", 24, minimum=1)
 
+_PYRAMID_FRAME_FOLLOW_MS = config_int("editor", "pyramid_frame_follow_ms", 250, minimum=0)
+
 _PYRAMID_CACHE_LIMIT = config_int("editor", "pyramid_cache_limit", 192, minimum=1)

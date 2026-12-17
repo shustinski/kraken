@@ -485,7 +485,7 @@
     "topology_group_title": "Hierarchy and holes",
     "unsaved_vectors_dialog_text": "Save changes?",
     "unsaved_vectors_dialog_title": "Unsaved changes",
-    "vector_save_no_target_log": "No dataset directory or linked CIF available to save edits for the current frame.",
+    "vector_save_no_target_log": "Nothing to save edits to: enable \"Dataset mode\" or select a linked CIF.",
     "vectors_persisted_transition_log": "Vector edits saved for frame {name}",
     "via_black_range_label": "Black range",
     "via_black_range_method": "Black range",

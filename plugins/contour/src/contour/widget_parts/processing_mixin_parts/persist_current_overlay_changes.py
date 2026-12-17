@@ -1,10 +1,11 @@
 """processing_mixin: persist current overlay changes."""
 from __future__ import annotations
+
 from typing import Any
+
 from contour.widget_parts._imports import (
     Path,
 )
-
 from contour.widget_parts.processing_mixin_parts.module_state import _LOGGER
 
 
@@ -41,9 +42,9 @@ class PersistCurrentOverlayChangesMixin:
         if not want_dataset and not can_cif:
             reason = self._tr(
                 "vector_save_no_target_log",
-                "Нет каталога набора данных или связанного CIF для сохранения правок текущего кадра."
+                "Правки некуда сохранять: включите «Режим выборки» или выберите связанный CIF."
                 if self._ui_language == "ru"
-                else "No dataset directory or linked CIF available to save edits for the current frame.",
+                else 'Nothing to save edits to: enable "Dataset mode" or select a linked CIF.',
             )
             self._last_vector_persist_error = reason
             self._append_log(reason)

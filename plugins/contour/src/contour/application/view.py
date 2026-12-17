@@ -602,6 +602,9 @@ class ContourMainView(QMainWindow):
     def set_dataset_directory(self, path: str) -> None:
         self._widget.set_dataset_directory(path)
 
+    def enable_dataset_mode(self) -> None:
+        self._widget.dataset_mode_checkbox.setChecked(True)
+
     def set_cif_directory(self, path: str) -> None:
         self._widget.set_cif_directory(path)
 

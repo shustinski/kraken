@@ -485,7 +485,7 @@
     "topology_group_title": "Иерархия и отверстия",
     "unsaved_vectors_dialog_text": "Сохранить изменения?",
     "unsaved_vectors_dialog_title": "Несохранённые изменения",
-    "vector_save_no_target_log": "Нет каталога набора данных или связанного CIF для сохранения правок текущего кадра.",
+    "vector_save_no_target_log": "Правки некуда сохранять: включите «Режим выборки» или выберите связанный CIF.",
     "vectors_persisted_transition_log": "Изменения векторов сохранены для кадра {name}",
     "via_black_range_label": "Диапазон чёрных",
     "via_black_range_method": "Диапазон черных",

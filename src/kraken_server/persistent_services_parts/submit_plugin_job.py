@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 from pathlib import Path
+import sqlalchemy as sa
 from kraken_manager.application.dto import (
     SubmitPluginJobCommand,
 )
@@ -12,17 +13,19 @@ from kraken_manager.application.errors import (
 from kraken_manager.application.errors import (
     NotFoundError as ApplicationNotFoundError,
 )
+from kraken_manager.domain.artifacts import deterministic_frame_series_id, is_training_dataset_artifact
 from kraken_manager.domain.common import (
     ArtifactVersionId,
     RepresentationId,
     validate_uuid,
 )
-from kraken_manager.domain.artifacts import deterministic_frame_series_id, is_training_dataset_artifact
+from kraken_manager.domain.layer_board import DATASET_PREPARE_CAPABILITY
 from kraken_manager.domain.selection import FrameRowRange, FrameSelectionV1
 from kraken_manager.domain.workflows import (
     PluginInputV1,
 )
 from kraken_manager.infrastructure.filesystem._codec import encode_model
+from kraken_server.dataset_members import dataset_member_table
 from kraken_server.services import CommandContext, ConflictError
 
 from kraken_server.persistent_services_parts.layer_source_scan import (
@@ -30,8 +33,56 @@ from kraken_server.persistent_services_parts.layer_source_scan import (
     _project_id,
 )
 
+# Membership catalog (see kraken_server.dataset_members); the Alembic revision owns
+# the real schema, this descriptor only reads it at submit time.
+_DATASET_MEMBER = dataset_member_table(sa.MetaData())
+
 
 class SubmitPluginJobMixin:
+    def _resolve_dataset_edit(self, project, layer_id, parameters: dict[str, Any]) -> set[str]:
+        """Validate ``edit_of`` and return the member frame ids of the edited выборка.
+
+        Rewrites ``parameters["edit_of"]`` into the canonical
+        ``{artifact_version_id, artifact_series_id}`` pair that the result import
+        uses to publish the new version into the existing dataset series.
+        """
+        raw = parameters.get("edit_of")
+        if not isinstance(raw, Mapping) or not raw.get("artifact_version_id") or not raw.get("artifact_series_id"):
+            raise ConflictError("edit_of must name the dataset version and its artifact series")
+        try:
+            version_id = validate_uuid(str(raw["artifact_version_id"]), field="edit_of.artifact_version_id")
+            series_id = validate_uuid(str(raw["artifact_series_id"]), field="edit_of.artifact_series_id")
+        except ValueError as exc:
+            raise ConflictError("edit_of must contain valid artifact identifiers") from exc
+        version = self.projections.get_artifact_version(ArtifactVersionId(version_id))
+        if version is None or not is_training_dataset_artifact(version):
+            raise ConflictError("edit_of must reference a published dataset version")
+        series = self.projections.get_artifact_series(version.series_id)
+        if (
+            series is None
+            or series.archived
+            or str(series.project_id) != str(project.id)
+            or str(series.layer_id) != str(layer_id)
+            or str(series.id) != series_id
+        ):
+            raise ConflictError("The edited dataset does not belong to this project layer")
+        engine = getattr(self, "engine", None)
+        if engine is None:
+            raise ConflictError("Dataset membership catalog is not available")
+        with engine.connect() as connection:
+            members = {
+                str(frame_id)
+                for frame_id in connection.execute(
+                    sa.select(_DATASET_MEMBER.c.frame_id).where(
+                        _DATASET_MEMBER.c.dataset_artifact_version_id == version_id
+                    )
+                ).scalars()
+            }
+        if not members:
+            raise ConflictError("Состав выборки неизвестна: она создана до появления редактирования")
+        parameters["edit_of"] = {"artifact_version_id": version_id, "artifact_series_id": series_id}
+        return members
+
     def submit_plugin_job(
         self,
         project_id: str,
@@ -69,6 +120,9 @@ class SubmitPluginJobMixin:
             input_media_types: dict[str, str] = {}
             raw_parameters = payload.get("parameters", {})
             parameters = dict(raw_parameters) if isinstance(raw_parameters, Mapping) else {}
+            member_frames: set[str] | None = None
+            if str(payload.get("capability", "")) == DATASET_PREPARE_CAPABILITY and "edit_of" in parameters:
+                member_frames = self._resolve_dataset_edit(project, layer_id, parameters)
             missing: list[str] = []
             coordinate_series = [
                 (coordinate, frame_id, deterministic_frame_series_id(source.id, frame_id))
@@ -83,7 +137,10 @@ class SubmitPluginJobMixin:
             active_versions = self.projections.list_active_artifact_versions(
                 {str(series_id) for _coordinate, _frame_id, series_id in coordinate_series}
             )
+            kept_coordinates = []
             for coordinate, frame_id, series_id in coordinate_series:
+                if member_frames is not None and str(frame_id) not in member_frames:
+                    continue
                 version = active_versions.get(str(series_id))
                 if version is None:
                     missing.append(f"({coordinate.x}, {coordinate.y})")
@@ -103,6 +160,19 @@ class SubmitPluginJobMixin:
                         external_uri=(
                             None if version.external is None else version.external.uri
                         ),
+                    )
+                )
+                kept_coordinates.append(coordinate)
+            if member_frames is not None:
+                # Editing runs over the published composition only: the selection
+                # shrinks to the member frames (deterministic (y, x) order) so the
+                # manifest still covers it exactly.
+                if not inputs:
+                    raise ConflictError("Ни один кадр выборки не найден среди входных изображений слоя")
+                selection = FrameSelectionV1(
+                    row_ranges=tuple(
+                        FrameRowRange(y=coordinate.y, x_start=coordinate.x, x_end=coordinate.x)
+                        for coordinate in kept_coordinates
                     )
                 )
             if str(payload.get("capability", "")) == "dataset.model.train.v1":

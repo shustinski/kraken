@@ -46,6 +46,10 @@ class SubmitPluginJobMixin:
         project = self.get_project(project_id)
         if project is None:
             raise ValueError("Project was not found")
+        if capability == "frames.dataset.prepare.v1" and parameters.get("edit_of") is not None:
+            # Composition editing resolves members from the server-side dataset
+            # membership catalog, which file-based local projects do not maintain.
+            raise ValueError("Изменение выборки доступно только в серверных проектах Kraken")
         projection = self._projection(project.id)
         source_id = RepresentationId(str(source_representation_id))
         target_id = RepresentationId(str(target_representation_id))

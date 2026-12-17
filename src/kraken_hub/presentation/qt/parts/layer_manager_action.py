@@ -1,5 +1,6 @@
 """manager_app: layer manager action."""
 from __future__ import annotations
+from collections.abc import Mapping
 from pathlib import Path
 from uuid import uuid4
 from kraken_core.external_model import ExternalModelLink
@@ -9,6 +10,19 @@ from kraken_manager.domain.project import RepresentationKind
 from kraken_manager.presentation.qt import (
     PipelineNode,
 )
+
+
+def _original_prepare_vector_id(node: PipelineNode) -> str:
+    """CIF representation the node's original prepare job pinned, when recorded."""
+    for event in node.property_events or ():
+        if str(getattr(event, "event_type", "")) != "PluginJobCreated":
+            continue
+        payload = getattr(event, "payload", None)
+        manifest = payload.get("manifest") if isinstance(payload, Mapping) else None
+        original = manifest.get("parameters") if isinstance(manifest, Mapping) else None
+        if isinstance(original, Mapping) and original.get("vector_representation_id"):
+            return str(original["vector_representation_id"])
+    return ""
 
 
 class LayerManagerActionMixin:
@@ -191,7 +205,7 @@ class LayerManagerActionMixin:
         distributed = action.startswith("pool_")
         if distributed:
             action = action.removeprefix("pool_")
-        plugin_id = "contour" if action in {"prepare_dataset", "vectorize"} else "neuralimage"
+        plugin_id = "contour" if action in {"prepare_dataset", "edit_dataset", "vectorize"} else "neuralimage"
         _plugin, capability, mode = self._action_requirement(action)
         parameters: dict[str, object] = {}
         if action == "train":
@@ -216,6 +230,23 @@ class LayerManagerActionMixin:
                 self._error("Выборка ещё не опубликована. Верните результат из Contour в Kraken.")
                 return
             parameters["dataset_version_id"] = str(versions[0])
+        editing_dataset = action == "edit_dataset"
+        if editing_dataset:
+            # Re-submit the выборка creation job with ``edit_of``: the job targets the
+            # same source layer block (lane), and the imported result becomes a new
+            # version of the edited выборка instead of a second block.
+            published = tuple(str(item) for item in _node.details.get("artifact_version_ids", ()) or ())
+            if not published:
+                self._error("Выборка ещё не опубликована. Верните результат из Contour в Kraken.")
+                return
+            dataset_version = self.service.artifact_version(self._project_id, published[-1])
+            if dataset_version is None or not str(getattr(dataset_version, "series_id", "") or ""):
+                self._error("Версия выборки больше не доступна. Обновите граф.")
+                return
+            parameters["edit_of"] = {
+                "artifact_version_id": published[-1],
+                "artifact_series_id": str(dataset_version.series_id),
+            }
         snapshot = self._pipeline_snapshot(self._project_id, _layer_id)
         source_representation_id = next(
             (
@@ -227,6 +258,11 @@ class LayerManagerActionMixin:
         )
         if action == "vectorize" and _node.kind in {"source", "binary"}:
             source_representation_id = str(_node.representation_id or source_representation_id)
+        if editing_dataset:
+            # Keep the CIF representation the original prepare job used, when it had one.
+            original_vector = _original_prepare_vector_id(_node)
+            if original_vector:
+                parameters["vector_representation_id"] = original_vector
         if source_representation_id:
             parameters["source_representation_id"] = source_representation_id
             if not self._ensure_agent_source_ready(

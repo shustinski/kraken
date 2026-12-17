@@ -84,6 +84,7 @@ class RunRemoteInteractiveJobMixin:
     def _action_requirement(action: str) -> tuple[str, str, str]:
         return {
             "prepare_dataset": ("contour", "frames.dataset.prepare.v1", "interactive"),
+            "edit_dataset": ("contour", "frames.dataset.prepare.v1", "interactive"),
             "vectorize": ("contour", "frames.vectorize.v1", "interactive"),
             "train": ("neuralimage", "dataset.model.train.v1", "interactive"),
             "recognize": ("neuralimage", "frames.binary-segment.v2", "headless"),

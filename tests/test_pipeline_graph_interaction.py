@@ -270,6 +270,43 @@ def test_cif_menu_offers_removal(qtbot, tmp_path, monkeypatch):
     assert observed == [("cif-id", "archive_representation")]
 
 
+def test_dataset_menu_offers_editing(qtbot, tmp_path, monkeypatch):
+    view, _ = graph(qtbot, tmp_path, [
+        PipelineNode("job:dataset", "Выборка Contour", "dataset", state="succeeded", details={"job_id": "job"}),
+    ])
+    observed = []
+    view.nodeActionRequested.connect(lambda node, action: observed.append((node.node_id, action)))
+
+    def choose(menu, _pos):
+        labels = [action.text() for action in menu.actions()]
+        assert "Изменить выборку" in labels
+        return next(action for action in menu.actions() if action.text() == "Изменить выборку")
+
+    monkeypatch.setattr(QMenu, "exec", choose)
+    view._items["job:dataset"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+    assert observed == [("job:dataset", "edit_dataset")]
+
+
+def test_dataset_edit_is_offered_only_for_dataset_nodes(qtbot, tmp_path, monkeypatch):
+    view, _ = graph(qtbot, tmp_path, [
+        PipelineNode("source", "Images", "source"),
+        PipelineNode("job", "Создание выборки", "job", details={"job_id": "job"}),
+        PipelineNode("cif", "CIF", "vector", representation_id="cif"),
+    ])
+
+    labels: list = []
+
+    def collect(menu, _pos):
+        labels.append([action.text() for action in menu.actions()])
+        return None
+
+    monkeypatch.setattr(QMenu, "exec", collect)
+    for node_id in ("source", "job", "cif"):
+        view._items[node_id].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+    assert all("Изменить выборку" not in shown for shown in labels)
+    assert len(labels) == 3
+
+
 def test_cif_removal_archives_representation_and_refreshes_board(monkeypatch):
     controller = ArchiveLayerRepresentationMixin()
     controller._project_id = "project"

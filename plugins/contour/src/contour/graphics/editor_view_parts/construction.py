@@ -154,6 +154,7 @@ class ConstructionMixin:
         self._pyramid_frame_follow_timer.setSingleShot(True)
         self._pyramid_frame_follow_timer.setInterval(_PYRAMID_FRAME_FOLLOW_MS)
         self._pyramid_frame_follow_timer.timeout.connect(self._on_pyramid_frame_follow_timeout)
+        self._pyramid_frame_follow_dialog_open = False
         self._gradient_field_x = None
         self._gradient_field_y = None
         self._gradient_field_peak = 0.0

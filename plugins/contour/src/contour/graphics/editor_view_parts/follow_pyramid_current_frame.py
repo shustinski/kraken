@@ -24,6 +24,10 @@ class FollowPyramidCurrentFrameMixin:
     def _on_pyramid_frame_follow_timeout(self) -> None:
         if not self.pyramid_mode_enabled():
             return
+        if self._pyramid_frame_follow_dialog_open:
+            # The save dialog runs a modal event loop and timers keep firing in it;
+            # ignore re-entrant ticks.  A further viewport change re-arms the timer.
+            return
         if self._pointer_buttons_down():
             # A pan gesture paused mid-drag: wait for the button release before switching.
             self._pyramid_frame_follow_timer.start()
@@ -36,7 +40,12 @@ class FollowPyramidCurrentFrameMixin:
         )
         if candidate is None or candidate == self._pyramid_current_frame_id:
             return
-        if not self._confirm_frame_navigation():
+        self._pyramid_frame_follow_dialog_open = True
+        try:
+            confirmed = self._confirm_frame_navigation()
+        finally:
+            self._pyramid_frame_follow_dialog_open = False
+        if not confirmed:
             return
         self.set_current_frame_id(candidate, center=False, emit_signal=True)
         self.frameNavigationRequested.emit(candidate)

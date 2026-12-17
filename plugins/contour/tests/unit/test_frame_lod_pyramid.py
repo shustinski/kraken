@@ -279,3 +279,35 @@ def test_viewport_follow_stays_when_current_frame_dominates(_qt_application) -> 
     _qt_application.processEvents()
     view._refresh_pyramid_visible_frames()
     assert not view._pyramid_frame_follow_timer.isActive()
+
+
+def test_viewport_follow_skips_while_guard_dialog_open(_qt_application) -> None:
+    # Таймер сработал внутри модального цикла первого диалога: вложенный вызов
+    # не должен показывать второй диалог и переключать кадр дважды.
+    view, emitted = _pyramid_view_following(_qt_application)
+    guard_calls: list[int] = []
+
+    def guard() -> bool:
+        guard_calls.append(1)
+        if len(guard_calls) == 1:
+            view._on_pyramid_frame_follow_timeout()  # имитация таймера внутри диалога
+        return True
+
+    view.set_frame_navigation_guard(guard)
+    view._on_pyramid_frame_follow_timeout()
+    assert len(guard_calls) == 1
+    assert emitted == [2]
+
+
+def test_viewport_follow_dialog_flag_cleared_after_cancel(_qt_application) -> None:
+    view, emitted = _pyramid_view_following(_qt_application)
+    view.set_frame_navigation_guard(lambda: False)
+    view._on_pyramid_frame_follow_timeout()
+    assert emitted == []
+    assert view._pyramid_frame_follow_dialog_open is False
+    # Новое движение вида после отмены снова вооружает переключение.
+    view.set_frame_navigation_guard(lambda: True)
+    view._refresh_pyramid_visible_frames()
+    view._pyramid_frame_follow_timer.stop()
+    view._on_pyramid_frame_follow_timeout()
+    assert emitted == [2]

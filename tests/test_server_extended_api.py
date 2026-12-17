@@ -196,3 +196,59 @@ def test_session_endpoint_returns_authenticated_principal() -> None:
     assert response.status_code == 200
     assert response.json()["principal_id"] == principal_id
     assert response.json()["provider"] == "gitlab"
+
+
+def test_layer_archive_reason_and_restore_round_trip() -> None:
+    client = TestClient(create_app(development=True))
+    authorization = {"Authorization": "Bearer developer"}
+    created = client.post(
+        "/api/v1/projects",
+        headers={**authorization, "Idempotency-Key": "project"},
+        json={"name": "Archive case", "width": 10, "height": 10, "orientation": "y_down"},
+    ).json()
+    project_id = created["project_id"]
+    layer = client.post(
+        f"/api/v1/projects/{project_id}/layers",
+        headers={**authorization, "Idempotency-Key": "layer", "If-Match": "0"},
+        json={"name": "Metal", "type": "metal", "order": 1},
+    ).json()
+    layer_id = layer["layer_id"]
+
+    archived = client.post(
+        f"/api/v1/projects/{project_id}/layers/{layer_id}/archive",
+        headers={**authorization, "Idempotency-Key": "archive", "If-Match": "0"},
+        json={"reason": "переработка"},
+    )
+    assert archived.status_code == 200
+    assert archived.json()["state"] == "archived"
+
+    visible = client.get(f"/api/v1/projects/{project_id}/layers", headers=authorization).json()["items"]
+    assert layer_id not in {item["layer_id"] for item in visible}
+
+    history = client.get(
+        f"/api/v1/projects/{project_id}/history",
+        headers=authorization,
+        params={"event_type": "LayerArchived"},
+    ).json()
+    assert history["items"][0]["payload"]["reason"] == "переработка"
+
+    archived_layer = client.get(
+        f"/api/v1/projects/{project_id}/layers/{layer_id}",
+        headers=authorization,
+        params={"include_archived": "true"},
+    ).json()
+    restored = client.post(
+        f"/api/v1/projects/{project_id}/layers/{layer_id}/restore",
+        headers={**authorization, "Idempotency-Key": "restore", "If-Match": str(archived_layer["revision"])},
+    )
+    assert restored.status_code == 200
+    assert restored.json()["state"] == "active"
+
+    visible = client.get(f"/api/v1/projects/{project_id}/layers", headers=authorization).json()["items"]
+    assert layer_id in {item["layer_id"] for item in visible}
+
+    conflict = client.post(
+        f"/api/v1/projects/{project_id}/layers/{layer_id}/restore",
+        headers={**authorization, "Idempotency-Key": "restore-again", "If-Match": str(archived_layer["revision"])},
+    )
+    assert conflict.status_code in {409, 412}

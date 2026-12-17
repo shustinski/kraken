@@ -81,6 +81,7 @@ class LayerLifecycleMixin:
         *,
         operation: str,
         value: object | None = None,
+        reason: str = "",
     ) -> dict[str, Any]:
         self.get_project(project_id)
         key = (f"layer:{operation}:{layer_id}:{context.actor_id}", context.idempotency_key)
@@ -92,7 +93,7 @@ class LayerLifecycleMixin:
                 raise NotFoundError(layer_id)
             if context.expected_revision != layer["revision"]:
                 raise ConflictError("Layer revision changed")
-            if operation != "archive" and layer["state"] == "archived":
+            if operation not in {"archive", "restore"} and layer["state"] == "archived":
                 raise ConflictError("Archived layer is read-only")
             if operation == "rename":
                 name = str(value or "").strip()
@@ -107,16 +108,27 @@ class LayerLifecycleMixin:
                 if layer["state"] == "archived":
                     raise ConflictError("Layer is already archived")
                 layer["state"] = "archived"
+            elif operation == "restore":
+                if layer["state"] != "archived":
+                    raise ConflictError("Layer is not archived")
+                layer["state"] = "active"
             layer["revision"] += 1
             snapshot = dict(layer)
+            event_type = {
+                "archive": "LayerArchived",
+                "restore": "LayerRestored",
+            }.get(operation, f"Layer{operation.title()}")
+            event_payload: dict[str, Any] = {"layer": snapshot}
+            if operation == "archive":
+                event_payload["reason"] = reason
             self._record_event(project_id,
                 {
                     "event_id": str(uuid4()),
-                    "event_type": f"Layer{operation.title()}",
+                    "event_type": event_type,
                     "revision": layer["revision"],
                     "recorded_at": datetime.now(UTC).isoformat(),
                     "actor_id": context.actor_id,
-                    "payload": {"layer": snapshot},
+                    "payload": event_payload,
                 }
             )
             self._idempotency[key] = snapshot
@@ -181,9 +193,14 @@ class LayerLifecycleMixin:
             return [dict(item) for item in reordered]
 
     def archive_layer(
+        self, project_id: str, layer_id: str, context: CommandContext, *, reason: str = ""
+    ) -> dict[str, Any]:
+        return self._layer_lifecycle(project_id, layer_id, context, operation="archive", reason=reason)
+
+    def restore_layer(
         self, project_id: str, layer_id: str, context: CommandContext
     ) -> dict[str, Any]:
-        return self._layer_lifecycle(project_id, layer_id, context, operation="archive")
+        return self._layer_lifecycle(project_id, layer_id, context, operation="restore")
 
     def project_roles(self, project_id: str, principal_id: str) -> dict[str, Any]:
         self.get_project(project_id)

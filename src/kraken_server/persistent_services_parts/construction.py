@@ -109,6 +109,7 @@ class ConstructionMixin:
         self._reorder_layer = self.commands.execute
         self._reorder_layers = self.commands.execute
         self._archive_layer = self.commands.execute
+        self._restore_layer = self.commands.execute
         self._delete_layer = self.commands.execute
         self._assign_project_role = self.commands.execute
         self._revoke_project_role = self.commands.execute

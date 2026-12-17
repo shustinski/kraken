@@ -8,6 +8,7 @@ from kraken_manager.application.dto import (
     RenameLayerCommand,
     ReorderLayerCommand,
     ReorderLayersCommand,
+    RestoreLayerCommand,
     RevokeProjectRoleCommand,
 )
 from kraken_manager.domain.common import (
@@ -138,12 +139,31 @@ class DiscardWorkspaceLayerMixin:
             raise AssertionError("unreachable")
 
     def archive_layer(
-        self, project_id: str, layer_id: str, context: CommandContext
+        self, project_id: str, layer_id: str, context: CommandContext, *, reason: str = ""
     ) -> dict[str, Any]:
         try:
             return _layer_dict(
                 self._archive_layer(
                     ArchiveLayerCommand(
+                        context=self._application_context(context),
+                        project_id=_project_id(project_id),
+                        layer_id=_layer_id(layer_id),
+                        expected_revision=self._require_revision(context),
+                        reason=reason,
+                    )
+                )
+            )
+        except Exception as exc:
+            self._translate_lifecycle_error(exc)
+            raise AssertionError("unreachable")
+
+    def restore_layer(
+        self, project_id: str, layer_id: str, context: CommandContext
+    ) -> dict[str, Any]:
+        try:
+            return _layer_dict(
+                self._restore_layer(
+                    RestoreLayerCommand(
                         context=self._application_context(context),
                         project_id=_project_id(project_id),
                         layer_id=_layer_id(layer_id),

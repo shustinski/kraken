@@ -181,11 +181,28 @@ def register(ctx: HttpContext) -> None:
     def archive_layer(
         project_id: str,
         layer_id: str,
+        payload: dict[str, Any] | None = None,
         actor: SessionPrincipal = Depends(shared_mutation_actor),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
         if_match: str | None = Header(default=None, alias="If-Match"),
     ) -> dict[str, Any]:
+        reason = str((payload or {}).get("reason") or "")
         return backend.archive_layer(
+            project_id,
+            layer_id,
+            command_context(actor, idempotency_key, if_match, revision_required=True),
+            reason=reason,
+        )
+
+    @app.post(f"{API_PREFIX}/projects/{{project_id}}/layers/{{layer_id}}/restore")
+    def restore_layer(
+        project_id: str,
+        layer_id: str,
+        actor: SessionPrincipal = Depends(shared_mutation_actor),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        if_match: str | None = Header(default=None, alias="If-Match"),
+    ) -> dict[str, Any]:
+        return backend.restore_layer(
             project_id,
             layer_id,
             command_context(actor, idempotency_key, if_match, revision_required=True),

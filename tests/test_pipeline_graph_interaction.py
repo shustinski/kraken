@@ -263,11 +263,48 @@ def test_cif_menu_offers_removal(qtbot, tmp_path, monkeypatch):
     view.nodeActionRequested.connect(lambda node, action: observed.append((node.node_id, action)))
 
     def choose(menu, _pos):
-        return next(action for action in menu.actions() if action.text() == "Удалить блок CIF из проекта")
+        labels = [action.text() for action in menu.actions()]
+        assert labels.count("Удалить") == 1
+        assert "Удалить блок CIF из проекта" not in labels
+        assert "Архивировать" not in labels
+        return next(action for action in menu.actions() if action.text() == "Удалить")
 
     monkeypatch.setattr(QMenu, "exec", choose)
     view._items["cif-id"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
     assert observed == [("cif-id", "archive_representation")]
+
+
+def test_source_menu_shows_single_unified_delete(qtbot, tmp_path, monkeypatch):
+    view, _ = graph(qtbot, tmp_path, [
+        PipelineNode("images", "Исходные изображения", "source", representation_id="images"),
+    ])
+    observed = []
+    view.nodeActionRequested.connect(lambda node, action: observed.append((node.node_id, action)))
+
+    def choose(menu, _pos):
+        labels = [action.text() for action in menu.actions()]
+        assert labels.count("Удалить") == 1
+        assert "Удалить слой изображений из проекта" not in labels
+        assert "Архивировать" not in labels
+        return next(action for action in menu.actions() if action.text() == "Удалить")
+
+    monkeypatch.setattr(QMenu, "exec", choose)
+    view._items["images"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+    assert observed == [("images", "archive_representation")]
+
+
+def test_card_menu_without_representation_has_no_delete(qtbot, tmp_path, monkeypatch):
+    view, _ = graph(qtbot, tmp_path, [
+        PipelineNode("source", "Исходные изображения", "source"),
+    ])
+
+    def choose(menu, _pos):
+        labels = [action.text() for action in menu.actions()]
+        assert "Удалить" not in labels
+        return None
+
+    monkeypatch.setattr(QMenu, "exec", choose)
+    view._items["source"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
 
 
 def test_cif_removal_archives_representation_and_refreshes_board(monkeypatch):
@@ -300,7 +337,7 @@ def test_cif_removal_archives_representation_and_refreshes_board(monkeypatch):
     )
     assert archived[0]["representation"] is representation
     assert refreshed == ["updated board"]
-    assert prompts[0][0] == "Удалить блок CIF"
+    assert prompts[0][0] == "Удалить"
 
 
 def test_delete_pipeline_step_writes_a_profile(tmp_path, monkeypatch):

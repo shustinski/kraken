@@ -47,7 +47,7 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
                 self._load_layers(workspace, latest)
             return
         if action in {"rename_layer", "archive_layer"}:
-            from PyQt6.QtWidgets import QInputDialog, QMessageBox
+            from PyQt6.QtWidgets import QInputDialog
 
             workspace = self._workspace
             project = self.service.get_project(self._project_id)
@@ -75,18 +75,20 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
                         idempotency_key=str(uuid4()),
                     )
                 else:
-                    answer = QMessageBox.question(
+                    reason, accepted = QInputDialog.getText(
                         self.shell,
                         "Архивировать слой",
-                        f"Архивировать слой «{layer.name}» без удаления файлов?",
+                        f"Архивировать слой «{layer.name}» без удаления файлов?\n\n"
+                        "Причина архивации (можно оставить пустой):",
                     )
-                    if answer != QMessageBox.StandardButton.Yes:
+                    if not accepted:
                         return
                     self.service.archive_layer(
                         principal=self.session.principal,
                         project=project,
                         layer=layer,
                         idempotency_key=str(uuid4()),
+                        reason=reason.strip(),
                     )
             except Exception as exc:
                 self._error(str(exc))

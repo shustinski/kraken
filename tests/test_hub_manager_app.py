@@ -116,6 +116,11 @@ from test_hub_manager_app_parts.layer_delete_confirmation_tolerant import (
     test_layer_delete_confirmation_accepts_invisible_name_variant,
     test_layer_delete_confirmation_blocks_wrong_name_and_shows_expected,
 )
+from test_hub_manager_app_parts.layer_archive_reason_prompt import (
+    test_archive_layer_prompts_reason_and_passes_it,
+    test_archive_layer_accepts_empty_reason,
+    test_archive_layer_cancel_skips_service,
+)
 
 pytest.importorskip("PyQt6")
 

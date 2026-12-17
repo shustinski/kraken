@@ -185,10 +185,6 @@ class PipelineNodeItem(QGraphicsRectItem):
                     ("Получить CIF в Contour", "vectorize"),
                     ("Векторизовать на выбранных ПК…", "pool_vectorize"),
                     ("Распознать на выбранных ПК…", "pool_recognize"),
-                    (
-                        "Удалить слой изображений из проекта",
-                        "archive_representation",
-                    ),
                 ),
                 "dataset": (
                     ("Выдать работу…", "issue_work"),
@@ -234,12 +230,6 @@ class PipelineNodeItem(QGraphicsRectItem):
                     )
                 elif not self.node.active:
                     lifecycle += (("Сделать активным", "activate_representation"),)
-                lifecycle += (
-                    (
-                        "Удалить блок CIF из проекта" if self.node.kind == "vector" else "Архивировать",
-                        "archive_representation",
-                    ),
-                )
                 actions = (*actions, *lifecycle)
             if self._collapse is not None:
                 actions = (*actions, ("Свернуть", "collapse_pipeline"))
@@ -253,6 +243,13 @@ class PipelineNodeItem(QGraphicsRectItem):
             selection_menu = bool(multi)
             if selection_menu:
                 actions = tuple((item.label, item.code) for item in multi)
+            # Deletion of a representation lives at the very end of the menu,
+            # under its own separator, and always as the single «Удалить» item.
+            dangerous = (
+                (("Удалить", "archive_representation"),)
+                if self.node.representation_id and not selection_menu
+                else ()
+            )
             checkpoint("selection_and_actions")
             menu = QMenu()
             by_action = {}
@@ -260,11 +257,15 @@ class PipelineNodeItem(QGraphicsRectItem):
             action_availability = (
                 self._action_availability_factory()
                 if self._action_availability_factory is not None
-                and any(code not in {"collapse_pipeline", "edit_node_note"} for _, code in actions)
+                and any(
+                    code not in {"collapse_pipeline", "edit_node_note"}
+                    for _, code in (*actions, *dangerous)
+                )
                 else self._action_availability
             )
             checkpoint("permission_snapshot")
-            for label, code in actions:
+
+            def add_entry(label: str, code: str) -> None:
                 menu_action = menu.addAction(label)
                 checkpoint("action_setup")
                 enabled, reason = (
@@ -280,7 +281,14 @@ class PipelineNodeItem(QGraphicsRectItem):
                     menu_action.setToolTip(reason)
                     menu_action.setStatusTip(reason)
                 by_action[menu_action] = code
-            if actions and not selection_menu:
+
+            for label, code in actions:
+                add_entry(label, code)
+            if dangerous:
+                menu.addSeparator()
+                for label, code in dangerous:
+                    add_entry(label, code)
+            if (actions or dangerous) and not selection_menu:
                 menu.addSeparator()
             properties = None if selection_menu else menu.addAction("Свойства")
         chosen = menu.exec(event.screenPos())

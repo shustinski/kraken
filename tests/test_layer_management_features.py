@@ -323,7 +323,7 @@ def test_workspace_menus_and_modeless_layer_manager(qapp, monkeypatch) -> None:
                     "lane-a",
                     "Source A",
                     (
-                        PipelineNode("source-a", "Исходник A", "source"),
+                        PipelineNode("source-a", "Исходник A", "source", representation_id="images-a"),
                         PipelineNode("dataset-a", "Prepared dataset", "dataset"),
                         PipelineNode("missing-a", "CIF не получен", "missing"),
                     ),
@@ -422,7 +422,7 @@ def test_workspace_menus_and_modeless_layer_manager(qapp, monkeypatch) -> None:
             (layer_id, node.node_id, action)
         )
     )
-    requested_menu_label["value"] = "Удалить слой изображений из проекта"
+    requested_menu_label["value"] = "Удалить"
     dialog.graph._items["source-a"].contextMenuEvent(ContextEvent())
     assert node_actions[-1] == ("layer-a", "source-a", "archive_representation")
 

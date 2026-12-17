@@ -5,7 +5,10 @@ import logging
 import os
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from typing import Any
+
+import sqlalchemy as sa
 from kraken_core.frame_matrix.prepared_tiles import (
     building_tiles,
     content_stamp,
@@ -22,6 +25,7 @@ from kraken_manager.domain.common import (
 from kraken_manager.domain.project import (
     RepresentationKind,
 )
+from kraken_server.dataset_members import dataset_member_table
 from kraken_server.services import NotFoundError, ValidationError
 
 from kraken_server.persistent_services_parts.layer_source_scan import (
@@ -34,6 +38,17 @@ _LOGGER = logging.getLogger(__name__)
 # Shared across imports so simultaneous uploads do not create a pool per layer.
 _PREVIEW_WORKERS = min(8, os.process_cpu_count() or 1)
 _PREVIEW_POOL = ThreadPoolExecutor(max_workers=_PREVIEW_WORKERS, thread_name_prefix="matrix-import")
+# Membership catalog (see kraken_server.dataset_members); the Alembic revision owns
+# the schema, the viewport only reads it through Core. Chunked IN lists keep both
+# SQLite and PostgreSQL parameter limits safe on a full-layer viewport.
+_DATASET_MEMBER = dataset_member_table(sa.MetaData())
+_DATASET_QUERY_CHUNK = 500
+
+
+def _dataset_label_date(created_at: datetime) -> str:
+    """Local ``дд.мм.гггг`` stamp, matching the pipeline block footer convention."""
+    stamp = created_at.astimezone() if created_at.tzinfo is not None else created_at
+    return stamp.strftime("%d.%m.%Y")
 
 
 class MatrixViewportMixin:
@@ -379,6 +394,8 @@ class MatrixViewportMixin:
                                 "missing_representation_ids": missing,
                             }
                         )
+        if lod == 0:
+            self._attach_dataset_membership(project_model.id, layer_identifier, merged.values())
         cells = tuple(
             sorted(merged.values(), key=lambda value: (value["y"], value["x"]))
         )
@@ -418,6 +435,79 @@ class MatrixViewportMixin:
         }
         self._schedule_matrix_tiles(project_id, layer_id, representation_ids, str(payload["revision"]))
         return payload
+
+    def _attach_dataset_membership(self, project_id, layer_id, cells: Iterable[Mapping[str, Any]]) -> None:
+        """Add выборка membership to viewport cells; the hot path uses batched queries only.
+
+        A выборка accumulates dataset-role versions in one artifact series (its
+        pipeline block), so membership rows group by that series and the newest
+        version (``created_at`` highest, id lexicographic as tie-break) names the
+        entry.  Cells without membership omit the key, keeping payloads small and
+        backward compatible.  Frames repeat across project layers, so only series
+        of the viewport's layer count.
+        """
+        engine = getattr(self, "engine", None)
+        if engine is None:
+            return
+        cells_by_frame = {str(cell["frame_id"]): cell for cell in cells if cell.get("frame_id")}
+        if not cells_by_frame:
+            return
+        memberships: list[tuple[str, str]] = []
+        identifiers = tuple(cells_by_frame)
+        try:
+            with engine.connect() as connection:
+                for offset in range(0, len(identifiers), _DATASET_QUERY_CHUNK):
+                    statement = sa.select(
+                        _DATASET_MEMBER.c.frame_id,
+                        _DATASET_MEMBER.c.dataset_artifact_version_id,
+                    ).where(_DATASET_MEMBER.c.frame_id.in_(identifiers[offset:offset + _DATASET_QUERY_CHUNK]))
+                    memberships.extend(
+                        (str(frame_id), str(version_id))
+                        for frame_id, version_id in connection.execute(statement)
+                    )
+        except (sa.exc.OperationalError, sa.exc.ProgrammingError):
+            # A server database older than the membership migration stays renderable.
+            _LOGGER.warning("Could not read dataset membership for project %s", project_id, exc_info=True)
+            return
+        if not memberships:
+            return
+        versions = self.projections.list_artifact_versions_by_ids(
+            tuple(dict.fromkeys(version_id for _frame_id, version_id in memberships))
+        )
+        series_ids = tuple(dict.fromkeys(
+            str(version.series_id) for version in versions.values() if version.series_id is not None
+        ))
+        if not series_ids:
+            return
+        layer_series: set[str] = set()
+        for offset in range(0, len(series_ids), _DATASET_QUERY_CHUNK):
+            chunk = series_ids[offset:offset + _DATASET_QUERY_CHUNK]
+            layer_series.update(
+                str(series.id)
+                for series in self.projections.list_artifact_series(project_id, layer_id=layer_id, series_ids=chunk)
+            )
+        newest: dict[str, dict[str, tuple[datetime, str]]] = {}
+        for frame_id, version_id in memberships:
+            version = versions.get(version_id)
+            if version is None or str(version.series_id) not in layer_series:
+                continue
+            candidates = newest.setdefault(frame_id, {})
+            dataset_id = str(version.series_id)
+            previous = candidates.get(dataset_id)
+            if previous is None or (version.created_at, version_id) > previous:
+                candidates[dataset_id] = (version.created_at, version_id)
+        for frame_id, candidates in newest.items():
+            cell = cells_by_frame.get(frame_id)
+            if cell is None:
+                continue
+            cell["datasets"] = [
+                {
+                    "id": version_id,
+                    "label": f"Выборка от {_dataset_label_date(created_at)}",
+                    "created_at": created_at.isoformat(),
+                }
+                for created_at, version_id in sorted(candidates.values(), reverse=True)
+            ]
 
     def _schedule_matrix_tiles(self, project_id, layer_id, representation_ids, stamp: str) -> None:
         if building_tiles():

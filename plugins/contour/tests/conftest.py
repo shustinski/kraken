@@ -36,6 +36,7 @@ FAST_TEST_FILES = frozenset(
         "test_frame_prefetch.py",
         "test_frames_per_row_launch.py",
         "test_path_card.py",
+        "test_presenter_dataset_mode.py",
         "test_sources.py",
         "test_sources_widget.py",
         "test_recognition_file_switch.py",

@@ -34,6 +34,10 @@ class ContourPresenter:
             self.view.set_output_directory(startup.output_dir)
         if startup.dataset_dir:
             self.view.set_dataset_directory(startup.dataset_dir)
+            # An explicit dataset directory means the user intends to build a
+            # dataset, so the save target must be active (managed dataset-prep
+            # streams CIFs, leaving the dataset copy as the only persistable target).
+            self.view.enable_dataset_mode()
         if startup.cif_dir:
             self.view.set_cif_directory(startup.cif_dir)
         if startup.pipeline_json:

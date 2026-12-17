@@ -86,11 +86,32 @@ class CreateRepresentationMixin:
         project: Project,
         layer: Layer,
         idempotency_key: str,
+        reason: str = "",
     ) -> Layer:
         del principal
         payload = self._call(
             "POST",
             f"/api/v1/projects/{project.id}/layers/{layer.id}/archive",
+            payload={"reason": reason},
+            idempotency_key=idempotency_key,
+            if_match=layer.revision,
+        )
+        if not isinstance(payload, Mapping):
+            raise TypeError("Server returned an invalid layer")
+        return self._layer(project.id, payload)
+
+    def restore_layer(
+        self,
+        *,
+        principal: Principal,
+        project: Project,
+        layer: Layer,
+        idempotency_key: str,
+    ) -> Layer:
+        del principal
+        payload = self._call(
+            "POST",
+            f"/api/v1/projects/{project.id}/layers/{layer.id}/restore",
             payload={},
             idempotency_key=idempotency_key,
             if_match=layer.revision,

@@ -436,15 +436,18 @@ class MatrixViewportMixin:
         self._schedule_matrix_tiles(project_id, layer_id, representation_ids, str(payload["revision"]))
         return payload
 
-    def _attach_dataset_membership(self, project_id, layer_id, cells: Iterable[Mapping[str, Any]]) -> None:
+    def _attach_dataset_membership(self, project_id, layer_id, cells: Iterable[dict[str, Any]]) -> None:
         """Add выборка membership to viewport cells; the hot path uses batched queries only.
 
         A выборка accumulates dataset-role versions in one artifact series (its
-        pipeline block), so membership rows group by that series and the newest
-        version (``created_at`` highest, id lexicographic as tie-break) names the
-        entry.  Cells without membership omit the key, keeping payloads small and
-        backward compatible.  Frames repeat across project layers, so only series
-        of the viewport's layer count.
+        pipeline block).  The newest version of each series (``created_at``
+        highest, id lexicographic as tie-break) is resolved independently of the
+        membership rows, and an entry is emitted only when the frame's membership
+        row points at that newest version — a frame dropped from the выборка by a
+        later edit stops reporting it, and one выборка always names one id.
+        Cells without membership omit the key, keeping payloads small and
+        backward compatible.  Frames repeat across project layers, so only
+        series of the viewport's layer count.
         """
         engine = getattr(self, "engine", None)
         if engine is None:
@@ -452,9 +455,9 @@ class MatrixViewportMixin:
         cells_by_frame = {str(cell["frame_id"]): cell for cell in cells if cell.get("frame_id")}
         if not cells_by_frame:
             return
-        memberships: list[tuple[str, str]] = []
-        identifiers = tuple(cells_by_frame)
         try:
+            memberships: list[tuple[str, str]] = []
+            identifiers = tuple(cells_by_frame)
             with engine.connect() as connection:
                 for offset in range(0, len(identifiers), _DATASET_QUERY_CHUNK):
                     statement = sa.select(
@@ -465,49 +468,67 @@ class MatrixViewportMixin:
                         (str(frame_id), str(version_id))
                         for frame_id, version_id in connection.execute(statement)
                     )
-        except (sa.exc.OperationalError, sa.exc.ProgrammingError):
-            # A server database older than the membership migration stays renderable.
-            _LOGGER.warning("Could not read dataset membership for project %s", project_id, exc_info=True)
-            return
-        if not memberships:
-            return
-        versions = self.projections.list_artifact_versions_by_ids(
-            tuple(dict.fromkeys(version_id for _frame_id, version_id in memberships))
-        )
-        series_ids = tuple(dict.fromkeys(
-            str(version.series_id) for version in versions.values() if version.series_id is not None
-        ))
-        if not series_ids:
-            return
-        layer_series: set[str] = set()
-        for offset in range(0, len(series_ids), _DATASET_QUERY_CHUNK):
-            chunk = series_ids[offset:offset + _DATASET_QUERY_CHUNK]
-            layer_series.update(
-                str(series.id)
-                for series in self.projections.list_artifact_series(project_id, layer_id=layer_id, series_ids=chunk)
+            if not memberships:
+                return
+            versions = self.projections.list_artifact_versions_by_ids(
+                tuple(dict.fromkeys(version_id for _frame_id, version_id in memberships))
             )
-        newest: dict[str, dict[str, tuple[datetime, str]]] = {}
-        for frame_id, version_id in memberships:
-            version = versions.get(version_id)
-            if version is None or str(version.series_id) not in layer_series:
-                continue
-            candidates = newest.setdefault(frame_id, {})
-            dataset_id = str(version.series_id)
-            previous = candidates.get(dataset_id)
-            if previous is None or (version.created_at, version_id) > previous:
-                candidates[dataset_id] = (version.created_at, version_id)
-        for frame_id, candidates in newest.items():
-            cell = cells_by_frame.get(frame_id)
-            if cell is None:
-                continue
-            cell["datasets"] = [
-                {
-                    "id": version_id,
-                    "label": f"Выборка от {_dataset_label_date(created_at)}",
-                    "created_at": created_at.isoformat(),
-                }
-                for created_at, version_id in sorted(candidates.values(), reverse=True)
-            ]
+            series_ids = tuple(dict.fromkeys(
+                str(version.series_id) for version in versions.values() if version.series_id is not None
+            ))
+            if not series_ids:
+                return
+            layer_series: set[str] = set()
+            for offset in range(0, len(series_ids), _DATASET_QUERY_CHUNK):
+                chunk = series_ids[offset:offset + _DATASET_QUERY_CHUNK]
+                layer_series.update(
+                    str(series.id)
+                    for series in self.projections.list_artifact_series(
+                        project_id, layer_id=layer_id, series_ids=chunk
+                    )
+                )
+            if not layer_series:
+                return
+            # Newest per series across the whole series, not just the versions a
+            # frame still belongs to: superseded publications must not highlight.
+            # Both projection stores chunk this lookup internally (500/1000 keys).
+            newest_by_series: dict[str, str] = {}
+            for series_id, series_versions in self.projections.list_artifact_versions_for_series(
+                tuple(sorted(layer_series))
+            ).items():
+                if series_versions:
+                    newest = max(series_versions, key=lambda version: (version.created_at, str(version.id)))
+                    newest_by_series[str(series_id)] = str(newest.id)
+            newest: dict[str, dict[str, tuple[datetime, str]]] = {}
+            for frame_id, version_id in memberships:
+                version = versions.get(version_id)
+                if version is None:
+                    continue
+                dataset_id = str(version.series_id)
+                if dataset_id not in layer_series or newest_by_series.get(dataset_id) != version_id:
+                    continue
+                candidates = newest.setdefault(frame_id, {})
+                previous = candidates.get(dataset_id)
+                if previous is None or (version.created_at, version_id) > previous:
+                    candidates[dataset_id] = (version.created_at, version_id)
+            for frame_id, candidates in newest.items():
+                cell = cells_by_frame.get(frame_id)
+                if cell is None:
+                    continue
+                cell["datasets"] = [
+                    {
+                        "id": version_id,
+                        # The label is rendered in the server's local calendar day.
+                        "label": f"Выборка от {_dataset_label_date(created_at)}",
+                        "created_at": created_at.isoformat(),
+                    }
+                    for created_at, version_id in sorted(candidates.values(), reverse=True)
+                ]
+        except Exception:
+            # Derived display data: any lookup failure (databases older than the
+            # membership migration included) must leave the matrix renderable.
+            _LOGGER.warning("Could not resolve dataset membership for project %s", project_id, exc_info=True)
+            return
 
     def _schedule_matrix_tiles(self, project_id, layer_id, representation_ids, stamp: str) -> None:
         if building_tiles():
@@ -543,6 +564,8 @@ class MatrixViewportMixin:
                     if index is not None:
                         stamp, cells = index
                         return stamp or content_stamp(project, ""), width, height, cells
+                # Fallback (SQLite stores; Postgres normally takes the fast path
+                # above): this viewport render also resolves dataset membership.
                 viewport = self.matrix_viewport(
                     project_id,
                     layer_id=layer_id,

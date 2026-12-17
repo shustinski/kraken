@@ -147,6 +147,27 @@ def test_newest_version_wins_by_created_at_not_by_record_order(tmp_path: Path, m
     assert [entry["id"] for entry in datasets] == [str(version_newer.id)]
 
 
+def test_frame_dropped_by_a_later_version_stops_reporting_the_dataset(tmp_path: Path, monkeypatch) -> None:
+    """The newest version of the выборка defines its composition, not old membership rows."""
+    server, local, session, project, layer, source, engine, table = _service(tmp_path)
+    cells = _cells(server, project, layer, source)
+    frame_a, frame_b = cells[(1, 1)]["frame_id"], cells[(1, 2)]["frame_id"]
+    first, second = datetime(2026, 12, 10, 12, 0, tzinfo=UTC), datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+    series, version_first = _publish(local, monkeypatch, session, project, layer, tmp_path, "edit-base", first)
+    _ignored, version_second = _publish(
+        local, monkeypatch, session, project, layer, tmp_path, "edit-drops-frame", second,
+        series=series, parent=version_first,
+    )
+    # The edit re-publishes the выборка without frame_b: only frame_a stays a member
+    # of the newest version, and frame_b's row points at a superseded version.
+    _record(table, engine, version_first.id, [frame_a, frame_b])
+    _record(table, engine, version_second.id, [frame_a])
+
+    cells = _cells(server, project, layer, source)
+    assert [entry["id"] for entry in cells[(1, 1)]["datasets"]] == [str(version_second.id)]
+    assert "datasets" not in cells[(1, 2)]
+
+
 def test_frame_without_membership_has_no_datasets_key(tmp_path: Path, monkeypatch) -> None:
     server, local, session, project, layer, source, engine, table = _service(tmp_path)
     frame_a = _cells(server, project, layer, source)[(1, 1)]["frame_id"]

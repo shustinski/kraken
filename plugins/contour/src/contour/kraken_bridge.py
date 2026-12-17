@@ -39,6 +39,9 @@ JOB_ENV = "KRAKEN_JOB_MANIFEST"
 RESULT_ENV = "KRAKEN_RESULT_MANIFEST"
 STAGING_ENV = "KRAKEN_STAGING_ROOT"
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+# Only real image exports become composition rows; hidden service files
+# (Explorer's desktop.ini, thumbnails) and stray notes must not appear there.
+_COMPOSITION_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"})
 
 
 def recognition_parameters(window: object) -> dict[str, object]:
@@ -311,7 +314,11 @@ class ContourKrakenSession:
         label_keys: set[str] = set()
         if images.is_dir():
             for path in sorted(images.glob("*")):
-                if path.is_file():
+                if (
+                    path.is_file()
+                    and not path.name.startswith(".")
+                    and path.suffix.lower() in _COMPOSITION_IMAGE_SUFFIXES
+                ):
                     stems.setdefault(path.stem.casefold(), path.stem)
         if labels.is_dir():
             for path in sorted(labels.glob("*.cif")):
@@ -711,7 +718,10 @@ class ContourKrakenSession:
                     checkbox.setChecked(True)
             # Both dataset modes show «Состав выборки»: an edit session shows the
             # pinned composition, a create session the frames exported so far.
-            # The provider lets the panel re-read the composition after writes.
+            # The mode flag steers the panel wording and must be set before the
+            # first setup call. The provider lets the panel re-read the
+            # composition after writes.
+            widget._dataset_composition_is_edit = self.is_dataset_edit
             widget._dataset_composition_remove_handler = self.drop_dataset_member
             widget._dataset_composition_provider = self.composition_members
             widget.setup_dataset_composition(self.composition_members())

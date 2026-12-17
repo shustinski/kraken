@@ -109,7 +109,13 @@ def test_setup_lists_members_with_coord_tooltips_and_reveals_panel(view, tmp_pat
     assert first.data(Qt.ItemDataRole.UserRole) == str(tmp_path / "a.png")
     tooltip = first.toolTip()
     assert "(1, 1)" in tooltip
-    assert "Выборка: правится" in tooltip
+    # Without the mode flag the widget defaults to a create session.
+    assert "Выборка: создаётся" in tooltip
+
+    view.widget._dataset_composition_is_edit = True
+    view.widget.setup_dataset_composition(members)
+
+    assert "Выборка: правится" in view.widget.dataset_composition_list.item(0).toolTip()
 
 
 def test_double_click_navigates_to_the_member_frame(view, tmp_path, monkeypatch) -> None:
@@ -179,8 +185,11 @@ def test_hint_row_ignores_removal(view) -> None:
 
 
 def test_removing_the_last_member_restores_the_hint(view, tmp_path) -> None:
+    # An edit session: a dropped member cannot be re-added by exporting, so
+    # the hint must not invite exporting.
     session = _edit_session(tmp_path)
     _exported_dataset(session, "a")
+    view.widget._dataset_composition_is_edit = True
     view.widget._dataset_composition_remove_handler = session.drop_dataset_member
     members = (session.composition_members()[0],)
     view.widget.setup_dataset_composition(members)
@@ -189,7 +198,9 @@ def test_removing_the_last_member_restores_the_hint(view, tmp_path) -> None:
     view.widget._remove_dataset_composition_member(list_widget.item(0))
 
     assert list_widget.count() == 1
-    assert "экспортируйте" in list_widget.item(0).text()
+    hint = list_widget.item(0).text()
+    assert "удалены" in hint
+    assert "экспортируйте" not in hint
 
 
 def test_row_without_label_notes_missing_cif_in_tooltip(view, tmp_path) -> None:

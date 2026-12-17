@@ -68,15 +68,22 @@ class DatasetCompositionPanelMixin:
             location = self._tr("dataset_composition_row_frame", "Кадр ({x}, {y})", x=member.x, y=member.y)
         else:
             location = self._tr("dataset_composition_row_unmapped", "Кадр из папки выборки")
-        status = (
-            self._tr("dataset_composition_row_missing_cif", "нет CIF-разметки")
-            if not member.has_cif
-            else self._tr("dataset_composition_row_exported", "Выборка: правится")
-        )
+        if not member.has_cif:
+            status = self._tr("dataset_composition_row_missing_cif", "нет CIF-разметки")
+        elif getattr(self, "_dataset_composition_is_edit", False):
+            status = self._tr("dataset_composition_row_exported", "Выборка: правится")
+        else:
+            status = self._tr("dataset_composition_row_creating", "Выборка: создаётся")
         return f"{location} · {status}"
 
     def _add_dataset_composition_empty_hint(self: Any, list_widget: Any) -> None:
-        hint = QListWidgetItem(self._tr("dataset_composition_empty_hint", "Состав пуст: экспортируйте кадры"))
+        # In an edit session a dropped member cannot be re-added by exporting,
+        # so the create hint («экспортируйте кадры») would be misleading there.
+        if getattr(self, "_dataset_composition_is_edit", False):
+            text = self._tr("dataset_composition_empty_hint_edit", "Состав пуст: все кадры удалены")
+        else:
+            text = self._tr("dataset_composition_empty_hint", "Состав пуст: экспортируйте кадры")
+        hint = QListWidgetItem(text)
         hint.setFlags(Qt.ItemFlag.NoItemFlags)
         list_widget.addItem(hint)
 

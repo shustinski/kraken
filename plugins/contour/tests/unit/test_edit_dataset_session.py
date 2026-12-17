@@ -148,10 +148,13 @@ class _CompositionEditor(QWidget):
         self._batch_processor = SimpleNamespace(is_running=False)
         self.dataset_mode_checkbox = QCheckBox()
         self.setup_calls: list[list[DatasetCompositionMember]] = []
+        self.setup_edit_flags: list[object] = []
         self.loaded_images: list[list[str]] = []
 
     def setup_dataset_composition(self, members) -> None:
         self.setup_calls.append(list(members))
+        # Captured during the call: the bridge must set the mode flag first.
+        self.setup_edit_flags.append(getattr(self, "_dataset_composition_is_edit", None))
 
     def load_images(self, paths, **_kwargs) -> None:
         self.loaded_images.append(list(paths))
@@ -278,6 +281,7 @@ def test_attach_edit_session_populates_panel_and_ensures_dataset_mode(tmp_path) 
     session.attach_return_action(window)
 
     assert editor.setup_calls == [list(session.composition_members())]
+    assert editor.setup_edit_flags == [True]
     assert editor.dataset_mode_checkbox.isChecked() is True
     assert callable(editor._dataset_composition_remove_handler)
 
@@ -302,6 +306,7 @@ def test_attach_non_edit_dataset_session_wires_the_empty_composition(tmp_path) -
 
     # A create session shows the panel too; nothing has been exported yet.
     assert editor.setup_calls == [[]]
+    assert editor.setup_edit_flags == [False]
     assert callable(editor._dataset_composition_remove_handler)
     assert callable(editor._dataset_composition_provider)
     # Dataset mode is not forced in a create session.

@@ -106,10 +106,13 @@ class _CompositionEditor(QWidget):
         self._batch_processor = SimpleNamespace(is_running=False)
         self.dataset_mode_checkbox = QCheckBox()
         self.setup_calls: list[list[object]] = []
+        self.setup_edit_flags: list[object] = []
         self.loaded_images: list[list[str]] = []
 
     def setup_dataset_composition(self, members) -> None:
         self.setup_calls.append(list(members))
+        # Captured during the call: the bridge must set the mode flag first.
+        self.setup_edit_flags.append(getattr(self, "_dataset_composition_is_edit", None))
 
     def load_images(self, paths, **_kwargs) -> None:
         self.loaded_images.append(list(paths))
@@ -168,7 +171,7 @@ def test_create_composition_places_unmapped_stems_last_alphabetically(tmp_path) 
     assert all(member.image_path == "" for member in unmapped)
 
 
-def test_create_composition_ignores_the_label_only_stems_without_image(tmp_path) -> None:
+def test_create_composition_keeps_label_only_stems_without_image(tmp_path) -> None:
     # The union keeps a CIF-only stem visible so the user sees the odd state.
     session = _session(tmp_path)
     _export_samples(session, "a")
@@ -179,6 +182,21 @@ def test_create_composition_ignores_the_label_only_stems_without_image(tmp_path)
 
     assert [member.stem for member in members] == ["a", "stray"]
     assert [member.has_cif for member in members] == [True, True]
+
+
+def test_create_composition_skips_hidden_and_non_image_files(tmp_path) -> None:
+    # Windows Explorer drops desktop.ini (hidden) into every folder; thumbnails
+    # and notes must not become phantom composition rows.
+    session = _session(tmp_path)
+    _export_samples(session, "a")
+    images = session.output_directory / "images"
+    (images / "desktop.ini").write_text("[.ShellClassInfo]\n", encoding="utf-8")
+    (images / ".thumb.png").write_bytes(b"thumb")
+    (images / "notes.txt").write_text("notes", encoding="utf-8")
+
+    members = session.composition_members()
+
+    assert [member.stem for member in members] == ["a"]
 
 
 # --- create-mode removal ---------------------------------------------------------
@@ -231,6 +249,7 @@ def test_attach_create_session_populates_panel_and_keeps_dataset_mode_free(tmp_p
     session.attach_return_action(window)
 
     assert editor.setup_calls == [list(session.composition_members())]
+    assert editor.setup_edit_flags == [False]
     assert callable(editor._dataset_composition_remove_handler)
     assert callable(editor._dataset_composition_provider)
     # Unlike the edit session, a create session never forces dataset mode on.

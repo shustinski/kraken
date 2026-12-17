@@ -4,12 +4,31 @@ from typing import TYPE_CHECKING
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+import zlib
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QKeyEvent, QMouseEvent
 
 from kraken_core.frame_matrix.qt_parts.frame_rect import FrameRect
 
 from kraken_core.frame_matrix.qt_parts.viewport_tile_item import FrameCellData, FrameSelection
+
+
+# Stable colors for the «dataset» mode: crc32 keeps an id on the same entry across
+# processes, and the order keeps neighboring palette indexes visually distinct.
+DATASET_PALETTE: tuple[QColor, ...] = (
+    QColor("#3b82f6"),  # blue
+    QColor("#f97316"),  # orange
+    QColor("#22c55e"),  # green
+    QColor("#a855f7"),  # purple
+    QColor("#eab308"),  # yellow
+    QColor("#06b6d4"),  # cyan
+    QColor("#ec4899"),  # pink
+    QColor("#84cc16"),  # lime
+)
+
+
+def _dataset_color(dataset_id: str) -> QColor:
+    return DATASET_PALETTE[zlib.crc32(dataset_id.encode("utf-8")) % len(DATASET_PALETTE)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,8 +43,8 @@ class PreparedCellVisual:
 
 class CellVisualColorMixin:
     def set_visual_modes(self, border: str, fill: str) -> None:
-        border_modes = {"none", "time", "performer", "quality", "status"}
-        fill_modes = {"time", "performer", "quality", "status", "thumbnail"}
+        border_modes = {"none", "time", "performer", "quality", "status", "dataset"}
+        fill_modes = {"time", "performer", "quality", "status", "thumbnail", "dataset"}
         if border not in border_modes or fill not in fill_modes:
             raise ValueError("Unsupported matrix visual mode")
         self._border_mode, self._fill_mode = border, fill
@@ -104,6 +123,15 @@ class CellVisualColorMixin:
         if mode == "performer":
             color = QColor(str(payload.get("performer_color") or cell.performer_color or ""))
             return color if color.isValid() else neutral
+        if mode == "dataset":
+            datasets = payload.get("datasets") or cell.datasets
+            if not datasets:
+                return neutral
+            first = datasets[0]
+            dataset_id = str(first.get("id") or "") if isinstance(first, Mapping) else str(first or "")
+            if not dataset_id:
+                return neutral
+            return _dataset_color(dataset_id)
         if mode == "quality":
             try:
                 value = max(0.0, min(1.0, float(payload["quality"])))

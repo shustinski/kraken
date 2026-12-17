@@ -133,6 +133,7 @@ class PollBackgroundResultsMixin:
                         status=current.status,
                         performer_color=current.performer_color,
                         performer_initials=current.performer_initials,
+                        datasets=current.datasets,
                         label=current.label,
                         tooltip=current.tooltip,
                         thumbnail=pixmap,

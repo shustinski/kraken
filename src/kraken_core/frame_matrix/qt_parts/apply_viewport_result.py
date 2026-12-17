@@ -47,6 +47,7 @@ class ApplyViewportResultMixin:
                     status=item.status,
                     performer_color=str(item.metadata.get("performer_color") or "") or None,
                     performer_initials=str(item.metadata.get("performer_initials") or ""),
+                    datasets=tuple(item.metadata.get("datasets") or ()),
                     label=item.label,
                     tooltip=item.tooltip,
                     thumbnail=thumbnail,

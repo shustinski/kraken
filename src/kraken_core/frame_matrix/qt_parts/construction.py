@@ -308,6 +308,8 @@ class ConstructionMixin:
             }
             if payload.get("performer_name"):
                 row["performer_name"] = str(payload.get("performer_name"))
+            if datasets := (payload.get("datasets") or cell.datasets):
+                row["datasets"] = datasets
             if "modified_at" in payload:
                 row["modified_at"] = payload.get("modified_at")
             if "quality" in payload:

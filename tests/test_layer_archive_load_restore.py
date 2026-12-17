@@ -59,11 +59,17 @@ def test_restore_layer_handler_calls_service_and_reloads(qapp) -> None:
     restored: list[dict] = []
     reloads: list[object] = []
     project = SimpleNamespace(id="project-1")
-    layer = SimpleNamespace(id="layer-x", name="Metal 9")
+    layer = SimpleNamespace(id="layer-x", name="Metal 9", state=SimpleNamespace(value="archived"))
+    get_layer_calls: list[dict] = []
+
+    def get_layer(_pid, _lid, *, include_archived=False, as_of=None):
+        # Replicate the real backend: archived layers are hidden unless include_archived is set.
+        get_layer_calls.append({"include_archived": include_archived})
+        return layer if include_archived or layer.state.value != "archived" else None
 
     controller.service = SimpleNamespace(
         get_project=lambda _id: project,
-        get_layer=lambda _pid, _lid: layer,
+        get_layer=get_layer,
         restore_layer=lambda **kwargs: restored.append(kwargs),
     )
     controller.session = SimpleNamespace(principal="actor")
@@ -74,5 +80,6 @@ def test_restore_layer_handler_calls_service_and_reloads(qapp) -> None:
 
     controller._layer_manager_layer_action("layer-x", "restore_layer")
 
+    assert get_layer_calls and get_layer_calls[0]["include_archived"] is True
     assert restored and restored[0]["layer"] is layer
     assert reloads == [project]

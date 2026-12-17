@@ -28,7 +28,7 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
             project = self.service.get_project(self._project_id)
             if workspace is None or project is None:
                 return
-            layer = self.service.get_layer(project.id, _layer_id)
+            layer = self.service.get_layer(project.id, _layer_id, include_archived=True)
             if layer is None:
                 self._error("Слой больше не доступен")
                 return

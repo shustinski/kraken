@@ -122,3 +122,34 @@ def test_layer_manager_reports_history_failure_without_opening_dialog() -> None:
     controller._pipeline_snapshot = lambda *_args: snapshot
     assert controller._refresh_layer_pipeline("project", "layer")
     assert pipelines == [snapshot]
+
+
+def test_layer_manager_reports_archived_fetch_failure_without_opening_dialog() -> None:
+    from kraken_hub.infrastructure.remote.client import RemoteServerError
+
+    controller = object.__new__(DesktopController)
+    controller._workspace = SimpleNamespace(
+        layer_model=SimpleNamespace(items=lambda: ()), _selected_layer_id="layer"
+    )
+    controller._project_id = "project"
+    controller.shell = SimpleNamespace(current_page_key=lambda: "project:project")
+    shown: list[bool] = []
+    controller._layer_dialog = SimpleNamespace(
+        selected_layer_id="layer",
+        set_layers=lambda *_args: None,
+        set_archived_layers=lambda *_args: None,
+        set_pipeline=lambda *_args: None,
+        show=lambda: shown.append(True),
+    )
+    errors: list[str] = []
+    controller._error = errors.append
+    controller._refresh_layer_pipeline = lambda *_args, **_kwargs: True
+
+    def fail(*_args, **_kwargs):
+        raise RemoteServerError("Layers unavailable", status=500)
+
+    controller.service = SimpleNamespace(list_layers=fail)
+    controller.open_layer_manager()
+
+    assert errors and "Layers unavailable" in errors[0]
+    assert shown == []

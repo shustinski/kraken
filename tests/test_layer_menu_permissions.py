@@ -69,3 +69,23 @@ def test_menu_fetches_permissions_once_and_refreshes_after_revocation(qtbot, mon
     assert len(calls) == 2
     assert not controller._action_availability("rename_layer")[0]
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("permissions", "expected"),
+    [(frozenset({Permission.MANAGE_STRUCTURE}), True), (frozenset(), False)],
+)
+def test_restore_layer_availability_follows_manage_structure(permissions, expected) -> None:
+    controller = object.__new__(DesktopController)
+    controller._project_id = "project"
+    controller.session = SimpleNamespace(principal=object())
+    controller.service = SimpleNamespace(
+        project_permissions=lambda _project, _principal: permissions
+    )
+    controller.plugin_items = {}
+
+    available, reason = controller._action_availability("restore_layer")
+
+    assert available is expected
+    if not expected:
+        assert reason.startswith("Недостаточно прав")

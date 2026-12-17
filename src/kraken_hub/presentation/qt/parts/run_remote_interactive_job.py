@@ -122,6 +122,7 @@ class RunRemoteInteractiveJobMixin:
             "delete_layer",
             "rename_layer",
             "archive_layer",
+            "restore_layer",
             "assign_review_layers",
         }:
             if not has_permission(Permission.MANAGE_STRUCTURE):

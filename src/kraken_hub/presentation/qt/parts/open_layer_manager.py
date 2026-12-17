@@ -21,18 +21,21 @@ class OpenLayerManagerMixin:
         "diffusion": "#34D399",
     }
 
-    def _archive_reason(self, project_id, layer_id) -> str:
-        """Reason from the most recent LayerArchived event for this layer."""
+    def _archived_reasons(self, project_id) -> dict[str, str]:
+        """Most recent archive reason per layer from a single LayerArchived query."""
 
-        events = self.service.history(
-            project_id, scope_id=str(layer_id), event_types=("LayerArchived",)
-        )
-        reason = ""
-        for event in events:
+        reasons: dict[str, str] = {}
+        for event in self.service.history(project_id, event_types=("LayerArchived",)):
             payload = getattr(event, "payload", None)
-            if isinstance(payload, Mapping) and payload.get("reason") is not None:
-                reason = str(payload["reason"])
-        return reason
+            if not isinstance(payload, Mapping):
+                continue
+            layer = payload.get("layer")
+            layer_id = str(layer.get("id") or "") if isinstance(layer, Mapping) else ""
+            if not layer_id:
+                continue
+            reason = payload.get("reason")
+            reasons[layer_id] = "" if reason is None else str(reason)
+        return reasons
 
     def _to_layer_item(self, layer) -> LayerListItem:
         return LayerListItem(
@@ -42,7 +45,7 @@ class OpenLayerManagerMixin:
             self._LAYER_COLORS[layer.type.value],
         )
 
-    def _archived_layer_items(self, layers, project_id) -> list[LayerListItem]:
+    def _archived_layer_items(self, layers, reasons: dict[str, str]) -> list[LayerListItem]:
         return [
             LayerListItem(
                 str(layer.id),
@@ -50,7 +53,7 @@ class OpenLayerManagerMixin:
                 layer.type.value,
                 self._LAYER_COLORS[layer.type.value],
                 active=False,
-                archive_reason=self._archive_reason(project_id, layer.id),
+                archive_reason=reasons.get(str(layer.id), ""),
             )
             for layer in layers
             if layer.state.value == "archived"
@@ -60,11 +63,13 @@ class OpenLayerManagerMixin:
         workspace._matrix_project = project
         all_layers = self.service.list_layers(project.id, include_archived=True)
         active = [layer for layer in all_layers if layer.state.value != "archived"]
+        archived = [layer for layer in all_layers if layer.state.value == "archived"]
         workspace.layer_model.replace_items(self._to_layer_item(layer) for layer in active)
         workspace.sync_layer_tabs()
         if (self._layer_dialog is not None
                 and str(getattr(self._layer_dialog, "project_id", project.id)) == str(project.id)):
-            self._layer_dialog.set_archived_layers(self._archived_layer_items(all_layers, project.id))
+            reasons = self._archived_reasons(project.id) if archived else {}
+            self._layer_dialog.set_archived_layers(self._archived_layer_items(archived, reasons))
             selected = getattr(self._layer_dialog, "selected_layer_id", "") or str(getattr(workspace, "_selected_layer_id", ""))
             self._layer_dialog.set_layers(
                 list(workspace.layer_model.items()),
@@ -145,9 +150,6 @@ class OpenLayerManagerMixin:
             if profile is not None:
                 profile.checkpoint("dialog_created")
         selected = getattr(self._layer_dialog, "selected_layer_id", "") or str(getattr(workspace, "_selected_layer_id", ""))
-        self._layer_dialog.set_archived_layers(
-            self._archived_layer_items(self.service.list_layers(project_id, include_archived=True), project_id)
-        )
         self._layer_dialog.set_layers(
             list(workspace.layer_model.items()),
             selected,
@@ -156,6 +158,16 @@ class OpenLayerManagerMixin:
             profile.checkpoint("layers_loaded")
         selected = getattr(self._layer_dialog, "selected_layer_id", "") or selected
         if selected and not self._refresh_layer_pipeline(project_id, selected):
+            return False
+        try:
+            archived = [
+                layer for layer in self.service.list_layers(project_id, include_archived=True)
+                if layer.state.value == "archived"
+            ]
+            reasons = self._archived_reasons(project_id) if archived else {}
+            self._layer_dialog.set_archived_layers(self._archived_layer_items(archived, reasons))
+        except Exception as exc:
+            self._error(str(exc))
             return False
         if profile is not None:
             profile.checkpoint("pipeline_ready")

@@ -85,3 +85,35 @@ def test_archived_layer_tooltip_shows_reason(qapp) -> None:
     qapp.processEvents()
 
     assert "версия неактуальна" in dialog.archived_layers.list.item(0).toolTip()
+
+
+def test_archived_restore_item_respects_gate(qapp, monkeypatch) -> None:
+    def gate(action: str) -> tuple[bool, str]:
+        if action == "restore_layer":
+            return False, "Недостаточно прав для изменения структуры проекта"
+        return True, ""
+
+    dialog = LayerManagerDialog("project-1", action_availability=gate)
+    dialog.set_layers([])
+    dialog.set_archived_layers([_archived()])
+    dialog.archived_layers.header.click()
+    dialog.show()
+    qapp.processEvents()
+
+    restore_requested: list[str] = []
+    dialog.restoreLayerRequested.connect(restore_requested.append)
+    item = dialog.archived_layers.list.item(0)
+    captured: dict[str, bool] = {}
+
+    def choose(menu, _pos):
+        restore = next(a for a in menu.actions() if a.text() == "Восстановить…")
+        captured["visible"] = restore.isVisible()
+        captured["enabled"] = restore.isEnabled()
+        return None
+
+    monkeypatch.setattr(QMenu, "exec", choose)
+    dialog.archived_layers.list._context_menu(
+        dialog.archived_layers.list.visualItemRect(item).center()
+    )
+    assert captured["visible"] is False
+    assert restore_requested == []

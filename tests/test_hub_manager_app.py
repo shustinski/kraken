@@ -107,6 +107,7 @@ from test_hub_manager_app_parts.contour_vectorize_receives import (
     test_contour_vectorize_receives_staged_base_layer_path,
     test_local_administration_page_is_wired_for_desktop_session,
     test_layer_manager_reports_history_failure_without_opening_dialog,
+    test_layer_manager_reports_archived_fetch_failure_without_opening_dialog,
 )
 from test_hub_manager_app_parts.delete_project_confirmation_tolerant import (
     test_delete_project_confirmation_accepts_invisible_name_variant,
@@ -160,4 +161,5 @@ _FACADE_EXPORTS = (
     test_contour_vectorize_receives_staged_base_layer_path,
     test_local_administration_page_is_wired_for_desktop_session,
     test_layer_manager_reports_history_failure_without_opening_dialog,
+    test_layer_manager_reports_archived_fetch_failure_without_opening_dialog,
 )

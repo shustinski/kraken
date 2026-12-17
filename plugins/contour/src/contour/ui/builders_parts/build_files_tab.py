@@ -232,6 +232,19 @@ def build_files_tab(self) -> QWidget:
     run_layout.addWidget(self.export_dataset_button)
     run_layout.addWidget(self.dataset_mode_checkbox)
 
+    # Dataset-edit sessions (bridge.setup_dataset_composition) reveal this
+    # composition list; ordinary sessions keep both widgets hidden.
+    section("dataset_composition_title_label")
+    self.dataset_composition_list = QListWidget()
+    self.dataset_composition_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    self.dataset_composition_list.setMaximumHeight(140)
+    self.dataset_composition_list.itemDoubleClicked.connect(self._on_dataset_composition_item_activated)
+    self.dataset_composition_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    self.dataset_composition_list.customContextMenuRequested.connect(self._on_dataset_composition_context_menu)
+    run_layout.addWidget(self.dataset_composition_list)
+    self.dataset_composition_title_label.setVisible(False)
+    self.dataset_composition_list.setVisible(False)
+
     section("run_section_vector_tools_label")
     self.antialias_opened_cif_button = QPushButton()
     self.antialias_opened_cif_button.setIcon(self._create_editor_action_icon("antialias_all"))

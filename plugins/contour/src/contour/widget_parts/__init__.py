@@ -1,3 +1,4 @@
+from .dataset_composition_panel import DatasetCompositionPanelMixin
 from .debug_mixin import WidgetDebugMixin
 from .extraction_controls_mixin import WidgetExtractionControlsMixin
 from .extraction_settings_mixin import WidgetExtractionSettingsMixin
@@ -10,6 +11,7 @@ from .settings_mixin import WidgetSettingsMixin
 from .ui_helpers_mixin import WidgetUiHelpersMixin
 
 __all__ = [
+    "DatasetCompositionPanelMixin",
     "WidgetDebugMixin",
     "WidgetExtractionControlsMixin",
     "WidgetExtractionSettingsMixin",

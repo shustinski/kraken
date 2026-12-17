@@ -170,6 +170,7 @@ from .utils import is_visible_image_path as is_visible_image_path
 from .utils import load_image_color as load_image_color
 from .utils import scan_image_files as scan_image_files
 from .widget_parts import (
+    DatasetCompositionPanelMixin,
     WidgetDebugMixin,
     WidgetExtractionControlsMixin,
     WidgetExtractionSettingsMixin,
@@ -208,6 +209,7 @@ class PolygonExtractionWidget(
     WidgetNavigationMixin,
     WidgetExtractionSettingsMixin,
     WidgetProcessingMixin,
+    DatasetCompositionPanelMixin,
     QWidget,
 ):
     _ui_theme: str

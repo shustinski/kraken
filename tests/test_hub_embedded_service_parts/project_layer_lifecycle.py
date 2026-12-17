@@ -88,3 +88,68 @@ class ProjectLayerLifecycleMixin:
             self.assertEqual(("Renamed", "active"), (rebuilt.name, rebuilt.state.value))
             self.assertEqual(("M1", 7, "archived"), (rebuilt_layer.name, rebuilt_layer.order, rebuilt_layer.state.value))
             self.assertIn("ProjectArchived", {item.event_type for item in service.activity_records()})
+
+    def test_archive_layer_records_reason_in_event(self) -> None:
+        with kraken_tempdir() as temporary:
+            service = EmbeddedProjectService(Path(temporary))
+            session = service.create_initial_account("owner", "Owner", "")
+            project = service.create_project(
+                principal=session.principal,
+                name="Original",
+                width=4,
+                height=3,
+                orientation=GridOrientation.Y_DOWN,
+                idempotency_key="project",
+            )
+            layer = service.create_layer(
+                principal=session.principal,
+                project=project,
+                name="Metal",
+                layer_type=LayerType.METAL,
+                order=0,
+                idempotency_key="layer",
+            )
+            service.archive_layer(
+                principal=session.principal,
+                project=project,
+                layer=layer,
+                idempotency_key="archive-layer",
+                reason="переработка разметки",
+            )
+            events = service.history(
+                project.id, scope_id=str(layer.id), event_types=("LayerArchived",)
+            )
+            self.assertEqual(1, len(events))
+            self.assertEqual("переработка разметки", events[0].payload["reason"])
+
+    def test_archive_layer_without_reason_records_empty_string(self) -> None:
+        with kraken_tempdir() as temporary:
+            service = EmbeddedProjectService(Path(temporary))
+            session = service.create_initial_account("owner", "Owner", "")
+            project = service.create_project(
+                principal=session.principal,
+                name="Original",
+                width=4,
+                height=3,
+                orientation=GridOrientation.Y_DOWN,
+                idempotency_key="project",
+            )
+            layer = service.create_layer(
+                principal=session.principal,
+                project=project,
+                name="Metal",
+                layer_type=LayerType.METAL,
+                order=0,
+                idempotency_key="layer",
+            )
+            service.archive_layer(
+                principal=session.principal,
+                project=project,
+                layer=layer,
+                idempotency_key="archive-layer",
+            )
+            events = service.history(
+                project.id, scope_id=str(layer.id), event_types=("LayerArchived",)
+            )
+            self.assertEqual(1, len(events))
+            self.assertEqual("", events[0].payload["reason"])

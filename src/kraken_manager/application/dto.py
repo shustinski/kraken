@@ -202,6 +202,7 @@ class ArchiveLayerCommand:
     project_id: ProjectId
     layer_id: LayerId
     expected_revision: int
+    reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)

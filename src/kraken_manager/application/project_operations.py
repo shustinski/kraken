@@ -79,7 +79,15 @@ class CatalogOperations(Protocol):
 
 
 class LayersOperations(Protocol):
-    def archive_layer(self, *, principal: Principal, project: Project, layer: Layer, idempotency_key: str) -> Layer: ...
+    def archive_layer(
+        self,
+        *,
+        principal: Principal,
+        project: Project,
+        layer: Layer,
+        idempotency_key: str,
+        reason: str = "",
+    ) -> Layer: ...
 
     def create_external_layer(
         self,

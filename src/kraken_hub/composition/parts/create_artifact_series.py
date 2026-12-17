@@ -63,6 +63,7 @@ class CreateArtifactSeriesMixin:
         project: Project,
         layer: Layer,
         idempotency_key: str,
+        reason: str = "",
     ) -> Layer:
         return self._commands(str(project.id)).execute(
             ArchiveLayerCommand(
@@ -70,6 +71,7 @@ class CreateArtifactSeriesMixin:
                 project_id=project.id,
                 layer_id=layer.id,
                 expected_revision=layer.revision,
+                reason=reason,
             )
         )
 

@@ -194,6 +194,10 @@ class _LayerMutationHandler(_LifecycleHandler):
     def mutate(self, layer: Layer, command: object) -> Layer:
         raise NotImplementedError
 
+    def _command_payload(self, command: object) -> dict[str, object]:
+        """Extra event payload fields contributed by a concrete command."""
+        return {}
+
     def __call__(self, command: object) -> Layer:
         with self._uow_factory() as uow:
             project = uow.projections.get_project(command.project_id)
@@ -218,7 +222,7 @@ class _LayerMutationHandler(_LifecycleHandler):
                 stream_id=_layer_stream(layer),
                 revision=next_layer.revision,
                 event_type=self.event_type,
-                payload={"layer": _layer_payload(next_layer)},
+                payload={"layer": _layer_payload(next_layer), **self._command_payload(command)},
             )
             uow.event_store.append(
                 _layer_stream(layer), expected_revision=layer.revision, events=(event,)
@@ -309,6 +313,9 @@ class ArchiveLayerHandler(_LayerMutationHandler):
         if layer.state is StructureState.ARCHIVED:
             raise ConflictError("Layer is already archived")
         return layer.archive(expected_revision=command.expected_revision)
+
+    def _command_payload(self, command: ArchiveLayerCommand) -> dict[str, object]:
+        return {"reason": command.reason}
 
 
 __all__ = [

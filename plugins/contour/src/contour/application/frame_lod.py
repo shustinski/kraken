@@ -14,6 +14,9 @@ from ..utils import load_image_color
 
 # Площадь пересечения в px², ниже которой кадры считаются равными при автосмене текущего.
 _FOLLOW_AREA_EPSILON = 1e-6
+# Кандидат переключает текущий кадр только при запасе площади не менее 10% — гистерезис
+# против «моргания» на границе обзора; переключение обратно требует тех же 10% от нового.
+_FOLLOW_AREA_RATIO = 1.10
 
 
 class FixedGridFrameLayout:
@@ -94,8 +97,9 @@ class FixedGridFrameLayout:
 
     def follow_candidate_frame_id(self, viewport_rect: QRectF, lod: int, current_frame_id: int | None) -> int | None:
         """Frame to auto-switch to when panning the field: the one covering the viewport
-        strictly better than the current frame.  Equal areas keep the current frame; ties
-        between candidates resolve toward the viewport center."""
+        with at least a 10% area advantage over the current frame (hysteresis against
+        flicker at view borders).  Smaller advantages and ties keep the current frame;
+        ties between candidates resolve toward the viewport center."""
         if self.frame_count <= 0 or viewport_rect.isEmpty():
             return None
         center = viewport_rect.center()
@@ -123,7 +127,7 @@ class FixedGridFrameLayout:
                 best_distance_sq = distance_sq
         if best_id is None:
             return None
-        return best_id if best_area > current_area + _FOLLOW_AREA_EPSILON else None
+        return best_id if best_area > current_area * _FOLLOW_AREA_RATIO + _FOLLOW_AREA_EPSILON else None
 
 
 class PyramidFrameStore:

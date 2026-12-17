@@ -188,8 +188,18 @@ def _grid_layout() -> FixedGridFrameLayout:
 
 
 def test_follow_candidate_prefers_frame_covering_viewport_better() -> None:
-    # Кадр 0 (x 0..64) виден на 24 px, кадр 1 (x 68..132) — целиком.
+    # Кадр 0 (x 0..64) виден на 24 px, кадр 1 (x 68..132) — целиком (в 2,7 раза больше).
     assert _grid_layout().follow_candidate_frame_id(QRectF(40.0, 0.0, 100.0, 48.0), 0, 0) == 1
+
+
+def test_follow_candidate_keeps_current_when_advantage_below_ten_percent() -> None:
+    # Кадр 0 виден на 60 px (2880 px²), кадр 1 целиком (3072 px²) — запас всего ~6,7%.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(4.0, 0.0, 136.0, 48.0), 0, 0) is None
+
+
+def test_follow_candidate_switches_when_advantage_above_ten_percent() -> None:
+    # Кадр 0 виден на 50 px (2400 px²), кадр 1 целиком (3072 px²) — запас ~28%.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(14.0, 0.0, 126.0, 48.0), 0, 0) == 1
 
 
 def test_follow_candidate_keeps_current_on_area_tie() -> None:

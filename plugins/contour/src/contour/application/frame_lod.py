@@ -12,6 +12,9 @@ from PyQt6.QtCore import QRectF
 
 from ..utils import load_image_color
 
+# Площадь пересечения в px², ниже которой кадры считаются равными при автосмене текущего.
+_FOLLOW_AREA_EPSILON = 1e-6
+
 
 class FixedGridFrameLayout:
     """Deterministic frame-id <-> scene geometry mapping for pyramid/contact-sheet views."""
@@ -88,6 +91,39 @@ class FixedGridFrameLayout:
                 if frame_id is not None:
                     frame_ids.append(frame_id)
         return frame_ids
+
+    def follow_candidate_frame_id(self, viewport_rect: QRectF, lod: int, current_frame_id: int | None) -> int | None:
+        """Frame to auto-switch to when panning the field: the one covering the viewport
+        strictly better than the current frame.  Equal areas keep the current frame; ties
+        between candidates resolve toward the viewport center."""
+        if self.frame_count <= 0 or viewport_rect.isEmpty():
+            return None
+        center = viewport_rect.center()
+        current_area = 0.0
+        best_id: int | None = None
+        best_area = 0.0
+        best_distance_sq = float("inf")
+        for frame_id in self.frame_ids_intersecting(viewport_rect, lod, buffer_cells=0):
+            intersection = viewport_rect.intersected(self.frame_id_to_scene_rect(frame_id, lod))
+            area = intersection.width() * intersection.height()
+            if area <= 0.0:
+                continue
+            if frame_id == current_frame_id:
+                current_area = area
+                continue
+            intersection_center = intersection.center()
+            distance_sq = (intersection_center.x() - center.x()) ** 2 + (
+                intersection_center.y() - center.y()
+            ) ** 2
+            if area > best_area + _FOLLOW_AREA_EPSILON or (
+                abs(area - best_area) <= _FOLLOW_AREA_EPSILON and distance_sq < best_distance_sq
+            ):
+                best_id = frame_id
+                best_area = area
+                best_distance_sq = distance_sq
+        if best_id is None:
+            return None
+        return best_id if best_area > current_area + _FOLLOW_AREA_EPSILON else None
 
 
 class PyramidFrameStore:

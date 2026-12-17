@@ -181,3 +181,27 @@ def test_frame_matrix_keeps_thumbnails_when_store_instance_is_unchanged(
     view.setPyramidFrameStore(store)
 
     assert view._pyramid_generation == generation
+
+
+def _grid_layout() -> FixedGridFrameLayout:
+    return FixedGridFrameLayout(frame_count=12, columns=4, frame_store=FakePyramidStore(), gap=4)
+
+
+def test_follow_candidate_prefers_frame_covering_viewport_better() -> None:
+    # Кадр 0 (x 0..64) виден на 24 px, кадр 1 (x 68..132) — целиком.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(40.0, 0.0, 100.0, 48.0), 0, 0) == 1
+
+
+def test_follow_candidate_keeps_current_on_area_tie() -> None:
+    # Кадры 1 и 2 видны целиком одинаково; текущий — 1.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(68.0, 0.0, 132.0, 48.0), 0, 1) is None
+
+
+def test_follow_candidate_breaks_area_ties_toward_viewport_center() -> None:
+    # Кадры 1,2,3 целиком; центр вьюпорта x=168 совпадает с центром кадра 2.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(68.0, 0.0, 200.0, 48.0), 0, 0) == 2
+
+
+def test_follow_candidate_returns_none_when_viewport_in_gap() -> None:
+    # Щель x 200..204 между кадрами 2 и 3.
+    assert _grid_layout().follow_candidate_frame_id(QRectF(200.0, 0.0, 4.0, 48.0), 0, 0) is None

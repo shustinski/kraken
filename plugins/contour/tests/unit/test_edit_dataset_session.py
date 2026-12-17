@@ -293,15 +293,19 @@ def test_attach_edit_session_enables_dataset_mode_even_when_off(tmp_path) -> Non
     assert editor.dataset_mode_checkbox.isChecked() is True
 
 
-def test_attach_non_edit_dataset_session_leaves_panel_unset(tmp_path) -> None:
+def test_attach_non_edit_dataset_session_wires_the_empty_composition(tmp_path) -> None:
     session = _load_staged(tmp_path, _manifest())
     editor = _CompositionEditor()
     window = _AttachWindow(editor)
 
     session.attach_return_action(window)
 
-    assert editor.setup_calls == []
-    assert not hasattr(editor, "_dataset_composition_remove_handler")
+    # A create session shows the panel too; nothing has been exported yet.
+    assert editor.setup_calls == [[]]
+    assert callable(editor._dataset_composition_remove_handler)
+    assert callable(editor._dataset_composition_provider)
+    # Dataset mode is not forced in a create session.
+    assert editor.dataset_mode_checkbox.isChecked() is False
 
 
 # --- republish excludes dropped members from the archive and manifest ---------

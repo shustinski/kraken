@@ -47,6 +47,10 @@ class ExportDatasetFrameStateMixin:
             self._append_log(message)
             if not result.saved_files:
                 self._last_vector_persist_error = message
+        if result.saved_files:
+            # Managed dataset sessions show the composition live: a new export
+            # (or an overwrite of an already-listed frame) refreshes the rows.
+            self.refresh_dataset_composition()
         return result.saved_files
 
     def export_current_frame_to_dataset(self: Any, dataset_directory: str | None = None) -> dict[str, str]:

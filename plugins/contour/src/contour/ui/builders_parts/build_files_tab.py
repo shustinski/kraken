@@ -1,5 +1,6 @@
 """builders: build files tab."""
 from __future__ import annotations
+
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -17,9 +18,11 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
 from contour.ui.frame_matrix_view import FrameMatrixGraphicsView
 from contour.ui.frame_path_list_model import FramePathListView
 from contour.ui.status_list_delegate import attach_status_row_delegate
+
 
 def build_files_tab(self) -> QWidget:
     tab = QWidget()
@@ -232,8 +235,8 @@ def build_files_tab(self) -> QWidget:
     run_layout.addWidget(self.export_dataset_button)
     run_layout.addWidget(self.dataset_mode_checkbox)
 
-    # Dataset-edit sessions (bridge.setup_dataset_composition) reveal this
-    # composition list; ordinary sessions keep both widgets hidden.
+    # Kraken dataset-prepare sessions (bridge.setup_dataset_composition) reveal
+    # this composition list; ordinary sessions keep both widgets hidden.
     section("dataset_composition_title_label")
     self.dataset_composition_list = QListWidget()
     self.dataset_composition_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)

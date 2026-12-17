@@ -140,13 +140,16 @@ def _atomic_write(path: Path, payload: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class DatasetCompositionMember:
-    """One frame of an edited dataset composition shown in the Contour panel."""
+    """One frame of the dataset composition shown in the Contour panel."""
 
     stem: str
     frame_id: str
     x: int
     y: int
     image_path: str
+    # False when the composition folder holds the image but no CIF label; the
+    # panel then warns that the frame is not export-ready yet.
+    has_cif: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,7 +277,14 @@ class ContourKrakenSession:
         return isinstance(edit_of, Mapping) and bool(edit_of.get("artifact_version_id"))
 
     def composition_members(self) -> tuple[DatasetCompositionMember, ...]:
-        """Frames of the current composition: one row per job image input."""
+        """Frames of the current composition shown in the panel.
+
+        An edit session composes the job's pinned inputs minus the dropped
+        stems; a create session reflects whatever the user has already
+        exported into the dataset copy, recomputed on every call.
+        """
+        if not self.is_dataset_edit:
+            return self._exported_composition_members()
         return tuple(
             DatasetCompositionMember(
                 stem=Path(item.relative_path).stem,
@@ -284,7 +294,53 @@ class ContourKrakenSession:
                 image_path=str(source_path),
             )
             for item, source_path in zip(self.manifest.inputs, self.input_paths, strict=True)
+            if Path(item.relative_path).stem.casefold() not in self.excluded_stems
         )
+
+    def _exported_composition_members(self) -> tuple[DatasetCompositionMember, ...]:
+        """Live rows for a create session: one per stem exported into the copy.
+
+        Mapped stems (a manifest input shares the stem) come first in matrix
+        coordinate order and carry the workspace INPUT path, so double-click
+        opens the real frame. Stray stems follow alphabetically and cannot
+        activate anything.
+        """
+        images = self.output_directory / "images"
+        labels = self.output_directory / "cif"
+        stems: dict[str, str] = {}  # casefolded stem -> displayed file stem
+        label_keys: set[str] = set()
+        if images.is_dir():
+            for path in sorted(images.glob("*")):
+                if path.is_file():
+                    stems.setdefault(path.stem.casefold(), path.stem)
+        if labels.is_dir():
+            for path in sorted(labels.glob("*.cif")):
+                if path.is_file():
+                    stems.setdefault(path.stem.casefold(), path.stem)
+                    label_keys.add(path.stem.casefold())
+        inputs_by_stem = {
+            Path(item.relative_path).stem.casefold(): (item, source_path)
+            for item, source_path in zip(self.manifest.inputs, self.input_paths, strict=True)
+        }
+        mapped = sorted(
+            (key for key in stems if key in inputs_by_stem),
+            key=lambda key: (inputs_by_stem[key][0].y, inputs_by_stem[key][0].x),
+        )
+        stray = sorted(key for key in stems if key not in inputs_by_stem)
+        members: list[DatasetCompositionMember] = []
+        for key in (*mapped, *stray):
+            frame = inputs_by_stem.get(key)
+            members.append(
+                DatasetCompositionMember(
+                    stem=stems[key],
+                    frame_id=frame[0].frame_id if frame is not None else "",
+                    x=frame[0].x if frame is not None else 0,
+                    y=frame[0].y if frame is not None else 0,
+                    image_path=str(frame[1]) if frame is not None else "",
+                    has_cif=key in label_keys,
+                )
+            )
+        return tuple(members)
 
     def drop_dataset_member(self, stem: str) -> None:
         """Remove a member from the export scope and delete its exported files."""
@@ -298,7 +354,12 @@ class ContourKrakenSession:
             for path in directory.glob(suffix):
                 if path.is_file() and path.stem.casefold() == normalized:
                     path.unlink(missing_ok=True)
-        self.excluded_stems.add(normalized)
+        if self.is_dataset_edit:
+            # An edit must keep the dropped frame out of the republished archive
+            # even if persistence writes its copy back. In a create session a
+            # later re-export is a legitimate way to add the frame again, so
+            # nothing is excluded there.
+            self.excluded_stems.add(normalized)
 
     def _member_bytes(self, relative_path: str) -> bytes:
         """Authoritative bytes of one manifest input, checksum-verified in transit."""
@@ -636,15 +697,23 @@ class ContourKrakenSession:
                 )
             else:
                 widget.load_images([str(path) for path in self.input_paths], image_list_mode=IMAGE_LIST_MODE_EXPLICIT)
-        if self.is_dataset_edit and hasattr(window._widget, "setup_dataset_composition"):
+        if (
+            self.manifest.operation == PluginOperation.PREPARE_DATASET.value
+            and hasattr(window._widget, "setup_dataset_composition")
+        ):
             widget = window._widget
-            checkbox = getattr(widget, "dataset_mode_checkbox", None)
-            if checkbox is not None and not checkbox.isChecked():
-                # Edits must keep persisting into the dataset copy so the
-                # re-exported archive contains them; the launch normally does
-                # this via --dataset-dir, this guards direct session attaches.
-                checkbox.setChecked(True)
+            if self.is_dataset_edit:
+                checkbox = getattr(widget, "dataset_mode_checkbox", None)
+                if checkbox is not None and not checkbox.isChecked():
+                    # Edits must keep persisting into the dataset copy so the
+                    # re-exported archive contains them; the launch normally does
+                    # this via --dataset-dir, this guards direct session attaches.
+                    checkbox.setChecked(True)
+            # Both dataset modes show «Состав выборки»: an edit session shows the
+            # pinned composition, a create session the frames exported so far.
+            # The provider lets the panel re-read the composition after writes.
             widget._dataset_composition_remove_handler = self.drop_dataset_member
+            widget._dataset_composition_provider = self.composition_members
             widget.setup_dataset_composition(self.composition_members())
         if hasattr(window._widget, "lock_paths_for_kraken"):
             # Results are always collected from the job's staging directory,

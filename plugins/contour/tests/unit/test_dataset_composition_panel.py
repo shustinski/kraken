@@ -8,6 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from kraken_core.plugin_protocol import PluginFrameInput, PluginJobManifest
@@ -149,3 +150,121 @@ def test_remove_member_without_exported_files_still_excludes_and_drops_row(view,
 
     assert session.excluded_stems == {"a"}
     assert list_widget.count() == 1
+
+
+# --- create-mode panel behavior ------------------------------------------------
+
+
+def test_empty_composition_reveals_panel_with_unobtrusive_hint(view) -> None:
+    view.widget.setup_dataset_composition(())
+
+    list_widget = view.widget.dataset_composition_list
+    assert list_widget.isVisibleTo(view) is True
+    assert list_widget.count() == 1
+    hint = list_widget.item(0)
+    assert "экспортируйте" in hint.text()
+    assert not (hint.flags() & Qt.ItemFlag.ItemIsEnabled)
+    assert not (hint.flags() & Qt.ItemFlag.ItemIsSelectable)
+
+
+def test_hint_row_ignores_removal(view) -> None:
+    view.widget.setup_dataset_composition(())
+    removed: list[str] = []
+    view.widget._dataset_composition_remove_handler = removed.append
+
+    view.widget._remove_dataset_composition_member(view.widget.dataset_composition_list.item(0))
+
+    assert removed == []
+    assert view.widget.dataset_composition_list.count() == 1
+
+
+def test_removing_the_last_member_restores_the_hint(view, tmp_path) -> None:
+    session = _edit_session(tmp_path)
+    _exported_dataset(session, "a")
+    view.widget._dataset_composition_remove_handler = session.drop_dataset_member
+    members = (session.composition_members()[0],)
+    view.widget.setup_dataset_composition(members)
+    list_widget = view.widget.dataset_composition_list
+
+    view.widget._remove_dataset_composition_member(list_widget.item(0))
+
+    assert list_widget.count() == 1
+    assert "экспортируйте" in list_widget.item(0).text()
+
+
+def test_row_without_label_notes_missing_cif_in_tooltip(view, tmp_path) -> None:
+    members = (
+        DatasetCompositionMember(
+            stem="a", frame_id="frame-a", x=1, y=1, image_path=str(tmp_path / "a.png"), has_cif=False
+        ),
+    )
+
+    view.widget.setup_dataset_composition(members)
+
+    tooltip = view.widget.dataset_composition_list.item(0).toolTip()
+    assert "нет CIF-разметки" in tooltip
+    assert "(1, 1)" in tooltip
+
+
+def test_unmapped_row_shows_no_coordinates_in_tooltip(view) -> None:
+    members = (DatasetCompositionMember(stem="stray", frame_id="", x=0, y=0, image_path="", has_cif=True),)
+
+    view.widget.setup_dataset_composition(members)
+
+    tooltip = view.widget.dataset_composition_list.item(0).toolTip()
+    assert "(0, 0)" not in tooltip
+    assert "папк" in tooltip
+
+
+def test_double_click_on_unmapped_row_does_not_navigate(view, monkeypatch) -> None:
+    members = (DatasetCompositionMember(stem="stray", frame_id="", x=0, y=0, image_path="", has_cif=True),)
+    activated: list[str] = []
+    monkeypatch.setattr(view.widget, "_activate_frame_path_from_matrix", activated.append)
+    view.widget.setup_dataset_composition(members)
+
+    view.widget._on_dataset_composition_item_activated(view.widget.dataset_composition_list.item(0))
+
+    assert activated == []
+
+
+def test_refresh_without_provider_keeps_rows(view, tmp_path) -> None:
+    view.widget.setup_dataset_composition(_members(tmp_path))
+
+    view.widget.refresh_dataset_composition()
+
+    assert view.widget.dataset_composition_list.count() == 2
+
+
+def test_refresh_refills_rows_and_preserves_selection_by_stem(view, tmp_path) -> None:
+    members = list(_members(tmp_path))
+    view.widget._dataset_composition_provider = lambda: list(members)
+    view.widget.setup_dataset_composition(members)
+    list_widget = view.widget.dataset_composition_list
+    list_widget.setCurrentRow(1)
+
+    members.pop(0)
+    view.widget.refresh_dataset_composition()
+
+    assert [list_widget.item(index).text() for index in range(list_widget.count())] == ["b"]
+    current = list_widget.currentItem()
+    assert current is not None
+    assert current.text() == "b"
+
+
+def test_export_frame_refreshes_the_panel(view, tmp_path, monkeypatch) -> None:
+    members: list[DatasetCompositionMember] = []
+    view.widget._dataset_composition_provider = lambda: list(members)
+    view.widget.setup_dataset_composition(members)
+    monkeypatch.setattr(
+        "contour.widget_parts.processing_mixin_parts.export_dataset_frame_state.export_frame_to_dataset",
+        lambda **_kwargs: SimpleNamespace(saved_files={"image": "a.png"}, message_key=None, message_kwargs=None),
+    )
+    # The write lands on disk between the provider calls, like a real export.
+    members.append(
+        DatasetCompositionMember(stem="a", frame_id="frame-a", x=1, y=1, image_path=str(tmp_path / "a.png"))
+    )
+
+    view.widget._export_dataset_frame_for_state(str(tmp_path / "a.png"), None, [])
+
+    list_widget = view.widget.dataset_composition_list
+    assert [list_widget.item(index).text() for index in range(list_widget.count())] == ["a"]

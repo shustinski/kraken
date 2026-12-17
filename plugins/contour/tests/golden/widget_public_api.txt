@@ -33,6 +33,7 @@ load_images
 lock_paths_for_kraken
 lock_sources_for_kraken
 process_current_image
+refresh_dataset_composition
 refresh_image_list
 remove_images
 remove_source

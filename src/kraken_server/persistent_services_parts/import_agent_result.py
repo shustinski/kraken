@@ -2,6 +2,7 @@
 from __future__ import annotations
 import base64
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
@@ -32,6 +33,7 @@ from kraken_core.plugin_protocol import PluginResultManifest
 from kraken_manager.infrastructure.plugin.result_reader import ImportedResultContentReader, domain_result_from_transport
 from kraken_manager.infrastructure.filesystem._codec import encode_model
 from kraken_manager.infrastructure.plugin.result_workspace import MATERIALIZED_RESULT_CAPABILITIES, materialize_plugin_result
+from kraken_manager.domain.layer_board import DATASET_PREPARE_CAPABILITY
 from kraken_manager.domain.project import StructureState
 from kraken_server.services import CommandContext, ConflictError, ForbiddenError, NotFoundError, ValidationError
 
@@ -40,6 +42,8 @@ from kraken_server.persistent_services_parts.layer_source_scan import (
     _AgentBlobResultReader,
     _project_id,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _history_item(position: int, event: Any) -> dict[str, Any]:
@@ -198,6 +202,8 @@ class ImportAgentResultMixin:
 
                         synchronize_vector_layer(self, str(job.project_id), str(job.layer_id),
                                                  representation_id=str(job.target_representation_id))
+            if job.capability == DATASET_PREPARE_CAPABILITY and imported.versions:
+                self._record_dataset_membership(job, imported)
             return {
                 "job": encode_model(imported.job),
                 "versions": [encode_model(item) for item in imported.versions],
@@ -207,6 +213,35 @@ class ImportAgentResultMixin:
         except Exception as exc:
             self._translate_lifecycle_error(exc)
             raise AssertionError("unreachable")
+
+    def _record_dataset_membership(self, job: Any, imported: Any) -> None:
+        """Record which job frames the published выборка contains.
+
+        Membership is derived catalog data: a failure here must not undo the
+        committed publication import, so problems are logged, never raised.
+        """
+        from kraken_server.dataset_members import record_dataset_members
+
+        dataset_version = next(
+            (
+                item for item in imported.versions
+                if str(item.parameters.get("plugin_output_role") or "") == "dataset"
+            ),
+            None,
+        )
+        if dataset_version is None:
+            return
+        try:
+            with self.uow_factory() as uow:
+                # Reuse the authoritative submit manifest (it lists every job input frame).
+                original = ImportPluginResultHandler._created_manifest(uow, job)
+            known_frame_ids = {str(item.frame_id) for item in original.inputs}
+            with self.uow_factory.blobs.open(dataset_version.blob) as stream:
+                record_dataset_members(
+                    self.engine, str(dataset_version.id), stream, known_frame_ids=known_frame_ids,
+                )
+        except Exception:
+            LOGGER.warning("Failed to record dataset membership for job %s", job.id, exc_info=True)
 
     def fail_agent_job(self, job_id: str, error: str) -> dict[str, Any]:
         try:

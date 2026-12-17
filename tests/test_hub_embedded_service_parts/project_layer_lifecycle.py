@@ -153,3 +153,85 @@ class ProjectLayerLifecycleMixin:
             )
             self.assertEqual(1, len(events))
             self.assertEqual("", events[0].payload["reason"])
+
+    def test_restore_layer_returns_to_active(self) -> None:
+        from kraken_manager.application.errors import ConflictError
+
+        with kraken_tempdir() as temporary:
+            service = EmbeddedProjectService(Path(temporary))
+            session = service.create_initial_account("owner", "Owner", "")
+            project = service.create_project(
+                principal=session.principal,
+                name="Original",
+                width=4,
+                height=3,
+                orientation=GridOrientation.Y_DOWN,
+                idempotency_key="project",
+            )
+            layer = service.create_layer(
+                principal=session.principal,
+                project=project,
+                name="Metal",
+                layer_type=LayerType.METAL,
+                order=3,
+                idempotency_key="layer",
+            )
+            archived = service.archive_layer(
+                principal=session.principal,
+                project=project,
+                layer=layer,
+                idempotency_key="archive-layer",
+            )
+            self.assertEqual((), service.list_layers(project.id))
+            restored = service.restore_layer(
+                principal=session.principal,
+                project=project,
+                layer=archived,
+                idempotency_key="restore-layer",
+            )
+            self.assertEqual(("active", 3), (restored.state.value, restored.order))
+            self.assertEqual((restored.id,), tuple(item.id for item in service.list_layers(project.id)))
+            self.assertIn("LayerRestored", {item.event_type for item in service.activity_records()})
+            with self.assertRaises(ConflictError):
+                service.restore_layer(
+                    principal=session.principal,
+                    project=project,
+                    layer=restored,
+                    idempotency_key="restore-layer-again",
+                )
+
+    def test_rebuilt_projection_applies_restore(self) -> None:
+        with kraken_tempdir() as temporary:
+            service = EmbeddedProjectService(Path(temporary))
+            session = service.create_initial_account("owner", "Owner", "")
+            project = service.create_project(
+                principal=session.principal,
+                name="Original",
+                width=4,
+                height=3,
+                orientation=GridOrientation.Y_DOWN,
+                idempotency_key="project",
+            )
+            layer = service.create_layer(
+                principal=session.principal,
+                project=project,
+                name="Metal",
+                layer_type=LayerType.METAL,
+                order=0,
+                idempotency_key="layer",
+            )
+            archived = service.archive_layer(
+                principal=session.principal,
+                project=project,
+                layer=layer,
+                idempotency_key="archive-layer",
+            )
+            service.restore_layer(
+                principal=session.principal,
+                project=project,
+                layer=archived,
+                idempotency_key="restore-layer",
+            )
+            SQLiteProjectionStore(service.catalog_root, str(project.id)).destroy_cache()
+            rebuilt = service.list_layers(project.id)[0]
+            self.assertEqual("active", rebuilt.state.value)

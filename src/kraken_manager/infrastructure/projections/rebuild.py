@@ -200,7 +200,7 @@ class ProjectionRebuilder:
             if project is not None:
                 self._save("project", replace(project, revision=event.revision), event)
             return True
-        if event.event_type in {"LayerRenamed", "LayerReordered", "LayersReordered", "LayerArchived"}:
+        if event.event_type in {"LayerRenamed", "LayerReordered", "LayersReordered", "LayerArchived", "LayerRestored"}:
             raw = payload.get("layer")
             if not isinstance(raw, Mapping):
                 raise ValueError("Layer lifecycle event has no aggregate snapshot")

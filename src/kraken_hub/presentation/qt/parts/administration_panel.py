@@ -111,6 +111,7 @@ def _administration_panel(
             "LayerCreated": "Создан слой",
             "LayerRenamed": "Переименован слой",
             "LayerArchived": "Слой архивирован",
+            "LayerRestored": "Слой восстановлен",
             "RepresentationCreated": "Создана репрезентация",
             "RepresentationRenamed": "Переименована репрезентация",
             "RepresentationActivated": "Репрезентация активирована",

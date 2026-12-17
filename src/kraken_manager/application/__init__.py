@@ -45,6 +45,7 @@ from .dto import (
     RenameRepresentationCommand,
     ReorderLayerCommand,
     ReorderLayersCommand,
+    RestoreLayerCommand,
     RestoreProjectCommand,
     RetryPluginJobCommand,
     RevokeProjectRoleCommand,
@@ -143,6 +144,7 @@ from .lifecycle import (
     RenameProjectHandler,
     ReorderLayerHandler,
     ReorderLayersHandler,
+    RestoreLayerHandler,
     RestoreProjectHandler,
 )
 
@@ -239,6 +241,8 @@ __all__ = [
     "ReorderLayerHandler",
     "ReorderLayersCommand",
     "ReorderLayersHandler",
+    "RestoreLayerCommand",
+    "RestoreLayerHandler",
     "RestoreProjectCommand",
     "RestoreProjectHandler",
     "RetryPluginJobCommand",

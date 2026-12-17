@@ -267,6 +267,15 @@ class Layer:
             revision=_next_revision(self.revision, expected_revision),
         )
 
+    def restore(self, *, expected_revision: int | None = None) -> Layer:
+        if self.state is StructureState.ACTIVE:
+            return self
+        return replace(
+            self,
+            state=StructureState.ACTIVE,
+            revision=_next_revision(self.revision, expected_revision),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class Representation:

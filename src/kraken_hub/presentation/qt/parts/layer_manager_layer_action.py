@@ -23,6 +23,29 @@ class LayerManagerLayerActionMixin(PipelineControllerMixin):
             except Exception as exc:
                 self._error(str(exc))
             return
+        if action == "restore_layer":
+            workspace = self._workspace
+            project = self.service.get_project(self._project_id)
+            if workspace is None or project is None:
+                return
+            layer = self.service.get_layer(project.id, _layer_id)
+            if layer is None:
+                self._error("Слой больше не доступен")
+                return
+            try:
+                self.service.restore_layer(
+                    principal=self.session.principal,
+                    project=project,
+                    layer=layer,
+                    idempotency_key=str(uuid4()),
+                )
+            except Exception as exc:
+                self._error(str(exc))
+                return
+            latest = self.service.get_project(project.id)
+            if latest is not None:
+                self._load_layers(workspace, latest)
+            return
         if action in {"rename_layer", "archive_layer"}:
             from PyQt6.QtWidgets import QInputDialog, QMessageBox
 

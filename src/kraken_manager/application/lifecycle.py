@@ -13,6 +13,7 @@ from kraken_manager.application.dto import (
     RenameProjectCommand,
     ReorderLayerCommand,
     ReorderLayersCommand,
+    RestoreLayerCommand,
     RestoreProjectCommand,
 )
 from kraken_manager.application.errors import ConcurrencyError, ConflictError, NotFoundError
@@ -318,6 +319,15 @@ class ArchiveLayerHandler(_LayerMutationHandler):
         return {"reason": command.reason}
 
 
+class RestoreLayerHandler(_LayerMutationHandler):
+    event_type = "LayerRestored"
+
+    def mutate(self, layer: Layer, command: RestoreLayerCommand) -> Layer:
+        if layer.state is StructureState.ACTIVE:
+            raise ConflictError("Layer is already active")
+        return layer.restore(expected_revision=command.expected_revision)
+
+
 __all__ = [
     "ArchiveLayerHandler",
     "ArchiveProjectHandler",
@@ -325,5 +335,6 @@ __all__ = [
     "RenameProjectHandler",
     "ReorderLayerHandler",
     "ReorderLayersHandler",
+    "RestoreLayerHandler",
     "RestoreProjectHandler",
 ]

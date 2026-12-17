@@ -89,6 +89,10 @@ class LayersOperations(Protocol):
         reason: str = "",
     ) -> Layer: ...
 
+    def restore_layer(
+        self, *, principal: Principal, project: Project, layer: Layer, idempotency_key: str
+    ) -> Layer: ...
+
     def create_external_layer(
         self,
         *,

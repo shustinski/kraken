@@ -7,6 +7,7 @@ from kraken_manager.application.dto import (
     CommandContext,
     CreateArtifactSeriesCommand,
     ReorderLayerCommand,
+    RestoreLayerCommand,
 )
 from kraken_manager.domain.artifacts import (
     ArtifactScope,
@@ -72,6 +73,23 @@ class CreateArtifactSeriesMixin:
                 layer_id=layer.id,
                 expected_revision=layer.revision,
                 reason=reason,
+            )
+        )
+
+    def restore_layer(
+        self,
+        *,
+        principal: Principal,
+        project: Project,
+        layer: Layer,
+        idempotency_key: str,
+    ) -> Layer:
+        return self._commands(str(project.id)).execute(
+            RestoreLayerCommand(
+                context=CommandContext(actor=principal, idempotency_key=idempotency_key),
+                project_id=project.id,
+                layer_id=layer.id,
+                expected_revision=layer.revision,
             )
         )
 

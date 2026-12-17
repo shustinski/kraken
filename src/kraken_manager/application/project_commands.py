@@ -53,6 +53,7 @@ from kraken_manager.application.dto import (
     ReorderLayerCommand,
     ReorderLayersCommand,
     RequestReviewChangesCommand,
+    RestoreLayerCommand,
     RestoreProjectCommand,
     ReviseNoteCommand,
     RevokeProjectRoleCommand,
@@ -68,6 +69,7 @@ from kraken_manager.application.lifecycle import (
     RenameProjectHandler,
     ReorderLayerHandler,
     ReorderLayersHandler,
+    RestoreLayerHandler,
     RestoreProjectHandler,
 )
 from kraken_manager.application.plugin_jobs_parts.synchronize_plugin_job_handler import SynchronizePluginJobHandler
@@ -194,6 +196,9 @@ _COMMAND_HANDLERS = {
     ),
     RequestReviewChangesCommand: ProjectCommandDefinition(
         RequestReviewChangesCommand, RequestReviewChangesHandler, ReviewBatch, CommandAudience.USER_PROJECT
+    ),
+    RestoreLayerCommand: ProjectCommandDefinition(
+        RestoreLayerCommand, RestoreLayerHandler, Layer, CommandAudience.USER_PROJECT
     ),
     RestoreProjectCommand: ProjectCommandDefinition(
         RestoreProjectCommand, RestoreProjectHandler, Project, CommandAudience.USER_PROJECT

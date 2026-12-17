@@ -169,6 +169,18 @@ class ProjectApplication:
             principal=principal, project=project, layer=layer, idempotency_key=idempotency_key, reason=reason
         )
 
+    def restore_layer(
+        self,
+        *,
+        principal: Principal,
+        project: Project,
+        layer: Layer,
+        idempotency_key: str,
+    ) -> Layer:
+        return self._project_operations(project.id).restore_layer(
+            principal=principal, project=project, layer=layer, idempotency_key=idempotency_key
+        )
+
     def archive_project(self, *, principal: Principal, project: Project, idempotency_key: str) -> Project:
         return self._project_operations(project.id).archive_project(
             principal=principal, project=project, idempotency_key=idempotency_key

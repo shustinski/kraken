@@ -206,6 +206,14 @@ class ArchiveLayerCommand:
 
 
 @dataclass(frozen=True, slots=True)
+class RestoreLayerCommand:
+    context: CommandContext
+    project_id: ProjectId
+    layer_id: LayerId
+    expected_revision: int
+
+
+@dataclass(frozen=True, slots=True)
 class AssignProjectRoleCommand:
     context: CommandContext
     project_id: ProjectId

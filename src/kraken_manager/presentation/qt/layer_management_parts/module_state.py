@@ -13,6 +13,7 @@ _EVENT_TYPE_LABELS: dict[str, str] = {
     "LayerReordered": "Изменён порядок слоя",
     "LayersReordered": "Изменён порядок слоёв",
     "LayerArchived": "Слой архивирован",
+    "LayerRestored": "Слой восстановлен",
     "RepresentationCreated": "Создана репрезентация",
     "RepresentationRenamed": "Переименована репрезентация",
     "RepresentationNoteUpdated": "Обновлено примечание репрезентации",

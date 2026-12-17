@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
 )
 from kraken_manager.presentation.qt.models import LayerListItem
 
+from kraken_manager.presentation.qt.layer_management_parts.archived_layers import ArchivedLayersGroup
 from kraken_manager.presentation.qt.layer_management_parts.layer_order_list import LayerOrderList
 
 from kraken_manager.presentation.qt.layer_management_parts.pipeline_graph_view import PipelineGraphView
@@ -26,6 +27,7 @@ class LayerManagerDialog(QDialog):
     nodeActionRequested = pyqtSignal(str, object, str)
     selectionActionRequested = pyqtSignal(str, object, str)
     layerActionRequested = pyqtSignal(str, str)
+    restoreLayerRequested = pyqtSignal(str)
     nodePropertiesRequested = pyqtSignal(str, object)
     layerPropertiesRequested = pyqtSignal(str)
 
@@ -42,6 +44,7 @@ class LayerManagerDialog(QDialog):
             parent.destroyed.connect(self.deleteLater)
         self.project_id = str(project_id)
         self._layers_loaded = False
+        self._archived_items: list[LayerListItem] = []
         self.setObjectName("layerManagerDialog")
         self.setWindowTitle("Управление слоями")
         self.setModal(False)
@@ -64,6 +67,13 @@ class LayerManagerDialog(QDialog):
         self.add_layer_button.setObjectName("layerManagerAddLayer")
         self.add_layer_button.setToolTip("Создать слой из папки или подключить внешние каталоги")
         layer_layout.addWidget(self.layer_list, 1)
+        self.archived_layers = ArchivedLayersGroup(
+            layer_panel,
+            action_availability=action_availability,
+            action_availability_factory=action_availability_factory,
+        )
+        self.archived_layers.hide()
+        layer_layout.addWidget(self.archived_layers)
         layer_layout.addWidget(self.add_layer_button)
         graph_panel = QWidget(splitter)
         graph_layout = QGridLayout(graph_panel)
@@ -107,6 +117,8 @@ class LayerManagerDialog(QDialog):
         self.layer_list.orderChanged.connect(self.orderChanged)
         self.layer_list.layerActionRequested.connect(self.layerActionRequested)
         self.layer_list.layerPropertiesRequested.connect(self.layerPropertiesRequested)
+        self.archived_layers.restoreRequested.connect(self.restoreLayerRequested)
+        self.archived_layers.layerPropertiesRequested.connect(self.layerPropertiesRequested)
         self.add_layer_button.clicked.connect(self.addLayerRequested)
         self.graph.nodeActionRequested.connect(self._node_action)
         self.graph.selectionActionRequested.connect(self._selection_action)
@@ -119,6 +131,10 @@ class LayerManagerDialog(QDialog):
             from .format_scalar import LayerPipelineSnapshot
 
             self.set_pipeline(LayerPipelineSnapshot(self.project_id, ""))
+
+    def set_archived_layers(self, layers: list[LayerListItem]) -> None:
+        self._archived_items = list(layers)
+        self.archived_layers.set_layers(list(layers))
 
     def select_layer(self, layer_id: str) -> None:
         previous = self.layer_list.blockSignals(True)

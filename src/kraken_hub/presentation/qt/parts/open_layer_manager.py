@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from PyQt6.QtCore import QTimer, Qt
 
 from kraken_core.frame_matrix import profiling
@@ -12,21 +14,57 @@ from kraken_manager.presentation.qt.models import LayerListItem
 
 
 class OpenLayerManagerMixin:
+    _LAYER_COLORS = {
+        "metal": "#60A5FA",
+        "contact": "#F59E0B",
+        "gate": "#A78BFA",
+        "diffusion": "#34D399",
+    }
+
+    def _archive_reason(self, project_id, layer_id) -> str:
+        """Reason from the most recent LayerArchived event for this layer."""
+
+        events = self.service.history(
+            project_id, scope_id=str(layer_id), event_types=("LayerArchived",)
+        )
+        reason = ""
+        for event in events:
+            payload = getattr(event, "payload", None)
+            if isinstance(payload, Mapping) and payload.get("reason") is not None:
+                reason = str(payload["reason"])
+        return reason
+
+    def _to_layer_item(self, layer) -> LayerListItem:
+        return LayerListItem(
+            str(layer.id),
+            layer.name,
+            layer.type.value,
+            self._LAYER_COLORS[layer.type.value],
+        )
+
+    def _archived_layer_items(self, layers, project_id) -> list[LayerListItem]:
+        return [
+            LayerListItem(
+                str(layer.id),
+                layer.name,
+                layer.type.value,
+                self._LAYER_COLORS[layer.type.value],
+                active=False,
+                archive_reason=self._archive_reason(project_id, layer.id),
+            )
+            for layer in layers
+            if layer.state.value == "archived"
+        ]
+
     def _load_layers(self, workspace, project) -> None:
         workspace._matrix_project = project
-        colors = {
-            "metal": "#60A5FA",
-            "contact": "#F59E0B",
-            "gate": "#A78BFA",
-            "diffusion": "#34D399",
-        }
-        workspace.layer_model.replace_items(
-            LayerListItem(str(layer.id), layer.name, layer.type.value, colors[layer.type.value])
-            for layer in self.service.list_layers(project.id)
-        )
+        all_layers = self.service.list_layers(project.id, include_archived=True)
+        active = [layer for layer in all_layers if layer.state.value != "archived"]
+        workspace.layer_model.replace_items(self._to_layer_item(layer) for layer in active)
         workspace.sync_layer_tabs()
         if (self._layer_dialog is not None
                 and str(getattr(self._layer_dialog, "project_id", project.id)) == str(project.id)):
+            self._layer_dialog.set_archived_layers(self._archived_layer_items(all_layers, project.id))
             selected = getattr(self._layer_dialog, "selected_layer_id", "") or str(getattr(workspace, "_selected_layer_id", ""))
             self._layer_dialog.set_layers(
                 list(workspace.layer_model.items()),
@@ -95,6 +133,9 @@ class OpenLayerManagerMixin:
             dialog.nodeActionRequested.connect(self._layer_manager_action)
             dialog.selectionActionRequested.connect(self._layer_manager_selection_action)
             dialog.layerActionRequested.connect(self._layer_manager_layer_action)
+            dialog.restoreLayerRequested.connect(
+                lambda layer_id: self._layer_manager_layer_action(layer_id, "restore_layer")
+            )
             dialog.nodePropertiesRequested.connect(self._show_node_properties)
             dialog.layerPropertiesRequested.connect(self._show_layer_properties)
             dialog.addLayerRequested.connect(
@@ -104,6 +145,9 @@ class OpenLayerManagerMixin:
             if profile is not None:
                 profile.checkpoint("dialog_created")
         selected = getattr(self._layer_dialog, "selected_layer_id", "") or str(getattr(workspace, "_selected_layer_id", ""))
+        self._layer_dialog.set_archived_layers(
+            self._archived_layer_items(self.service.list_layers(project_id, include_archived=True), project_id)
+        )
         self._layer_dialog.set_layers(
             list(workspace.layer_model.items()),
             selected,

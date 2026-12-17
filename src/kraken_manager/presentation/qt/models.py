@@ -51,6 +51,7 @@ class LayerListItem:
     layer_type: str
     color: str = "#64748b"
     active: bool = True
+    archive_reason: str = ""
     coverage: float | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 

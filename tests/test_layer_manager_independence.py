@@ -40,7 +40,7 @@ class Controller(OpenLayerManagerMixin, LayerManagerActivateMixin, RefreshLayerP
         self.errors = []
         self._background_workers = set()
         self._error = self.errors.append
-        self.service = SimpleNamespace(list_layers=lambda pid: [SimpleNamespace(id=i.layer_id, name=i.name, type=SimpleNamespace(value="metal")) for i in items])
+        self.service = SimpleNamespace(list_layers=lambda pid, *, as_of=None, include_archived=False: [SimpleNamespace(id=i.layer_id, name=i.name, type=SimpleNamespace(value="metal"), state=SimpleNamespace(value="active")) for i in items])
 
     def _load_representations(self, workspace, project_id, layer_id):
         self.main_reads.append(layer_id)

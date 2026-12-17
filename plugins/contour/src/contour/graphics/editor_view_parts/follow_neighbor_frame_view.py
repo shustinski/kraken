@@ -67,4 +67,6 @@ class FollowNeighborFrameViewMixin:
         # Смена кадра перестраивает сетку соседей под вьюпортом; окно grace не даёт
         # этой перестройке вызвать вторую автосмену каскадом.
         self._neighbor_frame_follow_grace_until = perf_counter() + _NEIGHBOR_FRAME_FOLLOW_GRACE_MS / 1000.0
-        self.neighborFrameActivated.emit(candidate)
+        # preserve_view=True: автосмена следованием за вьюпортом не должна двигать сцену —
+        # кадр уже под курсором, ре-центрирование «прыгнуло» бы картинкой под ногами.
+        self.neighborFrameActivated.emit(candidate, True)

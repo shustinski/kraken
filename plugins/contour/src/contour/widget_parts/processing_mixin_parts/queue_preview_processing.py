@@ -21,13 +21,13 @@ from contour.widget_parts._imports import (
 
 
 class QueuePreviewProcessingMixin:
-    def _on_neighbor_frame_activated(self: Any, image_path: str) -> None:
+    def _on_neighbor_frame_activated(self: Any, image_path: str, preserve_view: bool = False) -> None:
         if image_path in self._workspace.image_paths:
             if self._image_path_in_image_list(image_path):
                 self._set_image_list_current_path(image_path, fallback_to_first=False)
             self._workspace._current_image_path = str(Path(image_path))
             self._workspace._current_state = None
-            self.load_image(image_path)
+            self.load_image(image_path, preserve_editor_view_position=preserve_view)
 
     def _abort_in_flight_interactive_processing(self: Any, *, preview: bool, prepared: bool) -> None:
         self._geometry_validation_generation = int(getattr(self, "_geometry_validation_generation", 0)) + 1

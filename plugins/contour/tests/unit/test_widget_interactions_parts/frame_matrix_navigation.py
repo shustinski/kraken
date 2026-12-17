@@ -48,6 +48,20 @@ class FrameMatrixNavigationMixin:
 
         set_frame_mock.assert_called_once_with(2, center=False, emit_signal=False)
 
+    def test_neighbor_activation_threads_preserve_view_to_load(self) -> None:
+        paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]
+        self.widget._workspace._image_paths = paths
+        loaded: list[tuple[str, bool]] = []
+        self.widget.load_image = lambda path, **kwargs: loaded.append(  # type: ignore[method-assign]
+            (str(Path(path)), bool(kwargs.get("preserve_editor_view_position")))
+        )
+
+        # Двойной клик — центрируем; автосмена следованием — без перемещения сцены.
+        self.widget._on_neighbor_frame_activated(paths[1], False)
+        self.widget._on_neighbor_frame_activated(paths[2], True)
+
+        self.assertEqual(loaded, [(paths[1], False), (paths[2], True)])
+
     def test_frame_matrix_navigation_cancel_keeps_current_frame(self) -> None:
         paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]
         self.widget._workspace._image_paths = paths

@@ -164,7 +164,7 @@ class PolygonEditorView(
     traceModeChanged = pyqtSignal(object)
     deleteVertexModeChanged = pyqtSignal(object)
     zoomChanged = pyqtSignal(float)
-    neighborFrameActivated = pyqtSignal(str)
+    neighborFrameActivated = pyqtSignal(str, bool)
     viaDebugRequested = pyqtSignal(object)
     manualViaAdded = pyqtSignal(float, float)
     contactPlacementHotkeyPressed = pyqtSignal()

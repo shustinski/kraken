@@ -84,7 +84,7 @@ class MouseDoubleClickEventMixin:
             neighbor_path = self._editor_scene.neighbor_frame_path_at(self.mapToScene(event.position().toPoint()))
             if neighbor_path:
                 if self._confirm_frame_navigation():
-                    self.neighborFrameActivated.emit(neighbor_path)
+                    self.neighborFrameActivated.emit(neighbor_path, False)
                 event.accept()
                 return
         if (

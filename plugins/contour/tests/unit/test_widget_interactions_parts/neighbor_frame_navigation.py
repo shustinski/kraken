@@ -95,7 +95,13 @@ class NeighborFrameNavigationMixin:
             0.5,
         )
         activated: list[str] = []
-        self.view.neighborFrameActivated.connect(activated.append)
+        preserves: list[bool] = []
+
+        def _record(path: str, preserve_view: bool) -> None:
+            activated.append(path)
+            preserves.append(preserve_view)
+
+        self.view.neighborFrameActivated.connect(_record)
         position = self.view.mapFromScene(QPointF(120.0, 20.0))
 
         QTest.mouseClick(
@@ -115,6 +121,8 @@ class NeighborFrameNavigationMixin:
         )
         self._app.processEvents()
         self.assertEqual(activated, ["neighbor.jpg"])
+        # Двойной клик — явное действие: кадрируем выбранный кадр (без preserve).
+        self.assertEqual(preserves, [False])
 
     def _setup_follow_field(self, viewport_size: int = 120) -> list[str]:
         """Поле: main (0,0,100,100) и правый сосед (100,0,100,100)."""
@@ -127,7 +135,13 @@ class NeighborFrameNavigationMixin:
             overlap_pixels=0,
         )
         activated: list[str] = []
-        self.view.neighborFrameActivated.connect(activated.append)
+        self._follow_preserves: list[bool] = []
+
+        def _record(path: str, preserve_view: bool) -> None:
+            activated.append(path)
+            self._follow_preserves.append(preserve_view)
+
+        self.view.neighborFrameActivated.connect(_record)
         return activated
 
     def test_neighbor_viewport_follow_switches_to_dominant_neighbor(self) -> None:
@@ -139,6 +153,7 @@ class NeighborFrameNavigationMixin:
         self.view._neighbor_frame_follow_timer.stop()
         self.view._on_neighbor_frame_follow_timeout()
         self.assertEqual(activated, ["right.jpg"])
+        self.assertEqual(self._follow_preserves, [True])
 
     def test_neighbor_viewport_follow_holds_below_ten_percent_advantage(self) -> None:
         activated = self._setup_follow_field(viewport_size=200)

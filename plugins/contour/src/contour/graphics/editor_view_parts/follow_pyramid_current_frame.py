@@ -1,17 +1,13 @@
 """editor_view: follow the viewport to the dominant frame in the frame field."""
 from __future__ import annotations
-from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtWidgets import QApplication, QWidget
+from PyQt6.QtCore import QRectF
 
 
 class FollowPyramidCurrentFrameMixin:
     def _pointer_buttons_down(self) -> bool:
-        if QApplication.mouseButtons() == Qt.MouseButton.NoButton:
-            return False
-        viewport = self.viewport()
-        # Только нажатие внутри этого редактора (или схваченный им перетаскиванием)
-        # откладывает переключение; кнопки в боковых панелях — нет.
-        return bool(viewport.underMouse() or QWidget.mouseGrabber() is viewport)
+        # Только нажатие, начатое в этом вью (реестр ведётся в press/release),
+        # откладывает автосмену; нажатия в других виджетах — нет.
+        return bool(self._pointer_down_in_view)
 
     def _pyramid_follow_candidate(self) -> int | None:
         layout = self._pyramid_layout

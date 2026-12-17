@@ -37,6 +37,7 @@ from contour.graphics.tool_mode_logic import (
 from contour.graphics.tools import BrushMode, DeleteVertexMode, EditorTool, PolygonCreateMode
 
 from contour.graphics.editor_view_parts.module_state import (
+    _NEIGHBOR_FRAME_FOLLOW_MS,
     _PYRAMID_FRAME_FOLLOW_MS,
     _PYRAMID_VISIBLE_UPDATE_MS,
     _WHEEL_ZOOM_COALESCE_MS,
@@ -67,6 +68,8 @@ class ConstructionMixin:
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.horizontalScrollBar().valueChanged.connect(self._schedule_pyramid_visible_update)
         self.verticalScrollBar().valueChanged.connect(self._schedule_pyramid_visible_update)
+        self.horizontalScrollBar().valueChanged.connect(self._schedule_neighbor_frame_follow)
+        self.verticalScrollBar().valueChanged.connect(self._schedule_neighbor_frame_follow)
         self.horizontalScrollBar().valueChanged.connect(self._schedule_gradient_field_arrows_update)
         self.verticalScrollBar().valueChanged.connect(self._schedule_gradient_field_arrows_update)
 
@@ -155,6 +158,13 @@ class ConstructionMixin:
         self._pyramid_frame_follow_timer.setInterval(_PYRAMID_FRAME_FOLLOW_MS)
         self._pyramid_frame_follow_timer.timeout.connect(self._on_pyramid_frame_follow_timeout)
         self._pyramid_frame_follow_dialog_open = False
+        self._neighbor_frame_follow_timer = QTimer(self)
+        self._neighbor_frame_follow_timer.setSingleShot(True)
+        self._neighbor_frame_follow_timer.setInterval(_NEIGHBOR_FRAME_FOLLOW_MS)
+        self._neighbor_frame_follow_timer.timeout.connect(self._on_neighbor_frame_follow_timeout)
+        self._neighbor_frame_follow_dialog_open = False
+        self._neighbor_frame_follow_grace_until = 0.0
+        self._pointer_down_in_view = False
         self._gradient_field_x = None
         self._gradient_field_y = None
         self._gradient_field_peak = 0.0

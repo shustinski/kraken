@@ -116,6 +116,86 @@ class NeighborFrameNavigationMixin:
         self._app.processEvents()
         self.assertEqual(activated, ["neighbor.jpg"])
 
+    def _setup_follow_field(self, viewport_size: int = 120) -> list[str]:
+        """Поле: main (0,0,100,100) и правый сосед (100,0,100,100)."""
+        neighbor = QImage(100, 100, QImage.Format.Format_RGB32)
+        neighbor.fill(0)
+        self.view.resize(viewport_size, 120)
+        self.view.set_neighbor_frames(
+            [(1, 0, neighbor, "right.jpg", [], (100, 100))],
+            0.5,
+            overlap_pixels=0,
+        )
+        activated: list[str] = []
+        self.view.neighborFrameActivated.connect(activated.append)
+        return activated
+
+    def test_neighbor_viewport_follow_switches_to_dominant_neighbor(self) -> None:
+        activated = self._setup_follow_field()
+        # Вьюпорт x 90..210: main 1000 px², right 10000 px² — запас в 10 раз.
+        self.view.centerOn(QPointF(150.0, 50.0))
+        self._app.processEvents()
+        self.assertTrue(self.view._neighbor_frame_follow_timer.isActive())
+        self.view._neighbor_frame_follow_timer.stop()
+        self.view._on_neighbor_frame_follow_timeout()
+        self.assertEqual(activated, ["right.jpg"])
+
+    def test_neighbor_viewport_follow_holds_below_ten_percent_advantage(self) -> None:
+        activated = self._setup_follow_field(viewport_size=200)
+        # Делим вьюпорт 48/52 между main и right.jpg (преимущество ~8% — меньше 10%).
+        # Фикстура подгоняет зум под кадр, поэтому считаем в мировых координатах.
+        width = self.view._pyramid_viewport_scene_rect().width()
+        self.view.centerOn(QPointF(100.0 + 0.02 * width, 50.0))
+        self._app.processEvents()
+        visible = self.view._pyramid_viewport_scene_rect()
+        main_area = (100.0 - visible.left()) * visible.height()
+        right_area = (visible.right() - 100.0) * visible.height()
+        self.assertLess(1.0, right_area / main_area)
+        self.assertLess(right_area / main_area, 1.1)
+        self.assertFalse(self.view._neighbor_frame_follow_timer.isActive())
+        self.view._on_neighbor_frame_follow_timeout()
+        self.assertEqual(activated, [])
+
+    def test_neighbor_viewport_follow_respects_navigation_guard_cancel(self) -> None:
+        activated = self._setup_follow_field()
+        self.view.centerOn(QPointF(150.0, 50.0))
+        self._app.processEvents()
+        self.view.set_frame_navigation_guard(lambda: False)
+        self.view._neighbor_frame_follow_timer.stop()
+        self.view._on_neighbor_frame_follow_timeout()
+        self.assertEqual(activated, [])
+        self.assertFalse(self.view._neighbor_frame_follow_timer.isActive())
+
+    def test_neighbor_viewport_follow_grace_suppresses_rebase_cascade(self) -> None:
+        activated = self._setup_follow_field()
+        self.view.centerOn(QPointF(150.0, 50.0))
+        self._app.processEvents()
+        self.view._neighbor_frame_follow_timer.stop()
+        self.view._on_neighbor_frame_follow_timeout()
+        self.assertEqual(activated, ["right.jpg"])
+        # Перестройка поля после переключения не должна вызывать вторую автосмену.
+        self.view.centerOn(QPointF(150.0, 60.0))
+        self._app.processEvents()
+        self.view._neighbor_frame_follow_timer.stop()
+        self.view._on_neighbor_frame_follow_timeout()
+        self.assertEqual(activated, ["right.jpg"])
+
+    def test_neighbor_viewport_follow_defers_while_pointer_held(self) -> None:
+        activated = self._setup_follow_field()
+        self.view.centerOn(QPointF(150.0, 50.0))
+        self._app.processEvents()
+        self.view._neighbor_frame_follow_timer.stop()
+        self.view._pointer_buttons_down = lambda: True
+        self.view._on_neighbor_frame_follow_timeout()
+        self.assertEqual(activated, [])
+        self.assertTrue(self.view._neighbor_frame_follow_timer.isActive())
+
+    def test_neighbor_viewport_follow_inactive_without_field(self) -> None:
+        self.view.centerOn(QPointF(50.0, 50.0))
+        self._app.processEvents()
+        self.assertFalse(self.view._neighbor_frame_follow_timer.isActive())
+        self.view._on_neighbor_frame_follow_timeout()  # без исключений
+
     def test_contact_tool_click_on_existing_via_requests_diagnostics(self) -> None:
         via = _rectangle_polygon(40, 40, 60, 60)
         via.category = "via"

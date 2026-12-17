@@ -4,12 +4,12 @@ import cv2
 import numpy as np
 from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt
 from PyQt6.QtGui import QMouseEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QListWidgetItem
 
 import contour.application.frame_lod as frame_lod_module
-from contour.application.frame_lod import FixedGridFrameLayout, PyramidFrameStore
+from contour.application.frame_lod import FixedGridFrameLayout, PyramidFrameStore, dominant_follow_candidate
 from contour.graphics.editor_view import PolygonEditorView
-from contour.graphics.editor_view_parts import follow_pyramid_current_frame as follow_module
 from contour.ui.frame_matrix_view import FrameMatrixGraphicsView
 
 
@@ -188,6 +188,23 @@ def _grid_layout() -> FixedGridFrameLayout:
     return FixedGridFrameLayout(frame_count=12, columns=4, frame_store=FakePyramidStore(), gap=4)
 
 
+def test_dominant_follow_candidate_picks_rect_with_ten_percent_advantage() -> None:
+    rects = {"a": QRectF(0.0, 0.0, 90.0, 100.0), "b": QRectF(100.0, 0.0, 100.0, 100.0)}
+    # Вьюпорт x 0..200: a даёт 9000, b даёт 10000 — запас 11%.
+    assert dominant_follow_candidate(rects, QRectF(0.0, 0.0, 200.0, 100.0), "a") == "b"
+
+
+def test_dominant_follow_candidate_keeps_current_below_ten_percent() -> None:
+    rects = {"a": QRectF(0.0, 0.0, 95.0, 100.0), "b": QRectF(100.0, 0.0, 100.0, 100.0)}
+    assert dominant_follow_candidate(rects, QRectF(0.0, 0.0, 200.0, 100.0), "a") is None
+
+
+def test_dominant_follow_candidate_beats_zero_area_current() -> None:
+    rects = {"a": QRectF(0.0, 0.0, 10.0, 10.0), "b": QRectF(20.0, 0.0, 50.0, 50.0)}
+    # Текущий «a» вообще вне вьюпорта — кандидат «b» выигрывает без запаса.
+    assert dominant_follow_candidate(rects, QRectF(20.0, 0.0, 50.0, 50.0), "a") == "b"
+
+
 def test_follow_candidate_prefers_frame_covering_viewport_better() -> None:
     # Кадр 0 (x 0..64) виден на 24 px, кадр 1 (x 68..132) — целиком (в 2,7 раза больше).
     assert _grid_layout().follow_candidate_frame_id(QRectF(40.0, 0.0, 100.0, 48.0), 0, 0) == 1
@@ -326,32 +343,21 @@ def test_viewport_follow_rearms_only_on_new_movement_after_cancel(_qt_applicatio
     assert view._pyramid_frame_follow_timer.isActive()
 
 
-class _FakeButtonApp:
-    def __init__(self, buttons: Qt.MouseButton) -> None:
-        self._buttons = buttons
-
-    def mouseButtons(self) -> Qt.MouseButton:
-        return self._buttons
-
-
-def test_viewport_follow_ignores_buttons_held_outside_view(_qt_application, monkeypatch) -> None:
-    # Нажата кнопка, но курсор не над нашим вью (нажатие в боковой панели) — не откладываем.
+def test_viewport_follow_defers_only_while_pointer_held_in_view(_qt_application) -> None:
+    # Реальное нажатие в вью откладывает автосмену; после отпускания она проходит.
+    # Точка на текущем кадре — чтобы сам клик не запустил навигацию.
     view, emitted = _pyramid_view_following(_qt_application)
-    monkeypatch.setattr(follow_module, "QApplication", _FakeButtonApp(Qt.MouseButton.LeftButton))
-    monkeypatch.setattr(view.viewport(), "underMouse", lambda: False)
+    press_point = view.mapFromScene(QPointF(10.0, 10.0))
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, press_point)
+    assert emitted == []
+    view._on_pyramid_frame_follow_timeout()
+    assert emitted == []
+    assert view._pyramid_frame_follow_timer.isActive()
+    view._pyramid_frame_follow_timer.stop()
+    QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, press_point)
     view._on_pyramid_frame_follow_timeout()
     assert emitted == [2]
     assert view.current_frame_id() == 2
-
-
-def test_viewport_follow_defers_while_button_held_over_view(_qt_application, monkeypatch) -> None:
-    view, emitted = _pyramid_view_following(_qt_application)
-    monkeypatch.setattr(follow_module, "QApplication", _FakeButtonApp(Qt.MouseButton.LeftButton))
-    monkeypatch.setattr(view.viewport(), "underMouse", lambda: True)
-    view._on_pyramid_frame_follow_timeout()
-    assert emitted == []
-    assert view.current_frame_id() == 0
-    assert view._pyramid_frame_follow_timer.isActive()
 
 
 def test_viewport_follow_stops_rearming_when_candidate_gone_while_held(_qt_application) -> None:

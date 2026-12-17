@@ -29,4 +29,8 @@ _PYRAMID_VISIBLE_UPDATE_MS = config_int("editor", "pyramid_visible_update_ms", 2
 
 _PYRAMID_FRAME_FOLLOW_MS = config_int("editor", "pyramid_frame_follow_ms", 250, minimum=0)
 
+_NEIGHBOR_FRAME_FOLLOW_MS = config_int("editor", "neighbor_frame_follow_ms", 250, minimum=1)
+
+_NEIGHBOR_FRAME_FOLLOW_GRACE_MS = config_int("editor", "neighbor_frame_follow_grace_ms", 900, minimum=0)
+
 _PYRAMID_CACHE_LIMIT = config_int("editor", "pyramid_cache_limit", 192, minimum=1)

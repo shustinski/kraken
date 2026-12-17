@@ -38,6 +38,7 @@ class MouseReleaseEventMixin:
     def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:
         if event is None:
             return
+        self._pointer_down_in_view = event.buttons() != Qt.MouseButton.NoButton
         contact_drag_commit_started_at = (
             perf_counter()
             if self._contact_drag_profile is not None

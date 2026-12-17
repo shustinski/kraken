@@ -17,6 +17,9 @@ class MousePressEventMixin:
     def mousePressEvent(self, event: QMouseEvent | None) -> None:
         if event is None:
             return
+        # Реестр нажатий именно в этом вью: глобальный QApplication.mouseButtons()
+        # не различает, где началось нажатие.
+        self._pointer_down_in_view = event.buttons() != Qt.MouseButton.NoButton
         if event.button() in (
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.RightButton,

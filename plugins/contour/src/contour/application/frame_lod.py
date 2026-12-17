@@ -19,6 +19,49 @@ _FOLLOW_AREA_EPSILON = 1e-6
 _FOLLOW_AREA_RATIO = 1.10
 
 
+def dominant_follow_candidate(
+    rects_by_id: dict,
+    viewport_rect: QRectF,
+    current_id,
+    *,
+    area_ratio: float = _FOLLOW_AREA_RATIO,
+    area_epsilon: float = _FOLLOW_AREA_EPSILON,
+):
+    """Идентификатор области для автосмены при перемещении вида: тот, что пересекает
+    вьюпорт с запасом не менее `area_ratio` над текущей (гистерезис против «моргания»).
+    Меньшие преимущества и равенство сохраняют текущего; равных кандидатов выбирает
+    ближайший центром к центру вьюпорта."""
+    if not rects_by_id or viewport_rect.isEmpty():
+        return None
+    center = viewport_rect.center()
+    current_area = 0.0
+    best_id = None
+    best_area = 0.0
+    best_distance_sq = float("inf")
+    for frame_id, frame_rect in rects_by_id.items():
+        if frame_id == current_id:
+            intersection = viewport_rect.intersected(frame_rect)
+            current_area = intersection.width() * intersection.height()
+            continue
+        intersection = viewport_rect.intersected(frame_rect)
+        area = intersection.width() * intersection.height()
+        if area <= 0.0:
+            continue
+        intersection_center = intersection.center()
+        distance_sq = (intersection_center.x() - center.x()) ** 2 + (
+            intersection_center.y() - center.y()
+        ) ** 2
+        if area > best_area + area_epsilon or (
+            abs(area - best_area) <= area_epsilon and distance_sq < best_distance_sq
+        ):
+            best_id = frame_id
+            best_area = area
+            best_distance_sq = distance_sq
+    if best_id is None:
+        return None
+    return best_id if best_area > current_area * area_ratio + area_epsilon else None
+
+
 class FixedGridFrameLayout:
     """Deterministic frame-id <-> scene geometry mapping for pyramid/contact-sheet views."""
 
@@ -100,34 +143,13 @@ class FixedGridFrameLayout:
         with at least a 10% area advantage over the current frame (hysteresis against
         flicker at view borders).  Smaller advantages and ties keep the current frame;
         ties between candidates resolve toward the viewport center."""
-        if self.frame_count <= 0 or viewport_rect.isEmpty():
+        if self.frame_count <= 0:
             return None
-        center = viewport_rect.center()
-        current_area = 0.0
-        best_id: int | None = None
-        best_area = 0.0
-        best_distance_sq = float("inf")
-        for frame_id in self.frame_ids_intersecting(viewport_rect, lod, buffer_cells=0):
-            intersection = viewport_rect.intersected(self.frame_id_to_scene_rect(frame_id, lod))
-            area = intersection.width() * intersection.height()
-            if area <= 0.0:
-                continue
-            if frame_id == current_frame_id:
-                current_area = area
-                continue
-            intersection_center = intersection.center()
-            distance_sq = (intersection_center.x() - center.x()) ** 2 + (
-                intersection_center.y() - center.y()
-            ) ** 2
-            if area > best_area + _FOLLOW_AREA_EPSILON or (
-                abs(area - best_area) <= _FOLLOW_AREA_EPSILON and distance_sq < best_distance_sq
-            ):
-                best_id = frame_id
-                best_area = area
-                best_distance_sq = distance_sq
-        if best_id is None:
-            return None
-        return best_id if best_area > current_area * _FOLLOW_AREA_RATIO + _FOLLOW_AREA_EPSILON else None
+        rects = {
+            frame_id: self.frame_id_to_scene_rect(frame_id, lod)
+            for frame_id in self.frame_ids_intersecting(viewport_rect, lod, buffer_cells=0)
+        }
+        return dominant_follow_candidate(rects, viewport_rect, current_frame_id)
 
 
 class PyramidFrameStore:

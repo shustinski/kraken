@@ -210,11 +210,12 @@ class ProjectManagerShell(QMainWindow):
             "quality": "Качество",
             "status": "Статус",
             "thumbnail": "Миниатюра",
+            "dataset": "Выборка",
         }
         defaults = {"border": "status", "fill": "thumbnail"}
         for channel, title, modes in (
-            ("border", "Рамка ячейки", ("none", "time", "performer", "quality", "status")),
-            ("fill", "Заполнение ячейки", ("time", "performer", "quality", "status", "thumbnail")),
+            ("border", "Рамка ячейки", ("none", "time", "performer", "quality", "status", "dataset")),
+            ("fill", "Заполнение ячейки", ("time", "performer", "quality", "status", "thumbnail", "dataset")),
         ):
             submenu = self.view_menu.addMenu(title)
             self._visual_menus[channel] = submenu

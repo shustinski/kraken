@@ -589,3 +589,35 @@ def test_source_prepare_dataset_hidden_without_permission_even_with_cifs(qtbot, 
 
     monkeypatch.setattr(QMenu, "exec", choose)
     view._items["images"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+
+
+def test_prepare_dataset_action_pins_vector_id_from_cif_node(monkeypatch):
+    submitted: list = []
+    recorded: list = []
+    controller = LayerManagerActionMixin()
+    controller._project_id = "project"
+    controller.session = SimpleNamespace(principal="actor")
+    controller._action_availability = lambda _action: (True, "")
+    controller._action_requirement = lambda _action: ("contour", "frames.dataset.prepare.v1", "interactive")
+    controller._error = pytest.fail
+    controller._layer_dialog = None
+    controller.shell = SimpleNamespace(statusBar=lambda: SimpleNamespace(showMessage=lambda *_a: None))
+    controller._ensure_agent_source_ready = lambda **_kwargs: True
+    vector_node = PipelineNode("cif-id", "CIF — Исходные изображения", "vector", representation_id="cif-id")
+    source_node = PipelineNode("images", "Исходные изображения", "source", representation_id="images")
+    controller._pipeline_snapshot = lambda *_args: SimpleNamespace(
+        lanes=[SimpleNamespace(lane_id="source-rep", nodes=(vector_node, source_node))]
+    )
+    controller.service = SimpleNamespace(record_layer_pipeline_action=lambda **kwargs: recorded.append(kwargs))
+    controller._submit_agent_action = lambda **kwargs: (submitted.append(kwargs) or SimpleNamespace(id="job-1"))
+
+    controller._layer_manager_action("layer", vector_node, "prepare_dataset")
+    assert submitted[0]["parameters"]["vector_representation_id"] == "cif-id"
+    assert submitted[0]["source_representation_id"] == "source-rep"
+    assert recorded[0]["parameters"]["vector_representation_id"] == "cif-id"
+
+    submitted.clear()
+    recorded.clear()
+    controller._layer_manager_action("layer", source_node, "prepare_dataset")
+    assert "vector_representation_id" not in submitted[0]["parameters"]
+    assert "vector_representation_id" not in recorded[0]["parameters"]

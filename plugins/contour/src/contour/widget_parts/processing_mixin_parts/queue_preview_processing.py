@@ -84,22 +84,34 @@ class QueuePreviewProcessingMixin:
         """Атомарно применить визуал автосмены кадра в одной no-paint транзакции.
 
         Вызывается из ``_finish_frame_load_ui``: если для этого кадра идёт follow-коммит
-        (``_follow_commit_in_flight``), перестраиваем видимое поле соседей на месте и
-        возвращаем вьюпорт в запомненную мировую точку одним обновлением без штатных
-        очист/центрирование, чтобы не было пустоты и скачка позиции. Возвращает True,
-        когда визуал применён (вызывающий должен пропустить штатный путь поля), иначе False.
+        (``_follow_commit_in_flight``), в одной no-paint транзакции подменяем ГЛАВНОЕ
+        изображение кандидата и редактируемый слой, перестраиваем видимое поле соседей на
+        месте и возвращаем вьюпорт в запомненную мировую точку — без штатных очист/центрирование,
+        чтобы не было пустоты и скачка позиции. Возвращает True, когда визуал применён
+        (вызывающий должен пропустить штатный путь поля), иначе False.
         """
         pending = getattr(self, "_follow_commit_in_flight", None)
         if pending is None or str(Path(pending)) != str(Path(image_path)):
             return False
 
         def _commit() -> None:
-            # Ре-анкер поля на месте: ``_sync_neighbor_frames`` при этом флаге не чистит поле.
+            # 1) Подменяем ГЛАВНОЕ изображение кандидата и ре-таргетим редактируемый слой,
+            #    БЕЗ очистки поля (clear_neighbors=False) и БЕЗ отдельного запроса синка
+            #    соседей (sync_neighbors=False) — перестройку поля на месте делает шаг ниже.
+            self._apply_frame_to_editor(
+                defer_neighbors=True,
+                defer_heavy_overlays=True,
+                preserve_view=True,
+                clear_neighbors=False,
+                sync_neighbors=False,
+            )
+            # 2) Ре-анкер поля на месте: ``_sync_neighbor_frames`` при этом флаге не чистит поле.
             self._follow_reanchor_in_place = True
             self._apply_cached_neighbor_frames()
             # ``_sync_neighbor_frames`` может выйти рано (до apply) и не сбросить флаг —
             # гарантированно снимаем его, чтобы не оставить «залипший» режим in-place.
             self._follow_reanchor_in_place = False
+            # 3) Вьюпорт в запомненную мировую точку: кандидат теперь в (0,0).
             self._apply_follow_view_anchor(image_path)
 
         self._suspend_editor_viewport_updates(_commit)

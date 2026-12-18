@@ -111,18 +111,81 @@ class FrameMatrixNavigationMixin:
         widget._follow_commit_in_flight = str(Path(path))
         widget._follow_view_anchor = (str(Path(path)), target)
         editor = widget.polygon_editor
-        with patch.object(widget, "_apply_cached_neighbor_frames") as sync, \
+        with patch.object(widget, "_apply_frame_to_editor") as apply_frame, \
+             patch.object(widget, "_apply_cached_neighbor_frames") as sync, \
              patch.object(editor, "centerOn") as center_on, \
              patch.object(widget, "_center_editor_on_current_main_image") as recenter, \
              patch.object(widget, "_suspend_editor_viewport_updates", side_effect=lambda cb: cb()) as susp:
             applied = widget._apply_follow_commit_visual(path)
         assert applied is True
         susp.assert_called_once()
+        apply_frame.assert_called_once()
         sync.assert_called_once()
         center_on.assert_called_once_with(target)
         recenter.assert_not_called()
         assert widget._follow_commit_in_flight is None
         assert widget._follow_reanchor_in_place is False
+
+    def test_follow_commit_visual_orders_main_then_field_then_viewport(self):
+        # Инвариант load-bearing: главный кадр кандидата подменяется ВНУТРИ одной no-paint
+        # транзакции и ДО ре-анкера поля и якоря вьюпорта; поле перестраивается на месте
+        # (без очист/синка); флаг in-place сброшен. Иначе в (0,0) останется старый кадр.
+        widget = self.widget
+        target = QPointF(-50.0, 40.0)
+        path = r"d:\frames\right.png"
+        widget._follow_commit_in_flight = str(Path(path))
+        widget._follow_view_anchor = (str(Path(path)), target)
+        editor = widget.polygon_editor
+        events: list[str] = []
+
+        def _record_suspend(cb):
+            events.append("suspend:enter")
+            try:
+                cb()
+            finally:
+                events.append("suspend:exit")
+
+        def _record_apply(*args, **kwargs):
+            events.append("main")
+            apply_calls.append(kwargs)
+
+        def _record_field():
+            events.append("field")
+            # re-anchor-флаг обязан быть взведён именно на время перестройки поля.
+            flag_during_field.append(bool(widget._follow_reanchor_in_place))
+
+        def _record_center(_point):
+            events.append("view")
+
+        apply_calls: list[dict] = []
+        flag_during_field: list[bool] = []
+        with patch.object(widget, "_apply_frame_to_editor", side_effect=_record_apply), \
+             patch.object(widget, "_apply_cached_neighbor_frames", side_effect=_record_field), \
+             patch.object(editor, "centerOn", side_effect=_record_center), \
+             patch.object(widget, "_center_editor_on_current_main_image") as recenter, \
+             patch.object(widget, "_suspend_editor_viewport_updates", side_effect=_record_suspend):
+            applied = widget._apply_follow_commit_visual(path)
+
+        assert applied is True
+        # Ровно одна транзакция; main→field→view лежат СТРОГО внутри её границ.
+        self.assertEqual(events, ["suspend:enter", "main", "field", "view", "suspend:exit"])
+        # Порядок main → поле → вьюпорт подтверждён позициями.
+        self.assertLess(events.index("main"), events.index("field"))
+        self.assertLess(events.index("field"), events.index("view"))
+        # Укладка главного кадра: без очистки поля и без отдельного запроса синка соседей.
+        self.assertEqual(len(apply_calls), 1)
+        kwargs = apply_calls[0]
+        self.assertIs(kwargs["clear_neighbors"], False)
+        self.assertIs(kwargs["sync_neighbors"], False)
+        self.assertIs(kwargs["defer_neighbors"], True)
+        self.assertIs(kwargs["defer_heavy_overlays"], True)
+        self.assertIs(kwargs["preserve_view"], True)
+        # Поле перестроено при взведённом in-place флаге, а после транзакции флаг сброшен.
+        self.assertEqual(flag_during_field, [True])
+        self.assertIs(widget._follow_reanchor_in_place, False)
+        # Якорь применён к цели; штатное центрирование не дёргается.
+        recenter.assert_not_called()
+        self.assertIsNone(widget._follow_commit_in_flight)
 
     def _run_finish_frame_load_with_follow(self, handled: bool) -> dict[str, int]:
         """Прогоняет _finish_frame_load_ui с подставленным результатом follow-коммита.

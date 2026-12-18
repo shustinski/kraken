@@ -102,7 +102,17 @@ def build_http_context(
     identities: Any | None = None,
 ) -> HttpContext:
     try:
-        from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+        from fastapi import (
+            Body,
+            Depends,
+            FastAPI,
+            Header,
+            HTTPException,
+            Query,
+            Request,
+            WebSocket,
+            WebSocketDisconnect,
+        )
         from fastapi.concurrency import run_in_threadpool
         from fastapi.exceptions import RequestValidationError
         from fastapi.responses import JSONResponse, StreamingResponse
@@ -138,6 +148,7 @@ def build_http_context(
 
         async def pipeline_loop():
             import logging
+
             clock = asyncio.get_running_loop().time
             automation = getattr(backend, "run_department_automation", None)
             next_automation = 0.0
@@ -161,8 +172,7 @@ def build_http_context(
                 except TimeoutError:
                     pass
 
-        pipeline_task = (asyncio.create_task(pipeline_loop())
-                         if hasattr(backend, "run_pipeline_cycle") else None)
+        pipeline_task = asyncio.create_task(pipeline_loop()) if hasattr(backend, "run_pipeline_cycle") else None
         try:
             yield
         finally:
@@ -233,15 +243,25 @@ def build_http_context(
             params = dict(request.scope.get("path_params") or {})
             journal_started = perf_counter() if track else 0.0
             await run_in_threadpool(
-                record_http_request, method, path, status,
-                route=route, params=params, names=journal_names, requester=requester,
+                record_http_request,
+                method,
+                path,
+                status,
+                route=route,
+                params=params,
+                names=journal_names,
+                requester=requester,
             )
             if track:
                 journal_ms = (perf_counter() - journal_started) * 1000
         if track:
             request_timing.report(
-                method, path, status,
-                started=started, handler_ms=handler_ms, journal_ms=journal_ms,
+                method,
+                path,
+                status,
+                started=started,
+                handler_ms=handler_ms,
+                journal_ms=journal_ms,
                 barrier_ms=request.scope.get(barrier_key) if barrier_key else None,
                 busy=_occupied,
             )
@@ -378,16 +398,14 @@ def build_http_context(
             # Desktop job routes do not contain /projects/{id}. Resolve their
             # project from the authenticated owner's lease before checking roles.
             try:
-                _, project_id = agent_gateway.desktop_identity(
-                    str(request.path_params["job_id"]), subject.principal_id
-                )
+                _, project_id = agent_gateway.desktop_identity(str(request.path_params["job_id"]), subject.principal_id)
             except PermissionError as exc:
                 raise ForbiddenError(str(exc)) from exc
         held: set[str] = set()
         if project_id:
             try:
                 held = set(backend.project_roles(project_id, subject.principal_id).get("roles", ()))
-            except (NotFoundError, ValidationError):
+            except NotFoundError, ValidationError:
                 held = set()
         decision = CATALOG.resolve(
             held_roles=held,
@@ -415,11 +433,7 @@ def build_http_context(
         # Only local sessions carry an account id as their principal id; an LDAP
         # session's principal id is the principal's uuid5, so the catalog is the
         # source of truth for every non-local provider.
-        if (
-            subject.provider == "local"
-            and account_store is not None
-            and hasattr(account_store, "global_roles_for")
-        ):
+        if subject.provider == "local" and account_store is not None and hasattr(account_store, "global_roles_for"):
             return frozenset(account_store.global_roles_for(subject.principal_id))
         lookup = getattr(backend, "principal_system_roles", None)
         if lookup is not None:
@@ -460,6 +474,7 @@ def build_http_context(
             raise ForbiddenError("Project membership is required")
         backend.authorize_desktop_job(project_id, subject.principal_id)
         from dataclasses import replace
+
         identity = replace(identity, lease_claim=request.headers.get("X-Kraken-Lease-Claim"))
         return identity, project_id
 
@@ -476,6 +491,7 @@ def build_http_context(
             if identity is None:
                 raise HTTPException(status_code=401, detail="Agent token is invalid or revoked")
             from dataclasses import replace
+
             note_agent(identity.name)
             return replace(identity, lease_claim=request.headers.get("X-Kraken-Lease-Claim"))
         finally:
@@ -506,7 +522,7 @@ def build_http_context(
         if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
             raise ValidationError("A valid SHA-256 digest is required")
         size = payload.get("size_bytes")
-        if isinstance(size, bool):
+        if size is None or isinstance(size, bool):
             raise ValidationError("A non-negative blob size is required")
         try:
             size_bytes = int(size)
@@ -532,6 +548,7 @@ def build_http_context(
             "parent_version_id": payload.get("parent_version_id"),
             **({"parameters": parameters} if parameters else {}),
         }
+
     def transfer_ticket_context(
         actor: SessionPrincipal,
         project_id: str,
@@ -549,8 +566,11 @@ def build_http_context(
             "filename": str(payload["filename"]),
             "media_type": str(payload["media_type"]),
             "parent_version_id": str(payload.get("parent_version_id") or ""),
-            **({"parameters_sha256": artifact_parameters_digest(payload["parameters"])}
-               if payload.get("parameters") else {}),
+            **(
+                {"parameters_sha256": artifact_parameters_digest(payload["parameters"])}
+                if payload.get("parameters")
+                else {}
+            ),
         }
 
     def extract_review_archive(archive: Path, destination: Path) -> None:

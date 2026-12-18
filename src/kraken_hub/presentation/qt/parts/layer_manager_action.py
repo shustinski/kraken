@@ -1,7 +1,9 @@
 """manager_app: layer manager action."""
+
 from __future__ import annotations
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 from kraken_core.external_model import ExternalModelLink
 from kraken_core.frame_matrix import profiling
@@ -10,6 +12,78 @@ from kraken_manager.domain.project import RepresentationKind
 from kraken_manager.presentation.qt import (
     PipelineNode,
 )
+
+if TYPE_CHECKING:
+    from kraken_agent.runner import PluginRegistry
+    from kraken_hub.infrastructure.agent.runtime import LocalAgentRuntime
+    from kraken_hub.presentation.qt.parts.run_remote_interactive_job import LayerController
+    from kraken_manager.domain.workflows import PluginJob
+    from kraken_manager.presentation.qt import LayerManagerDialog, LayerPipelineSnapshot, ProjectWorkspacePage
+
+    class _LayerActionController(LayerController, Protocol):
+        agent_runtime: LocalAgentRuntime
+        _layer_dialog: LayerManagerDialog | None
+
+        def _layer_manager_action(self, _layer_id: str, _node: PipelineNode, action: str) -> None: ...
+        def _continue_pipeline_step(self, layer_id: str, node: PipelineNode) -> None: ...
+        def _layer_manager_layer_action(self, _layer_id: str, action: str) -> None: ...
+        def _assign_cif_review_layers(self, layer_id: str, node: PipelineNode) -> None: ...
+        def _archive_layer_representation(self, layer_id: str, node: PipelineNode) -> None: ...
+        def _pipeline_snapshot(self, project_id: str, layer_id: str) -> LayerPipelineSnapshot: ...
+        def _add_representation(
+            self,
+            workspace: ProjectWorkspacePage,
+            project_id: str,
+            kind: RepresentationKind,
+            *,
+            source_image_id: str,
+            layer_id: str,
+        ) -> None: ...
+        def issue_work_dialog(
+            self,
+            *,
+            preset_kind: str,
+            layer_id: str,
+            vector_representation_id: str = "",
+            image_representation_id: str = "",
+        ) -> object: ...
+        def _ensure_agent_source_ready(
+            self,
+            *,
+            layer_id: str,
+            source_representation_id: str,
+            retry: Callable[[], None],
+        ) -> bool: ...
+        def _neural_train_launch_arguments(
+            self,
+            *,
+            layer_id: str,
+            node: PipelineNode,
+        ) -> tuple[tuple[str, ...], dict[str, object]]: ...
+        def _launch_managed_plugin(self, plugin_id: str, *, arguments: tuple[str, ...]) -> object | None: ...
+        def _monitor_workspace_result(
+            self,
+            process: object,
+            *,
+            result_manifest: str,
+            workspace_run_id: str,
+            layer_id: str,
+        ) -> None: ...
+        def _submit_agent_action(
+            self,
+            *,
+            layer_id: str,
+            source_representation_id: str,
+            capability: str,
+            parameters: Mapping[str, object],
+        ) -> PluginJob: ...
+        def _run_remote_interactive_job(self, job: PluginJob, *, registry: PluginRegistry) -> None: ...
+        def _schedule_pipeline_cycle(self) -> None: ...
+        def _gateway_for_job(self, job: PluginJob) -> object: ...
+        def _poll_agent_jobs(self) -> None: ...
+        def cancel_agent_job(self, job: PluginJob) -> None: ...
+        def retry_agent_job(self, job: PluginJob) -> None: ...
+        def launch_selected_work(self, kind: str, work: PluginJob) -> None: ...
 
 
 def _original_prepare_vector_id(node: PipelineNode) -> str:
@@ -26,7 +100,10 @@ def _original_prepare_vector_id(node: PipelineNode) -> str:
 
 
 class LayerManagerActionMixin:
-    def _layer_manager_action(self, _layer_id: str, _node: PipelineNode, action: str) -> None:
+    def _layer_manager_action(self: _LayerActionController, _layer_id: str, _node: PipelineNode, action: str) -> None:
+        # A queued menu action can arrive after the project tab was closed.
+        if self._project_id is None:
+            return
         if action == "continue_pipeline_step":
             self._continue_pipeline_step(_layer_id, _node)
             return
@@ -144,9 +221,7 @@ class LayerManagerActionMixin:
             if str(getattr(workspace, "_selected_layer_id", "")) == str(_layer_id):
                 self._load_representations(workspace, self._project_id, _layer_id)
             if self._layer_dialog is not None:
-                self._layer_dialog.set_pipeline(
-                    self._pipeline_snapshot(self._project_id, _layer_id)
-                )
+                self._layer_dialog.set_pipeline(self._pipeline_snapshot(self._project_id, _layer_id))
             return
         if action == "add_external_vector":
             workspace = self._workspace
@@ -154,11 +229,7 @@ class LayerManagerActionMixin:
                 return
             snapshot = self._pipeline_snapshot(self._project_id, _layer_id)
             source_representation_id = next(
-                (
-                    lane.lane_id
-                    for lane in snapshot.lanes
-                    if any(node.node_id == _node.node_id for node in lane.nodes)
-                ),
+                (lane.lane_id for lane in snapshot.lanes if any(node.node_id == _node.node_id for node in lane.nodes)),
                 "",
             )
             if not source_representation_id:
@@ -193,9 +264,7 @@ class LayerManagerActionMixin:
                     self._error(str(exc))
                     return
                 if self._layer_dialog is not None:
-                    self._layer_dialog.set_pipeline(
-                        self._pipeline_snapshot(self._project_id, _layer_id)
-                    )
+                    self._layer_dialog.set_pipeline(self._pipeline_snapshot(self._project_id, _layer_id))
             return
         available, reason = self._action_availability(action)
         if not available:
@@ -253,11 +322,7 @@ class LayerManagerActionMixin:
             }
         snapshot = self._pipeline_snapshot(self._project_id, _layer_id)
         source_representation_id = next(
-            (
-                lane.lane_id
-                for lane in snapshot.lanes
-                if any(node.node_id == _node.node_id for node in lane.nodes)
-            ),
+            (lane.lane_id for lane in snapshot.lanes if any(node.node_id == _node.node_id for node in lane.nodes)),
             "",
         )
         if action == "vectorize" and _node.kind in {"source", "binary"}:
@@ -278,12 +343,17 @@ class LayerManagerActionMixin:
         selected_legacy = False
         if action in {"recognize", "confidence"}:
             from kraken_hub.presentation.qt.published_model_dialog import PublishedModelDialog
+
             identifiers = tuple(_node.details.get("artifact_version_ids", ()))
             selector = PublishedModelDialog(
-                self.service, self._project_id, _layer_id, source_representation_id=source_representation_id,
+                self.service,
+                self._project_id,
+                _layer_id,
+                source_representation_id=source_representation_id,
                 preferred_version_id=identifiers[0] if identifiers else None,
                 allow_legacy=not distributed,
-                background_workers=getattr(self, "_background_workers", None), parent=self.shell,
+                background_workers=getattr(self, "_background_workers", None),
+                parent=self.shell,
             )
             if not selector.exec():
                 return
@@ -388,9 +458,7 @@ class LayerManagerActionMixin:
             parameters={**parameters, "plugin_job_id": str(job.id)},
         )
         if self._layer_dialog is not None:
-            self._layer_dialog.set_pipeline(
-                self._pipeline_snapshot(self._project_id, _layer_id)
-            )
+            self._layer_dialog.set_pipeline(self._pipeline_snapshot(self._project_id, _layer_id))
         from PyQt6.QtWidgets import QMessageBox
 
         if distributed:
@@ -410,7 +478,7 @@ class LayerManagerActionMixin:
             "Задание передано Kraken Agent и продолжит работу независимо от окна проекта.",
         )
 
-    def _continue_pipeline_step(self, layer_id: str, node: PipelineNode) -> None:
+    def _continue_pipeline_step(self: _LayerActionController, layer_id: str, node: PipelineNode) -> None:
         available, reason = self._action_availability("continue_pipeline_step")
         if not available:
             self._error(reason)
@@ -423,8 +491,10 @@ class LayerManagerActionMixin:
                     operation = "approve"
                 if operation:
                     self.service.command_layer_pipeline(
-                        project_id=self._project_id, layer_id=layer_id,
-                        operation=operation, node_id=node.node_id,
+                        project_id=self._project_id,
+                        layer_id=layer_id,
+                        operation=operation,
+                        node_id=node.node_id,
                         principal=self.session.principal,
                         expected_revision=node.details["workflow_revision"],
                         idempotency_key=str(uuid4()),
@@ -433,10 +503,7 @@ class LayerManagerActionMixin:
                 return
             job_id = str(node.details.get("job_id") or "")
             job = self.service.plugin_job(self._project_id, job_id) if job_id else None
-            if (
-                job is not None
-                and (str(job.project_id) != str(self._project_id) or str(job.layer_id) != str(layer_id))
-            ):
+            if job is not None and (str(job.project_id) != str(self._project_id) or str(job.layer_id) != str(layer_id)):
                 job = None
             if job is None:
                 self._error("Задание больше не доступно")

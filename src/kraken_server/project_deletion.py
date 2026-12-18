@@ -17,12 +17,13 @@ import sqlalchemy as sa
 from .services import ConflictError, ValidationError
 
 REASON_LIMIT = 500
-_STORAGE_GUARDS = ContextVar("kraken_storage_guards", default=frozenset())
+_StorageKey = tuple[str | None, int | None, str | None]
+_STORAGE_GUARDS: ContextVar[frozenset[_StorageKey]] = ContextVar("kraken_storage_guards", default=frozenset())
 # Time spent waiting before the inner HTTP journal middleware starts.
 BARRIER_MS_KEY = "kraken_barrier_ms"
 
 
-def _storage_key(engine):
+def _storage_key(engine) -> _StorageKey:
     url = engine.url
     return (url.host, url.port, url.database)
 
@@ -49,6 +50,7 @@ def _gate_engine(url):
 
 def guarded_storage(function):
     """Fence direct filesystem commands as well as HTTP-mediated commands."""
+
     @wraps(function)
     def guarded(service, *args, **kwargs):
         engine = getattr(service, "engine", None)
@@ -65,6 +67,7 @@ def guarded_storage(function):
                 return function(service, *args, **kwargs)
             finally:
                 _STORAGE_GUARDS.reset(token)
+
     return guarded
 
 
@@ -81,7 +84,8 @@ def normalize_deletion_reason(value: object) -> str:
 
 def request_table(metadata: sa.MetaData | None = None) -> sa.Table:
     return sa.Table(
-        "project_deletion_requests", metadata if metadata is not None else sa.MetaData(),
+        "project_deletion_requests",
+        metadata if metadata is not None else sa.MetaData(),
         sa.Column("request_id", sa.Uuid(as_uuid=False), primary_key=True),
         sa.Column("project_id", sa.Uuid(as_uuid=False), nullable=False),
         sa.Column("project_name", sa.Text, nullable=False),
@@ -104,8 +108,16 @@ def lock(connection, key: str, *, shared: bool = False, attempt: bool = False) -
     return bool(result) if attempt else True
 
 
-def wait_for_lock(connection, key: str, *, shared: bool = False, timeout: float = 30.0,
-                  interval: float = 0.2, sleep=time.sleep, clock=time.monotonic) -> bool:
+def wait_for_lock(
+    connection,
+    key: str,
+    *,
+    shared: bool = False,
+    timeout: float = 30.0,
+    interval: float = 0.2,
+    sleep=time.sleep,
+    clock=time.monotonic,
+) -> bool:
     """Retry a non-blocking advisory lock so short API requests do not fail cleanup.
 
     Every project API request holds ``kraken:storage`` shared for its duration, so a
@@ -122,10 +134,14 @@ def wait_for_lock(connection, key: str, *, shared: bool = False, timeout: float 
 
 
 _requests = request_table()
-_blocked_project = sa.select(_requests.c.request_id).where(
-    _requests.c.project_id == sa.bindparam("project_id"),
-    _requests.c.state.in_(("deleting", "failed", "deleted")),
-).limit(1)
+_blocked_project = (
+    sa.select(_requests.c.request_id)
+    .where(
+        _requests.c.project_id == sa.bindparam("project_id"),
+        _requests.c.state.in_(("deleting", "failed", "deleted")),
+    )
+    .limit(1)
+)
 
 
 def ensure_available(connection, project_id: str) -> None:
@@ -154,11 +170,13 @@ class DeletionRequests:
 
         if not context or not context.get("project"):
             raise ValueError("Project context is required for a transfer")
-        table = sa.table("project_transfer_blobs", sa.column("project_id", sa.Uuid(as_uuid=False)),
-                         sa.column("sha256", sa.Text))
+        table = sa.table(
+            "project_transfer_blobs", sa.column("project_id", sa.Uuid(as_uuid=False)), sa.column("sha256", sa.Text)
+        )
         with self.engine.begin() as connection:
-            connection.execute(insert(table).values(project_id=str(context["project"]), sha256=digest)
-                               .on_conflict_do_nothing())
+            connection.execute(
+                insert(table).values(project_id=str(context["project"]), sha256=digest).on_conflict_do_nothing()
+            )
 
     def list(self, project_id: str | None = None) -> list[dict]:
         query = sa.select(self.table).order_by(self.table.c.requested_at.desc())
@@ -172,16 +190,27 @@ class DeletionRequests:
         with self.engine.begin() as connection:
             lock(connection, f"deletion-request:{project_id}")
             ensure_available(connection, project_id)
-            existing = connection.execute(sa.select(self.table).where(
-                self.table.c.project_id == project_id, self.table.c.state == "pending",
-            )).mappings().first()
+            existing = (
+                connection.execute(
+                    sa.select(self.table).where(
+                        self.table.c.project_id == project_id,
+                        self.table.c.state == "pending",
+                    )
+                )
+                .mappings()
+                .first()
+            )
             if existing:
                 current = dict(existing)
                 if normalized and normalized != str(current.get("reason") or ""):
                     now = datetime.now(UTC)
-                    connection.execute(self.table.update().where(
-                        self.table.c.request_id == current["request_id"],
-                    ).values(reason=normalized, updated_at=now))
+                    connection.execute(
+                        self.table.update()
+                        .where(
+                            self.table.c.request_id == current["request_id"],
+                        )
+                        .values(reason=normalized, updated_at=now)
+                    )
                     current["reason"] = normalized
                     current["updated_at"] = now
                 return current
@@ -205,19 +234,28 @@ class DeletionRequests:
     def update_reason(self, request_id: str, reason: object) -> str:
         normalized = normalize_deletion_reason(reason)
         with self.engine.begin() as connection:
-            result = connection.execute(self.table.update().where(
-                self.table.c.request_id == request_id,
-                self.table.c.state.in_(("pending", "deleting", "failed")),
-            ).values(reason=normalized, updated_at=datetime.now(UTC)))
+            result = connection.execute(
+                self.table.update()
+                .where(
+                    self.table.c.request_id == request_id,
+                    self.table.c.state.in_(("pending", "deleting", "failed")),
+                )
+                .values(reason=normalized, updated_at=datetime.now(UTC))
+            )
             if result.rowcount != 1:
                 raise ConflictError("Заявка уже обработана")
         return normalized
 
     def reject(self, request_id: str) -> None:
         with self.engine.begin() as connection:
-            result = connection.execute(self.table.update().where(
-                self.table.c.request_id == request_id, self.table.c.state == "pending",
-            ).values(state="rejected", updated_at=datetime.now(UTC)))
+            result = connection.execute(
+                self.table.update()
+                .where(
+                    self.table.c.request_id == request_id,
+                    self.table.c.state == "pending",
+                )
+                .values(state="rejected", updated_at=datetime.now(UTC))
+            )
             if result.rowcount != 1:
                 raise ConflictError("Заявка уже обработана")
 
@@ -311,19 +349,31 @@ class ProjectOperationMiddleware:
             except ValueError:
                 await JSONResponse({"detail": "Invalid job ID"}, status_code=422)(scope, receive, send)
                 return
+
             def lookup():
                 with self.engine.connect() as connection:
-                    return connection.execute(sa.text(
-                        "SELECT project_id FROM background_jobs WHERE job_id = :job"
-                    ), {"job": job_id}).scalar()
+                    return connection.execute(
+                        sa.text("SELECT project_id FROM background_jobs WHERE job_id = :job"), {"job": job_id}
+                    ).scalar()
+
             project_id = await anyio.to_thread.run_sync(lookup)
         if project_id is None and not creating:
             await self.app(scope, receive, send)
             return
-        matrix_read = scope["method"] == "GET" and len(path) == 6 and path[3] == "projects" and path[5] in {
-            "viewport", "viewport-mosaic", "matrix-raster-index", "matrix-raster-window",
-            "matrix-raster-page", "matrix-raster-pages",
-        }
+        matrix_read = (
+            scope["method"] == "GET"
+            and len(path) == 6
+            and path[3] == "projects"
+            and path[5]
+            in {
+                "viewport",
+                "viewport-mosaic",
+                "matrix-raster-index",
+                "matrix-raster-window",
+                "matrix-raster-page",
+                "matrix-raster-pages",
+            }
+        )
         guard = self._barrier(project_id, share=matrix_read)
         waiting = time.monotonic()
         try:

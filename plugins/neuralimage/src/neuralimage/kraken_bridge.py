@@ -41,6 +41,8 @@ from kraken_core.plugin_protocol import (
 from neuralimage.lib.version import APP_VERSION
 
 if TYPE_CHECKING:
+    from PyQt6.QtWidgets import QMainWindow, QMenu
+
     from neuralimage.infrastructure.dataset_source import DatasetStreamSource
 
 
@@ -52,6 +54,14 @@ _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 
 class KrakenBridgeError(RuntimeError):
     """Raised when a NeuralImage managed job is unsafe or malformed."""
+
+
+def _add_kraken_menu(window: QMainWindow) -> QMenu:
+    menu_bar = window.menuBar()
+    menu = menu_bar.addMenu("Kraken") if menu_bar is not None else None
+    if menu is None:
+        raise KrakenBridgeError("Не удалось создать меню возврата результатов в Kraken")
+    return menu
 
 
 def _training_parameters(directory: Path) -> dict[str, object]:
@@ -480,15 +490,19 @@ class NeuralImageKrakenSession:
         total_frames = len(self.frame_inputs)
         _atomic_text(
             self.staging_root / "progress.json",
-            json.dumps({
-                "job_id": self.manifest.job_id,
-                "completed": completed_count,
-                "total": total_frames,
-                "fraction": min(0.99, completed_count / total_frames) if total_frames else 0.0,
-            }),
+            json.dumps(
+                {
+                    "job_id": self.manifest.job_id,
+                    "completed": completed_count,
+                    "total": total_frames,
+                    "fraction": min(0.99, completed_count / total_frames) if total_frames else 0.0,
+                }
+            ),
         )
 
-    def _collect_interactive_result(self, completed: Mapping[Path, Path]) -> PluginResultManifest | PluginResultPublicationV2:
+    def _collect_interactive_result(
+        self, completed: Mapping[Path, Path]
+    ) -> PluginResultManifest | PluginResultPublicationV2:
         """Turn the desktop session's completed masks into a manifest-ready job result.
 
         Validate every mask before copying. An interrupted copy may reuse identical
@@ -514,7 +528,7 @@ class NeuralImageKrakenSession:
             _validate_binary_png(output)
             try:
                 position = int(frame_positions.get(frame.frame_id, index - 1))
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 position = index - 1
             if position < 0:
                 raise KrakenBridgeError(f"Frame {frame.frame_id} has an invalid negative filename position")
@@ -575,7 +589,7 @@ class NeuralImageKrakenSession:
             try:
                 source = Path(str(payload["source_path"])).resolve(strict=True)
                 output = Path(str(payload["output_path"])).resolve(strict=True)
-            except (KeyError, OSError, ValueError):
+            except KeyError, OSError, ValueError:
                 logging.getLogger(__name__).warning("Invalid recognition completion event", exc_info=True)
                 return
             if source not in sources or masks_directory not in output.parents:
@@ -607,10 +621,7 @@ class NeuralImageKrakenSession:
         state.result_folder = str(masks_directory)
         state.model_path = str(model)
 
-        menu_bar = window.menuBar()
-        menu = menu_bar.addMenu("Kraken") if menu_bar is not None else None
-        if menu is None:
-            raise KrakenBridgeError("Не удалось создать меню возврата результатов в Kraken")
+        menu = _add_kraken_menu(window)
         action = QAction("Вернуть результаты в Kraken", window)
         action.setShortcut(QKeySequence("Ctrl+Shift+Return"))
 
@@ -696,8 +707,7 @@ def _run_recognition(
         }
         if timed_frames:
             payload["average_phase_ms"] = {
-                phase: round(duration / timed_frames, 2)
-                for phase, duration in phase_totals.items()
+                phase: round(duration / timed_frames, 2) for phase, duration in phase_totals.items()
             }
         _atomic_text(progress_path, json.dumps(payload))
 
@@ -710,7 +720,7 @@ def _run_recognition(
         try:
             source = Path(str(payload["source_path"])).resolve(strict=session.server_source is None)
             output = Path(str(payload["output_path"])).resolve(strict=True)
-        except (KeyError, OSError):
+        except KeyError, OSError:
             return
         completed[source] = output
         timings = payload.get("timings_ms")
@@ -794,7 +804,7 @@ def _run_recognition(
                     raise KrakenBridgeError("Confidence должен быть одноканальным изображением JPEG")
         try:
             position = int(frame_positions.get(frame.frame_id, index - 1))
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             position = index - 1
         if position < 0:
             raise KrakenBridgeError(f"Frame {frame.frame_id} has an invalid negative filename position")
@@ -863,7 +873,7 @@ class NeuralImageWorkspaceSession:
         state.sample_folder = str(self.images_directory)
         state.label_folder = str(self.cif_directory)
         state.result_folder = str(self.output_directory)
-        menu = window.menuBar().addMenu("Kraken")
+        menu = _add_kraken_menu(window)
         action = QAction("Вернуть результаты в Kraken", window)
         action.setShortcut(QKeySequence("Ctrl+Shift+Return"))
 
@@ -964,14 +974,12 @@ class NeuralImageTrainSession:
         if len(models) != 1:
             raise KrakenBridgeError("Select the model to return to Kraken")
         parameters = _training_parameters(models[0].parent)
-        frame_id = ""
-        inputs = getattr(self.manifest, "inputs", ())
-        if inputs:
-            frame_id = str(getattr(inputs[0], "frame_id", "") or "")
+        # Both manifest versions require at least one input.
+        source = self.manifest.inputs[0]
         outputs = tuple(
             PluginFrameOutput(
                 output_id=f"{self.manifest.job_id}:model:{index}",
-                frame_id=frame_id or self.manifest.job_id,
+                frame_id=source.frame_id or self.manifest.job_id,
                 relative_path=path.resolve(strict=True).relative_to(self.staging_root).as_posix(),
                 sha256=_sha256(path),
                 media_type="application/octet-stream",
@@ -980,7 +988,6 @@ class NeuralImageTrainSession:
             for index, path in enumerate(models, start=1)
         )
         if isinstance(self.manifest, PluginJobManifestV2):
-            source = inputs[0]
             result = PluginResultPublicationV2(
                 job_id=self.manifest.job_id,
                 publication_id=str(uuid4()),
@@ -1075,7 +1082,7 @@ class NeuralImageTrainSession:
                 if not member.is_dir():
                     files.add(name.casefold())
             for name in names:
-                parts = name.split("/")
+                parts = tuple(name.split("/"))
                 if any("/".join(parts[:index]) in files for index in range(1, len(parts))):
                     raise KrakenBridgeError("Dataset file/directory paths conflict")
             for member in members:
@@ -1107,7 +1114,7 @@ class NeuralImageTrainSession:
         controller = AppController(ui_only=False)
         presenter = getattr(controller, "main_window_presenter", None)
         window = getattr(presenter, "view", None)
-        if not isinstance(window, QMainWindow):
+        if presenter is None or not isinstance(window, QMainWindow):
             raise KrakenBridgeError("NeuralImage training requires the desktop window")
         from neuralimage.lib.data_interfaces import WorkMode
 
@@ -1126,7 +1133,7 @@ class NeuralImageTrainSession:
         presenter.kraken_training_output_directory = self.output_directory
         if self.dataset_source is not None:
             presenter._calculate_expected_samples()
-        menu = window.menuBar().addMenu("Kraken")
+        menu = _add_kraken_menu(window)
         action = QAction("Вернуть модель в Kraken", window)
         action.setShortcut(QKeySequence("Ctrl+Shift+Return"))
 
@@ -1170,7 +1177,7 @@ def load_session_from_values(
     result_manifest: str | None,
     staging_root: str | None,
     environ: Mapping[str, str] | None = None,
-) -> NeuralImageKrakenSession | None:
+) -> NeuralImageKrakenSession | NeuralImageTrainSession | None:
     environment = os.environ if environ is None else environ
     values = {
         "job_manifest": job_manifest or environment.get(JOB_ENV),

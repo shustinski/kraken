@@ -1,4 +1,5 @@
 """recognition_pipeline: recognition workload."""
+
 from __future__ import annotations
 from typing import TYPE_CHECKING
 import os
@@ -14,6 +15,7 @@ from neuralimage.preprocessing.config import PreprocessingConfig
 from neuralimage.uncertainty.config import UncertaintyConfig
 
 from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.module_state import _QUEUE_EMPTY
+
 
 def _resolve_relative_frame_name(img_path: Path, source_root: Path | None) -> str:
     frame_name = img_path.name
@@ -36,10 +38,11 @@ def _resolve_relative_frame_name(img_path: Path, source_root: Path | None) -> st
         rel_path = os.path.relpath(str(img_path), start=str(source_root_path))
     except Exception:
         return frame_name
-    rel_path_normalized = rel_path.replace('\\', '/')
-    if rel_path_normalized.startswith('../') or rel_path_normalized == '..':
+    rel_path_normalized = rel_path.replace("\\", "/")
+    if rel_path_normalized.startswith("../") or rel_path_normalized == "..":
         return frame_name
     return Path(rel_path_normalized).as_posix()
+
 
 @dataclass(frozen=True)
 class RecognitionWorkload:
@@ -79,17 +82,20 @@ class RecognitionWorkload:
     def segment_shape(self) -> tuple[int, int, int]:
         return (self.colors, self.part_size[0], self.part_size[1])
 
+
 @dataclass(frozen=True)
 class WorkerCounts:
     cut: int
     predict: int
     sew: int
 
+
 @dataclass(frozen=True)
 class RuntimeWorkerConfig:
     workload: RecognitionWorkload
     worker_counts: WorkerCounts
     stop_token: str
+
 
 @dataclass
 class PipelineQueues:
@@ -106,6 +112,7 @@ class PipelineQueues:
             except Exception:
                 pass
 
+
 @dataclass
 class WorkerGroups:
     cut: list[mp.Process]
@@ -115,6 +122,7 @@ class WorkerGroups:
     def all(self) -> list[mp.Process]:
         return [*self.cut, *self.predict, *self.sew]
 
+
 class ProgressReporter:
     def __init__(self, publish: Publisher, total_frames: int):
         self._publish = publish
@@ -122,36 +130,37 @@ class ProgressReporter:
 
     def publish_started(self) -> None:
         self._publish(
-            'metrics',
-            {'type': 'recognition_progress', 'current': 0, 'total': int(self._total_frames)},
+            "metrics",
+            {"type": "recognition_progress", "current": 0, "total": int(self._total_frames)},
         )
 
     def publish_worker_plan(self, worker_counts: WorkerCounts) -> None:
         self._publish(
-            'logging',
+            "logging",
             (
-                'Recognition worker plan: '
-                f'cut={worker_counts.cut}, '
-                f'predict={worker_counts.predict}, '
-                f'sew={worker_counts.sew}'
+                "Recognition worker plan: "
+                f"cut={worker_counts.cut}, "
+                f"predict={worker_counts.predict}, "
+                f"sew={worker_counts.sew}"
             ),
         )
 
     def publish_frame(self, current_frame: int) -> None:
         self._publish(
-            'metrics',
+            "metrics",
             {
-                'type': 'recognition_progress',
-                'current': int(current_frame),
-                'total': int(self._total_frames),
+                "type": "recognition_progress",
+                "current": int(current_frame),
+                "total": int(self._total_frames),
             },
         )
+
 
 def _try_get_queue_item(queue: Any, *, timeout: float) -> Any:
     """Poll a multiprocessing queue without surfacing Empty in debuggers."""
     if queue is None:
         return _QUEUE_EMPTY
-    reader = getattr(queue, '_reader', None)
+    reader = getattr(queue, "_reader", None)
     if reader is not None:
         try:
             if not bool(reader.poll(timeout)):
@@ -159,7 +168,7 @@ def _try_get_queue_item(queue: Any, *, timeout: float) -> Any:
             # After poll() reports readiness, a blocking get() avoids get_nowait()
             # spuriously raising Empty in debugger-attached multiprocessing runs.
             return queue.get()
-        except (Empty, EOFError, OSError, ValueError):
+        except Empty, EOFError, OSError, ValueError:
             return _QUEUE_EMPTY
 
     try:
@@ -167,19 +176,21 @@ def _try_get_queue_item(queue: Any, *, timeout: float) -> Any:
     except Empty:
         return _QUEUE_EMPTY
 
+
 def _report_worker_exception(error_queue: mp.Queue | None, worker_name: str) -> None:
     if error_queue is None:
         return
     try:
         error_queue.put(
             {
-                'worker': str(worker_name),
-                'pid': int(os.getpid()),
-                'traceback': traceback.format_exc(),
+                "worker": str(worker_name),
+                "pid": int(os.getpid()),
+                "traceback": traceback.format_exc(),
             }
         )
     except Exception:
         pass
+
 
 if TYPE_CHECKING:
     from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.module_state import Publisher

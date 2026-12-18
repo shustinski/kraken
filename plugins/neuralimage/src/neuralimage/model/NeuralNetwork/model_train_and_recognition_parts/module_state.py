@@ -1,10 +1,11 @@
 """model_train_and_recognition: module state."""
+
 from __future__ import annotations
 import re
 
-CHECKPOINT_SUFFIX = '.ckpt'
+CHECKPOINT_SUFFIX = ".ckpt"
 
-STOP_TOKEN = '__STOP__'
+STOP_TOKEN = "__STOP__"
 
 # Global profiler switch. Change only to flip the default; NEURALIMAGE_TRAIN_PROFILE=1
 # enables the same torch.profiler for a launched process without editing this file.
@@ -43,7 +44,7 @@ RECOGNITION_AUX_WORKERS_PER_GPU = 4
 
 VALIDATION_EXPORT_CACHE_MAX_BYTES = 512 * 1024 * 1024
 
-_ARTIFACT_NAME_SANITIZE_PATTERN = re.compile(r'[^A-Za-z0-9._-]+')
+_ARTIFACT_NAME_SANITIZE_PATTERN = re.compile(r"[^A-Za-z0-9._-]+")
 
 _RANDOM_ARTIFACT_BANK_TARGET_PER_BUCKET = 4
 
@@ -54,11 +55,11 @@ _RANDOM_ARTIFACT_BANK_READY_TIMEOUT_SEC = 0.25
 NON_FINITE_GRADIENT_SKIP_LIMIT = 5
 
 TRAINING_INSTABILITY_MESSAGE = (
-    'Не удалось выполнить обучение модели из-за нестабильности. '
-    'Проверьте обучающую выборку на однозначность интерпретации данных, '
-    'уменьшите скорость обучения в 2-10 раз и/или отключите режим точности и попробуйте снова'
+    "Не удалось выполнить обучение модели из-за нестабильности. "
+    "Проверьте обучающую выборку на однозначность интерпретации данных, "
+    "уменьшите скорость обучения в 2-10 раз и/или отключите режим точности и попробуйте снова"
 )
 
-_TORCH_COMPILE_MODES = {'default', 'reduce-overhead', 'max-autotune'}
+_TORCH_COMPILE_MODES = {"default", "reduce-overhead", "max-autotune"}
 
 _MAX_AUTOTUNE_MIN_SMS = 68

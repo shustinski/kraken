@@ -1,4 +1,5 @@
 """recognition_pipeline: imgsew."""
+
 from __future__ import annotations
 import os
 import multiprocessing as mp
@@ -11,16 +12,16 @@ from neuralimage.infrastructure import profiling
 
 from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.module_state import _QUEUE_EMPTY
 
-from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.load_preview_array import _restore_payload_array_from_multiprocessing
+from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.load_preview_array import (
+    _restore_payload_array_from_multiprocessing,
+)
 
-from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.recognition_workload import _try_get_queue_item
-
-from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.sew import sew
 
 def create_batches(tensor_data: torch.Tensor, batch_size: int):
     total = len(tensor_data)
     for index in range(0, total, batch_size):
         yield tensor_data[index : index + batch_size]
+
 
 def imgsew(
     output_dir: Path | str,
@@ -30,10 +31,10 @@ def imgsew(
     stop_event: MpEvent,
     threshold: float | None = None,
     postprocess_kernel_size: int = 0,
-    confidence_save_mode: str = 'off',
+    confidence_save_mode: str = "off",
     active_learning: ActiveLearningConfig | None = None,
     active_learning_metadata: dict[str, object] | None = None,
-    stop_token: str = '__STOP__',
+    stop_token: str = "__STOP__",
     lossless_binary_png: bool = False,
 ) -> None:
     from neuralimage.model.NeuralNetwork.recognition_pipeline import _try_get_queue_item, sew
@@ -50,10 +51,10 @@ def imgsew(
             extra=f"name={item.get('name', '')}",
             enabled=profiling.recognition_profiling_enabled(),
         ):
-            restored_item = _restore_payload_array_from_multiprocessing(item, 'predicted_image')
-            restored_item = _restore_payload_array_from_multiprocessing(restored_item, 'confidence_image')
-            restored_item = _restore_payload_array_from_multiprocessing(restored_item, 'variance_image')
-            restored_item = _restore_payload_array_from_multiprocessing(restored_item, 'disagreement_image')
+            restored_item = _restore_payload_array_from_multiprocessing(item, "predicted_image")
+            restored_item = _restore_payload_array_from_multiprocessing(restored_item, "confidence_image")
+            restored_item = _restore_payload_array_from_multiprocessing(restored_item, "variance_image")
+            restored_item = _restore_payload_array_from_multiprocessing(restored_item, "disagreement_image")
             output_path = sew(
                 output_dir,
                 restored_item,
@@ -67,11 +68,12 @@ def imgsew(
             )
             sewed_queue.put(
                 {
-                    'name': restored_item['name'],
-                    'source_path': restored_item.get('source_path'),
-                    'output_path': output_path,
+                    "name": restored_item["name"],
+                    "source_path": restored_item.get("source_path"),
+                    "output_path": output_path,
                 }
             )
+
 
 def sew_from_queue(
     output_dir: Path | str,
@@ -80,7 +82,7 @@ def sew_from_queue(
     jpeg_quality: int = 95,
     threshold: float | None = None,
     postprocess_kernel_size: int = 0,
-    confidence_save_mode: str = 'off',
+    confidence_save_mode: str = "off",
     active_learning: ActiveLearningConfig | None = None,
     active_learning_metadata: dict[str, object] | None = None,
 ) -> None:
@@ -101,23 +103,26 @@ def sew_from_queue(
     )
     sewed_queue.put(
         {
-            'name': item['name'],
-            'source_path': item.get('source_path'),
-            'output_path': output_path,
+            "name": item["name"],
+            "source_path": item.get("source_path"),
+            "output_path": output_path,
         }
     )
 
+
 def _confidence_output_root(save_dir: Path | str) -> Path:
     result_dir = Path(save_dir)
-    result_name = result_dir.name or 'result'
-    return result_dir.parent / f'confidence_{result_name}'
+    result_name = result_dir.name or "result"
+    return result_dir.parent / f"confidence_{result_name}"
+
 
 def _save_jpeg_atomic(image: Image.Image, path: Path, *, quality: int) -> None:
-    temp_path = path.with_name(f'.{path.name}.tmp')
-    image.save(temp_path, format='JPEG', quality=quality)
+    temp_path = path.with_name(f".{path.name}.tmp")
+    image.save(temp_path, format="JPEG", quality=quality)
     os.replace(temp_path, path)
 
+
 def _save_png_atomic(image: Image.Image, path: Path) -> None:
-    temp_path = path.with_name(f'.{path.name}.tmp')
-    image.save(temp_path, format='PNG', optimize=False, compress_level=6)
+    temp_path = path.with_name(f".{path.name}.tmp")
+    image.save(temp_path, format="PNG", optimize=False, compress_level=6)
     os.replace(temp_path, path)

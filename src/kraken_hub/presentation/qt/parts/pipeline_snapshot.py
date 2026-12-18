@@ -1,9 +1,11 @@
 """manager_app: pipeline snapshot."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from kraken_manager.domain.project import RepresentationKind, RepresentationPurpose, primary_cif
@@ -14,6 +16,9 @@ from kraken_manager.presentation.qt import (
 )
 from kraken_manager.workspace import DerivedRunKind
 from kraken_manager.domain.stitching import StitchingKind, stitching_series_id
+
+if TYPE_CHECKING:
+    from kraken_hub.application.workspace import ProjectWorkspaceService
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,16 +97,26 @@ _OPERATION_TITLES = {
 _TERMINAL_JOB_STATES = frozenset({"succeeded", "failed", "cancelled"})
 
 _STATE_TITLES = {
-    "queued": "В очереди", "running": "Выполняется", "launched": "Запущено",
-    "succeeded": "Завершено", "failed": "Ошибка", "cancelled": "Отменено",
-    "partial": "Частичный результат", "draft": "Подготовка",
-    "staging": "Подготовка файлов", "waiting_for_user": "Ожидает действий пользователя",
-    "importing": "Сохранение результата", "recovery_required": "Требуется восстановление",
+    "queued": "В очереди",
+    "running": "Выполняется",
+    "launched": "Запущено",
+    "succeeded": "Завершено",
+    "failed": "Ошибка",
+    "cancelled": "Отменено",
+    "partial": "Частичный результат",
+    "draft": "Подготовка",
+    "staging": "Подготовка файлов",
+    "waiting_for_user": "Ожидает действий пользователя",
+    "importing": "Сохранение результата",
+    "recovery_required": "Требуется восстановление",
     "awaiting_authorization": "Ожидает разрешения",
 }
 
 
 class PipelineSnapshotMixin:
+    if TYPE_CHECKING:
+        service: ProjectWorkspaceService
+
     def _pipeline_snapshot(self, project_id, layer_id) -> LayerPipelineSnapshot:
         representations = self.service.list_representations(project_id, layer_id)
         project_history = self.service.history(
@@ -154,7 +169,9 @@ class PipelineSnapshotMixin:
         ]
         histories = [event for event in histories if event.event_id not in removed_action_ids]
         binary_targets = {
-            str(event.payload.get("plugin_job_id", "")): str(event.payload["manifest"].get("target_representation_id", ""))
+            str(event.payload.get("plugin_job_id", "")): str(
+                event.payload["manifest"].get("target_representation_id", "")
+            )
             for event in histories
             if event.payload["manifest"].get("capability") in {"frames.binary-segment.v1", "frames.binary-segment.v2"}
         }
@@ -218,24 +235,33 @@ class PipelineSnapshotMixin:
             if str(event.payload.get("parameters", {}).get("plugin_job_id", "")) not in recorded_job_ids
         ]
         sources = [
-            value for value in representations
+            value
+            for value in representations
             if value.kind is RepresentationKind.IMAGE and value.purpose is RepresentationPurpose.SOURCE
         ]
         binaries = [
-            value for value in representations
+            value
+            for value in representations
             if value.kind is RepresentationKind.IMAGE and value.purpose is RepresentationPurpose.BINARY
         ]
         confidence_images = [
-            value for value in representations
+            value
+            for value in representations
             if value.kind is RepresentationKind.IMAGE and value.purpose is RepresentationPurpose.CONFIDENCE
         ]
         vectors = [value for value in representations if value.kind is RepresentationKind.VECTOR]
         active_cif = primary_cif(vectors)
         from kraken_manager.application.frame_queries import karakal_analysis_from_event
 
-        publication = next((event for event in reversed(project_history)
-                            if event.event_type == "KarakalAnalysisPublished"
-                            and str(event.payload.get("layer_id")) == str(layer_id)), None)
+        publication = next(
+            (
+                event
+                for event in reversed(project_history)
+                if event.event_type == "KarakalAnalysisPublished"
+                and str(event.payload.get("layer_id")) == str(layer_id)
+            ),
+            None,
+        )
         karakal_run = karakal_analysis_from_event(publication) if publication else None
         workspace_runs = self.service.list_derived_runs(project_id, layer_id)
         stitching_nodes = _stitching_nodes(self.service, project_id, layer_id, project_history)
@@ -280,20 +306,17 @@ class PipelineSnapshotMixin:
                 if value.id != source.id and lane_by_representation[str(value.id)] == str(source.id)
             ]
             lane_confidence = [
-                value for value in confidence_images
+                value
+                for value in confidence_images
                 if str(value.source_image_representation_id or "") == str(source.id)
             ]
-            lane_vectors = [
-                value for value in vectors
-                if lane_by_representation[str(value.id)] == str(source.id)
-            ]
+            lane_vectors = [value for value in vectors if lane_by_representation[str(value.id)] == str(source.id)]
             targets = {str(item.id): item for item in (*lane_binaries, *lane_vectors, *lane_confidence)}
             for action_event in action_events:
                 action_payload = action_event.payload
                 action_parameters = dict(action_payload.get("parameters", {}))
                 action_source = str(
-                    action_parameters.get("source_representation_id")
-                    or action_payload.get("node_id", "")
+                    action_parameters.get("source_representation_id") or action_payload.get("node_id", "")
                 )
                 if lane_by_representation.get(action_source, action_source) != str(source.id):
                     # Backward-compatible fallback for old layer-level actions
@@ -325,7 +348,9 @@ class PipelineSnapshotMixin:
                     )
                 )
                 lane_edges.append((action_source or str(source.id), action_id))
-                if action_payload.get("action") == "prepare_dataset" and action_parameters.get("vector_representation_id"):
+                if action_payload.get("action") == "prepare_dataset" and action_parameters.get(
+                    "vector_representation_id"
+                ):
                     lane_edges.append((str(action_parameters["vector_representation_id"]), action_id))
             if source is sources[0]:
                 for run in workspace_runs:
@@ -453,14 +478,14 @@ class PipelineSnapshotMixin:
                         lane_edges.append((str(input_parameters["vector_representation_id"]), job_id))
                 if capability == "frames.binary-segment.v2":
                     model_version_id = str(input_parameters.get("model_version_id", ""))
-                    model_node_id = model_nodes_by_version.get(model_version_id)
+                    input_model_node = model_nodes_by_version.get(model_version_id)
                     if not model_version_id:
                         digest = str(input_parameters.get("model_sha256", "")).lower()
                         matches = model_nodes_by_hash.get(digest, set())
                         if len(matches) == 1:
-                            model_node_id = next(iter(matches))
-                    if model_node_id:
-                        lane_edges.append((model_node_id, job_id))
+                            input_model_node = next(iter(matches))
+                    if input_model_node:
+                        lane_edges.append((input_model_node, job_id))
                 if output_kind and str(job.get("state", "")) == "succeeded":
                     output_versions = [
                         version_id
@@ -494,8 +519,12 @@ class PipelineSnapshotMixin:
             for value in lane_binaries:
                 lane_nodes.append(
                     PipelineNode(
-                        str(value.id), value.name, "binary", "Бинарные изображения",
-                        str(value.id), value.active,
+                        str(value.id),
+                        value.name,
+                        "binary",
+                        "Бинарные изображения",
+                        str(value.id),
+                        value.active,
                         details={
                             "создан": value.created_at.isoformat(),
                             "автор": creators.get(str(value.id), ""),
@@ -524,15 +553,21 @@ class PipelineSnapshotMixin:
                 if not any(target == str(value.id) for _, target in lane_edges):
                     lane_edges.append((str(value.source_image_representation_id or source.id), str(value.id)))
             for value in lane_confidence:
-                lane_nodes.append(PipelineNode(
-                    str(value.id), "Уверенность модели", "confidence", value.name,
-                    str(value.id), value.active,
-                    details={
-                        "создан": value.created_at.isoformat(),
-                        "автор": creators.get(str(value.id), ""),
-                        "note": value.note,
-                    },
-                ))
+                lane_nodes.append(
+                    PipelineNode(
+                        str(value.id),
+                        "Уверенность модели",
+                        "confidence",
+                        value.name,
+                        str(value.id),
+                        value.active,
+                        details={
+                            "создан": value.created_at.isoformat(),
+                            "автор": creators.get(str(value.id), ""),
+                            "note": value.note,
+                        },
+                    )
+                )
                 if not any(target == str(value.id) for _, target in lane_edges):
                     lane_edges.append((str(source.id), str(value.id)))
             if karakal_run is not None and source is sources[0]:
@@ -560,26 +595,45 @@ class PipelineSnapshotMixin:
                 lane_nodes.append(PipelineNode(missing_id, "CIF не получен", "missing", "Результат отсутствует"))
                 lane_edges.append((str(source.id), missing_id))
             lanes.append(PipelineLane(str(source.id), source.name, tuple(lane_nodes), tuple(lane_edges)))
-        workflow_event = next((event for event in reversed(project_history)
-                               if event.event_type == "LayerPipelineWorkflowV1"
-                               and str(event.payload.get("workflow", {}).get("layer_id", "")) == str(layer_id)), None)
+        workflow_event = next(
+            (
+                event
+                for event in reversed(project_history)
+                if event.event_type == "LayerPipelineWorkflowV1"
+                and str(event.payload.get("workflow", {}).get("layer_id", "")) == str(layer_id)
+            ),
+            None,
+        )
         if workflow_event is not None:
             workflow = workflow_event.payload["workflow"]
-            nodes, edges = [], []
+            nodes: list[PipelineNode] = []
+            edges: list[tuple[str, str]] = []
             for operation in workflow["definition"]["operations"]:
                 execution = workflow.get("nodes", {}).get(operation["id"], {})
                 attempts = execution.get("attempts", ())
                 latest = attempts[-1] if attempts else {}
                 status = execution.get("status", "draft")
-                nodes.append(PipelineNode(
-                    operation["id"], operation["title"], "operation", _STATE_TITLES.get(status, status),
-                    state=status, details={"workflow_operation": True, "capability": operation["capability"],
-                        "algorithm_version": operation["algorithm_version"], "attempts": len(attempts),
-                        "job_id": latest.get("job_id"), "error": latest.get("error") or execution.get("error"),
-                        "artifact_version_ids": latest.get("output_version_ids", ()),
-                        "workflow_revision": workflow_event.revision,
-                        "approval_required": operation["approval_required"] and not execution.get("approved", False)},
-                ))
+                nodes.append(
+                    PipelineNode(
+                        operation["id"],
+                        operation["title"],
+                        "operation",
+                        _STATE_TITLES.get(status, status),
+                        state=status,
+                        details={
+                            "workflow_operation": True,
+                            "capability": operation["capability"],
+                            "algorithm_version": operation["algorithm_version"],
+                            "attempts": len(attempts),
+                            "job_id": latest.get("job_id"),
+                            "error": latest.get("error") or execution.get("error"),
+                            "artifact_version_ids": latest.get("output_version_ids", ()),
+                            "workflow_revision": workflow_event.revision,
+                            "approval_required": operation["approval_required"]
+                            and not execution.get("approved", False),
+                        },
+                    )
+                )
                 edges.extend((dependency, operation["id"]) for dependency in operation["dependencies"])
             lanes.append(PipelineLane(f"workflow:{layer_id}", "Технологический процесс", tuple(nodes), tuple(edges)))
         return LayerPipelineSnapshot(str(project_id), str(layer_id), tuple(lanes))
@@ -602,11 +656,7 @@ def _representation_creators(project_history) -> dict[str, str]:
     such event (legacy or unknown actors) are simply absent, never fabricated.
     """
     ordered = sorted(
-        (
-            event
-            for event in project_history
-            if event.event_type == "RepresentationCreated"
-        ),
+        (event for event in project_history if event.event_type == "RepresentationCreated"),
         key=lambda event: (event.recorded_at, str(event.event_id)),
     )
     creators: dict[str, str] = {}
@@ -620,11 +670,7 @@ def _representation_creators(project_history) -> dict[str, str]:
 
 def _linked_version_ids(event) -> tuple[str, ...]:
     payload = _payload(event)
-    found = [
-        str(payload[key])
-        for key in ("version_id", "artifact_version_id")
-        if payload.get(key)
-    ]
+    found = [str(payload[key]) for key in ("version_id", "artifact_version_id") if payload.get(key)]
     found.extend(str(item) for item in payload.get("artifact_version_ids", ()) or () if item)
     return tuple(found)
 
@@ -649,7 +695,7 @@ def _linked_digests(event) -> tuple[str, ...]:
 def _stitching_nodes(service, project_id, layer_id, project_history) -> list[PipelineNode]:
     try:
         UUID(str(layer_id))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return []
     reader = getattr(service, "active_artifact_version", None)
     if not callable(reader):
@@ -657,8 +703,7 @@ def _stitching_nodes(service, project_id, layer_id, project_history) -> list[Pip
     statuses = {
         str(event.payload.get("kind")): bool(event.payload.get("completed"))
         for event in project_history
-        if event.event_type == "LayerStitchingStatusChangedV1"
-        and str(event.payload.get("layer_id")) == str(layer_id)
+        if event.event_type == "LayerStitchingStatusChangedV1" and str(event.payload.get("layer_id")) == str(layer_id)
     }
     nodes = []
     for kind in StitchingKind:
@@ -671,9 +716,13 @@ def _stitching_nodes(service, project_id, layer_id, project_history) -> list[Pip
             raise
         if primary is None:
             continue
-        nodes.append(PipelineNode(
-            f"stitching:{kind.value}", kind.title, "stitching",
-            "Слой сшит" if statuses.get(kind.value, False) else "Файл загружен",
-            details={"файл": primary.filename, "сшит": statuses.get(kind.value, False)},
-        ))
+        nodes.append(
+            PipelineNode(
+                f"stitching:{kind.value}",
+                kind.title,
+                "stitching",
+                "Слой сшит" if statuses.get(kind.value, False) else "Файл загружен",
+                details={"файл": primary.filename, "сшит": statuses.get(kind.value, False)},
+            )
+        )
     return nodes

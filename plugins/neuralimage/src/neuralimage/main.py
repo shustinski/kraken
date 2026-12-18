@@ -29,7 +29,7 @@ _STD_STREAM_FALLBACKS: list[object] = []
 
 
 def _ensure_standard_streams() -> None:
-    for stream_name, original_name in (('stdout', '__stdout__'), ('stderr', '__stderr__')):
+    for stream_name, original_name in (("stdout", "__stdout__"), ("stderr", "__stderr__")):
         stream = getattr(sys, stream_name, None)
         if stream is not None:
             continue
@@ -37,7 +37,7 @@ def _ensure_standard_streams() -> None:
         if original_stream is not None:
             setattr(sys, stream_name, original_stream)
             continue
-        fallback_stream = open(os.devnull, 'w', encoding='utf-8', buffering=1)
+        fallback_stream = open(os.devnull, "w", encoding="utf-8", buffering=1)
         _STD_STREAM_FALLBACKS.append(fallback_stream)
         setattr(sys, stream_name, fallback_stream)
 
@@ -46,16 +46,16 @@ _ensure_standard_streams()
 
 
 def _configure_multiprocessing_start_method() -> str | None:
-    override = str(os.getenv('NEURALIMAGE_MP_START_METHOD', '') or '').strip().lower()
+    override = str(os.getenv("NEURALIMAGE_MP_START_METHOD", "") or "").strip().lower()
     if override:
         requested_method = override
-    elif sys.platform.startswith('linux'):
+    elif sys.platform.startswith("linux"):
         # Linux defaults to "fork", which is fragile once Qt and CUDA-enabled
         # torch objects exist in the parent process. Prefer spawn for desktop
         # runtime stability and parity with Windows behavior.
-        requested_method = 'spawn'
+        requested_method = "spawn"
     else:
-        requested_method = ''
+        requested_method = ""
     if not requested_method:
         return mp.get_start_method(allow_none=True)
 
@@ -69,34 +69,34 @@ def _configure_multiprocessing_start_method() -> str | None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        '--ui-only',
-        action='store_true',
-        help='Run only the UI layer without presenter/business logic.',
+        "--ui-only",
+        action="store_true",
+        help="Run only the UI layer without presenter/business logic.",
     )
     parser.add_argument(
-        '--version',
-        action='version',
+        "--version",
+        action="version",
         version=get_app_title(),
     )
     parser.add_argument(
-        '--kraken-job-manifest',
+        "--kraken-job-manifest",
         default=None,
-        help='Kraken Agent job manifest (managed headless mode).',
+        help="Kraken Agent job manifest (managed headless mode).",
     )
     parser.add_argument(
-        '--kraken-result-manifest',
+        "--kraken-result-manifest",
         default=None,
-        help='Kraken Agent result manifest (managed headless mode).',
+        help="Kraken Agent result manifest (managed headless mode).",
     )
     parser.add_argument(
-        '--kraken-staging-root',
+        "--kraken-staging-root",
         default=None,
-        help='Kraken Agent staging workspace (managed headless mode).',
+        help="Kraken Agent staging workspace (managed headless mode).",
     )
     parser.add_argument(
-        '--kraken-workspace-context',
+        "--kraken-workspace-context",
         default=None,
-        help='Kraken two-root local workspace context (interactive training).',
+        help="Kraken two-root local workspace context (interactive training).",
     )
     return parser
 
@@ -131,42 +131,41 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     if kraken_session is not None:
         if args.kraken_workspace_context:
-            parser.error('Agent and direct workspace modes cannot be combined.')
+            parser.error("Agent and direct workspace modes cannot be combined.")
         if "KRAKEN_COMPUTE_VRAM_MB" in os.environ:
             from neuralimage.compute_budget import apply_torch_budget
+
             apply_torch_budget()
         operation = getattr(getattr(kraken_session, "manifest", None), "operation", "")
         if operation == "dataset.model.train.v1":
-            execution_mode = kraken_session.manifest.parameters.get('execution_mode', 'interactive')
-            if execution_mode not in {'interactive', 'headless'}:
-                parser.error('Training execution_mode must be interactive or headless.')
-            if execution_mode == 'headless':
+            execution_mode = kraken_session.manifest.parameters.get("execution_mode", "interactive")
+            if execution_mode not in {"interactive", "headless"}:
+                parser.error("Training execution_mode must be interactive or headless.")
+            if execution_mode == "headless":
                 if args.ui_only:
-                    parser.error('Headless managed training cannot be combined with --ui-only.')
+                    parser.error("Headless managed training cannot be combined with --ui-only.")
                 kraken_session.run_headless()
             else:
                 kraken_session.run_interactive()
             return
         if (
             operation == "frames.binary-segment.v2"
-            and kraken_session.manifest.parameters.get('execution_mode') == 'interactive'
+            and kraken_session.manifest.parameters.get("execution_mode") == "interactive"
         ):
             kraken_session.run_interactive()
             return
         if args.ui_only:
-            parser.error('Kraken Agent mode is headless and cannot be combined with --ui-only.')
+            parser.error("Kraken Agent mode is headless and cannot be combined with --ui-only.")
         kraken_session.run_headless()
         return
     workspace_session = (
-        NeuralImageWorkspaceSession.load(args.kraken_workspace_context)
-        if args.kraken_workspace_context
-        else None
+        NeuralImageWorkspaceSession.load(args.kraken_workspace_context) if args.kraken_workspace_context else None
     )
     if args.ui_only and workspace_session is not None:
-        parser.error('Kraken workspace training cannot be combined with --ui-only.')
+        parser.error("Kraken workspace training cannot be combined with --ui-only.")
     _run_desktop_ui(ui_only=args.ui_only, workspace_session=workspace_session)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     mp.freeze_support()
     main()

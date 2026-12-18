@@ -1,4 +1,5 @@
 """Frame progress from a running plugin reaches the Hub progress callback."""
+
 import hashlib
 import sys
 import textwrap
@@ -37,12 +38,12 @@ def test_headless_frame_progress_streams_to_callback_before_result(tmp_path, mon
     """)
     events: list[tuple[int, int, str]] = []
     worker = ServerAgentWorker(
-        server_url="http://127.0.0.1:9", token="test", data_dir=tmp_path,
-        registry=PluginRegistry({
-            "frames.binary-segment.v2": PluginProcessSpec(
-                "frames.binary-segment.v2", (sys.executable, "-c", script)
-            )
-        }),
+        server_url="http://127.0.0.1:9",
+        token="test",
+        data_dir=tmp_path,
+        registry=PluginRegistry(
+            {"frames.binary-segment.v2": PluginProcessSpec("frames.binary-segment.v2", (sys.executable, "-c", script))}
+        ),
         progress=lambda done, total, label: events.append((done, total, label)),
     )
     monkeypatch.setattr(worker, "_heartbeat", lambda *args: None)

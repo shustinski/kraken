@@ -1,6 +1,7 @@
 """recognition_pipeline: run."""
+
 from __future__ import annotations
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 import multiprocessing as mp
 import torch
 from multiprocessing.synchronize import Event as MpEvent
@@ -18,6 +19,28 @@ from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.run_cut_worker i
 )
 
 
+if TYPE_CHECKING:
+    from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.module_state import Publisher
+    from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.recognition_workload import RuntimeWorkerConfig
+
+    class _RecognitionRunner(Protocol):
+        _config: RuntimeWorkerConfig
+        _stop_event: MpEvent
+        _errors_queue_ref: mp.Queue | None
+
+        def _create_queues(self) -> PipelineQueues: ...
+        def _prime_cut_queue(self, queues: PipelineQueues) -> None: ...
+        def _publish_runtime_plan(self) -> None: ...
+        def _start_workers(self, queues: PipelineQueues) -> WorkerGroups: ...
+        def _monitor_processing(
+            self, *, groups: WorkerGroups, queues: PipelineQueues
+        ) -> tuple[bool, bool, int, str | None]: ...
+        def _send_missing_stop_tokens(
+            self, *, queues: PipelineQueues, predict_stopped: bool, sew_stopped: bool
+        ) -> None: ...
+        def _shutdown_workers(self, groups: WorkerGroups) -> None: ...
+
+
 class RunMixin:
     def __init__(
         self,
@@ -31,9 +54,9 @@ class RunMixin:
         self._publish = publish
         self._reporter = ProgressReporter(publish=publish, total_frames=config.workload.frame_count)
 
-    def run(self) -> None:
+    def run(self: _RecognitionRunner) -> None:
         queues = self._create_queues()
-        self._errors_queue_ref = getattr(queues, 'errors', None)
+        self._errors_queue_ref = getattr(queues, "errors", None)
         groups = WorkerGroups(cut=[], predict=[], sew=[])
         predict_stopped = False
         sew_stopped = False
@@ -59,8 +82,8 @@ class RunMixin:
             raise RuntimeError(failure_message)
         if (not self._stop_event.is_set()) and completed < self._config.workload.frame_count:
             raise RuntimeError(
-                'Recognition pipeline stopped before all frames were processed '
-                f'({completed}/{self._config.workload.frame_count}).'
+                "Recognition pipeline stopped before all frames were processed "
+                f"({completed}/{self._config.workload.frame_count})."
             )
 
     def _create_queues(self) -> PipelineQueues:
@@ -94,7 +117,7 @@ class RunMixin:
         return WorkerGroups(cut=cut_workers, predict=predict_workers, sew=sew_workers)
 
     def _start_cut_workers(self, queues: PipelineQueues) -> list[mp.Process]:
-        self._publish('logging', 'Starting cut workers.')
+        self._publish("logging", "Starting cut workers.")
         processes: list[mp.Process] = []
         for _ in range(self._config.worker_counts.cut):
             process = mp.Process(
@@ -122,7 +145,7 @@ class RunMixin:
         return processes
 
     def _start_predict_workers(self, queues: PipelineQueues) -> list[mp.Process]:
-        self._publish('logging', 'Starting predict workers.')
+        self._publish("logging", "Starting predict workers.")
         processes: list[mp.Process] = []
         for worker_index in range(self._config.worker_counts.predict):
             device = self._resolve_worker_device(worker_index)
@@ -148,7 +171,7 @@ class RunMixin:
         return processes
 
     def _start_sew_workers(self, queues: PipelineQueues) -> list[mp.Process]:
-        self._publish('logging', 'Starting sew workers.')
+        self._publish("logging", "Starting sew workers.")
         processes: list[mp.Process] = []
         for _ in range(self._config.worker_counts.sew):
             process = mp.Process(
@@ -181,10 +204,6 @@ class RunMixin:
     def _resolve_worker_device(self, worker_index: int) -> torch.device:
         devices = self._config.workload.devices
         if not devices:
-            return torch.device('cpu')
+            return torch.device("cpu")
         device_index = min(worker_index, len(devices) - 1)
         return devices[device_index]
-
-if TYPE_CHECKING:
-    from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.module_state import Publisher
-    from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.recognition_workload import RuntimeWorkerConfig

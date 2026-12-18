@@ -104,7 +104,9 @@ def test_project_barrier_publishes_its_wait_for_the_request_line(monkeypatch) ->
     monkeypatch.setattr(deletion.ProjectOperationMiddleware, "_barrier", lambda self, project, *, share: _Guard())
 
     scope: dict[str, Any] = {
-        "type": "http", "method": "GET", "path": "/api/v1/projects/6f1e0f0e-1111-2222-3333-444444444444/acl/me"
+        "type": "http",
+        "method": "GET",
+        "path": "/api/v1/projects/6f1e0f0e-1111-2222-3333-444444444444/acl/me",
     }
     asyncio.run(middleware(scope, None, None))
 

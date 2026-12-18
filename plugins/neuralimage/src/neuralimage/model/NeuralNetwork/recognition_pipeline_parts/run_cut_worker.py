@@ -1,4 +1,5 @@
 """recognition_pipeline: run cut worker."""
+
 from __future__ import annotations
 from typing import TYPE_CHECKING
 import multiprocessing as mp
@@ -12,8 +13,6 @@ from neuralimage.uncertainty.config import UncertaintyConfig
 
 from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.module_state import _QUEUE_EMPTY
 
-from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.cut_image_process import cut_image_process
-
 from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.imgpredict import imgpredict
 
 from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.imgsew import imgsew
@@ -21,8 +20,8 @@ from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.imgsew import im
 from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.recognition_workload import (
     RuntimeWorkerConfig,
     _report_worker_exception,
-    _try_get_queue_item,
 )
+
 
 def _run_cut_worker(
     error_queue: mp.Queue,
@@ -38,7 +37,7 @@ def _run_cut_worker(
     compression_factor: int = 1,
     source_root: Path | None = None,
     preprocessing: PreprocessingConfig | None = None,
-    stop_token: str = '__STOP__',
+    stop_token: str = "__STOP__",
     profile_base_dir: Path | None = None,
 ) -> None:
     if profile_base_dir is not None:
@@ -63,8 +62,9 @@ def _run_cut_worker(
             stop_token,
         )
     except Exception:
-        _report_worker_exception(error_queue, 'cut')
+        _report_worker_exception(error_queue, "cut")
         raise
+
 
 def _run_predict_worker(
     error_queue: mp.Queue,
@@ -77,7 +77,7 @@ def _run_predict_worker(
     recognition_tta_enabled: bool = False,
     confidence_tta_enabled: bool = False,
     uncertainty: UncertaintyConfig | None = None,
-    stop_token: str = '__STOP__',
+    stop_token: str = "__STOP__",
     profile_base_dir: Path | None = None,
 ) -> None:
     if profile_base_dir is not None:
@@ -97,8 +97,9 @@ def _run_predict_worker(
             stop_token,
         )
     except Exception:
-        _report_worker_exception(error_queue, 'predict')
+        _report_worker_exception(error_queue, "predict")
         raise
+
 
 def _run_sew_worker(
     error_queue: mp.Queue,
@@ -109,10 +110,10 @@ def _run_sew_worker(
     stop_event: MpEvent,
     threshold: float | None = None,
     postprocess_kernel_size: int = 0,
-    confidence_save_mode: str = 'off',
+    confidence_save_mode: str = "off",
     active_learning: ActiveLearningConfig | None = None,
     active_learning_metadata: dict[str, object] | None = None,
-    stop_token: str = '__STOP__',
+    stop_token: str = "__STOP__",
     profile_base_dir: Path | None = None,
     lossless_binary_png: bool = False,
 ) -> None:
@@ -135,8 +136,9 @@ def _run_sew_worker(
             lossless_binary_png=lossless_binary_png,
         )
     except Exception:
-        _report_worker_exception(error_queue, 'sew')
+        _report_worker_exception(error_queue, "sew")
         raise
+
 
 def _try_get_worker_error_message(error_queue: mp.Queue | None) -> str | None:
     from neuralimage.model.NeuralNetwork.recognition_pipeline import _try_get_queue_item
@@ -144,13 +146,14 @@ def _try_get_worker_error_message(error_queue: mp.Queue | None) -> str | None:
     payload = _try_get_queue_item(error_queue, timeout=0.0)
     if payload is _QUEUE_EMPTY or not isinstance(payload, dict):
         return None
-    worker_name = str(payload.get('worker', 'worker'))
-    pid = payload.get('pid')
-    traceback_text = str(payload.get('traceback', '')).strip()
-    base_message = f'Child process failed. worker={worker_name}, pid={pid}.'
+    worker_name = str(payload.get("worker", "worker"))
+    pid = payload.get("pid")
+    traceback_text = str(payload.get("traceback", "")).strip()
+    base_message = f"Child process failed. worker={worker_name}, pid={pid}."
     if not traceback_text:
         return base_message
-    return f'{base_message}\n{traceback_text}'
+    return f"{base_message}\n{traceback_text}"
+
 
 def run_multiprocessing_recognition(
     *,
@@ -173,6 +176,10 @@ def run_multiprocessing_recognition(
     )
     runner.run()
 
+
 if TYPE_CHECKING:
     from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.module_state import Publisher
-    from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.recognition_workload import RecognitionWorkload, WorkerCounts
+    from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.recognition_workload import (
+        RecognitionWorkload,
+        WorkerCounts,
+    )

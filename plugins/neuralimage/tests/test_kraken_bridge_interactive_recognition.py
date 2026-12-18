@@ -4,6 +4,7 @@ The desktop session collects ``recognition_completed`` metrics while the person
 works in the NeuralImage window; returning results must validate every frame
 before the first copy and then publish canonical output names.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -33,14 +34,26 @@ def _session(tmp_path: Path, *, v2: bool = False) -> NeuralImageKrakenSession:
         assets = []
         for frame_id, name, x, y in (("frame-1", "1_1.png", 1, 1), ("frame-2", "2_1.png", 2, 1)):
             digest = hashlib.sha256(_binary_png(root / "inputs" / name)).hexdigest()
-            assets.append(PluginAsset(
-                asset_id=f"version-{frame_id}", role="source", scope="frame",
-                relative_path=f"inputs/{name}", sha256=digest, media_type="image/png",
-                frame_id=frame_id, x=x, y=y,
-            ))
+            assets.append(
+                PluginAsset(
+                    asset_id=f"version-{frame_id}",
+                    role="source",
+                    scope="frame",
+                    relative_path=f"inputs/{name}",
+                    sha256=digest,
+                    media_type="image/png",
+                    frame_id=frame_id,
+                    x=x,
+                    y=y,
+                )
+            )
         manifest = PluginJobManifestV2(
-            job_id="job-1", operation="frames.binary-segment.v2", project_id="project-1",
-            layer_id="layer-1", actor_id="actor-1", inputs=tuple(assets),
+            job_id="job-1",
+            operation="frames.binary-segment.v2",
+            project_id="project-1",
+            layer_id="layer-1",
+            actor_id="actor-1",
+            inputs=tuple(assets),
             parameters=parameters,
             target_representation_ids=("target-1",),
         )
@@ -49,20 +62,31 @@ def _session(tmp_path: Path, *, v2: bool = False) -> NeuralImageKrakenSession:
 
         inputs = tuple(
             PluginFrameInput(
-                frame_id=frame_id, x=x, y=y, artifact_version_id=f"version-{frame_id}",
+                frame_id=frame_id,
+                x=x,
+                y=y,
+                artifact_version_id=f"version-{frame_id}",
                 sha256=hashlib.sha256(_binary_png(root / "inputs" / name)).hexdigest(),
-                media_type="image/png", relative_path=f"inputs/{name}",
+                media_type="image/png",
+                relative_path=f"inputs/{name}",
             )
             for frame_id, name, x, y in (("frame-1", "1_1.png", 1, 1), ("frame-2", "2_1.png", 2, 1))
         )
         manifest = PluginJobManifest(
-            job_id="job-1", operation="frames.binary-segment.v2", project_id="project-1",
-            layer_id="layer-1", actor_id="actor-1", target_representation_id="target-1",
-            inputs=inputs, parameters=parameters,
+            job_id="job-1",
+            operation="frames.binary-segment.v2",
+            project_id="project-1",
+            layer_id="layer-1",
+            actor_id="actor-1",
+            target_representation_id="target-1",
+            inputs=inputs,
+            parameters=parameters,
         )
     (root / "job.json").write_text(manifest.to_json(), encoding="utf-8")
     return NeuralImageKrakenSession.load(
-        job_manifest=root / "job.json", result_manifest=root / "result.json", staging_root=root,
+        job_manifest=root / "job.json",
+        result_manifest=root / "result.json",
+        staging_root=root,
     )
 
 
@@ -188,11 +212,16 @@ def _run_main(monkeypatch, parameters: dict[str, object]) -> list[str]:
 
     monkeypatch.setattr(bridge, "load_session_from_values", lambda **kwargs: session)
     monkeypatch.delenv("KRAKEN_COMPUTE_VRAM_MB", raising=False)
-    entry.main([
-        "--kraken-job-manifest", "job.json",
-        "--kraken-result-manifest", "result.json",
-        "--kraken-staging-root", "staging",
-    ])
+    entry.main(
+        [
+            "--kraken-job-manifest",
+            "job.json",
+            "--kraken-result-manifest",
+            "result.json",
+            "--kraken-staging-root",
+            "staging",
+        ]
+    )
     return calls
 
 

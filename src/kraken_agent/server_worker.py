@@ -148,7 +148,7 @@ class ServerAgentWorker:
                 current = checked.lstat()
                 if (current.st_dev, current.st_ino) == created_identity:
                     checked.unlink()
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 LOGGER.warning("Could not safely remove partial input %s", destination)
 
         try:
@@ -186,7 +186,11 @@ class ServerAgentWorker:
         return media_type
 
     def _upload(
-        self, path: str, source: Path, *, staging_root: Path | None = None,
+        self,
+        path: str,
+        source: Path,
+        *,
+        staging_root: Path | None = None,
         transfer: Mapping[str, Any] | None = None,
     ) -> None:
         source = source.absolute()
@@ -257,10 +261,16 @@ class ServerAgentWorker:
 
         self._report_progress(0, len(pending), "Передача результатов на сервер")
         for start in range(0, len(pending), _OUTPUT_UPLOAD_BATCH):
-            self._upload_output_batch(job_id, workspace, pending[start : start + _OUTPUT_UPLOAD_BATCH], uploaded=uploaded)
+            self._upload_output_batch(
+                job_id, workspace, pending[start : start + _OUTPUT_UPLOAD_BATCH], uploaded=uploaded
+            )
 
     def _upload_output_batch(
-        self, job_id: str, workspace: StagingWorkspace, items: list[_PendingOutput], *,
+        self,
+        job_id: str,
+        workspace: StagingWorkspace,
+        items: list[_PendingOutput],
+        *,
         uploaded: Callable[[], None],
     ) -> None:
         endpoint = f"/api/v1/agent/jobs/{job_id}/output-upload-batches"
@@ -305,7 +315,11 @@ class ServerAgentWorker:
         self._request("POST", endpoint + "/complete", {"items": completed})
 
     def _upload_outputs_individually(
-        self, job_id: str, workspace: StagingWorkspace, items: list[_PendingOutput], *,
+        self,
+        job_id: str,
+        workspace: StagingWorkspace,
+        items: list[_PendingOutput],
+        *,
         uploaded: Callable[[], None],
         transfer: Mapping[str, Any] | None = None,
     ) -> None:
@@ -443,7 +457,8 @@ class ServerAgentWorker:
             for vector in parameters.get("vector_inputs", ()):
                 self._download(
                     f"/api/v1/agent/jobs/{manifest.job_id}/inputs/{vector['artifact_version_id']}",
-                    workspace.resolve(vector["relative_path"]), expected_sha256=vector["sha256"],
+                    workspace.resolve(vector["relative_path"]),
+                    expected_sha256=vector["sha256"],
                     staging_root=workspace.path,
                 )
         parameters.pop("input_media_types", None)
@@ -560,7 +575,7 @@ class ServerAgentWorker:
                 else:
                     self._cancel_lost_lease(job_id, lost)
                     return
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 LOGGER.exception("Server heartbeat failed for job %s", job_id)
             if done.wait(min(max(10, self.lease_seconds // 3), max(0, deadline - monotonic()))):
                 return
@@ -595,15 +610,25 @@ class ServerAgentWorker:
         for item in files:
             if workspace.digest(item["relative_path"]) != item["sha256"]:
                 raise ValueError("Checkpoint file changed after publication")
-            self._upload(f"/api/v1/agent/jobs/{job_id}/outputs/checkpoint-{item['sha256']}?"
-                         + urllib.parse.urlencode({"sha256": item["sha256"]}),
-                         workspace.resolve(item["relative_path"]), staging_root=workspace.path)
+            self._upload(
+                f"/api/v1/agent/jobs/{job_id}/outputs/checkpoint-{item['sha256']}?"
+                + urllib.parse.urlencode({"sha256": item["sha256"]}),
+                workspace.resolve(item["relative_path"]),
+                staging_root=workspace.path,
+            )
         self._request("POST", f"/api/v1/agent/jobs/{job_id}/execution-state", snapshot)
         return canonical
 
-    def _sync_execution_state(self, job_id: str, workspace: StagingWorkspace,
-                              done: threading.Event, lost: threading.Event,
-                              *, label: str = "", total_hint: int = 0) -> None:
+    def _sync_execution_state(
+        self,
+        job_id: str,
+        workspace: StagingWorkspace,
+        done: threading.Event,
+        lost: threading.Event,
+        *,
+        label: str = "",
+        total_hint: int = 0,
+    ) -> None:
         previous = ""
         reported = (0, total_hint)
         while not done.is_set() and not lost.is_set():
@@ -620,7 +645,7 @@ class ServerAgentWorker:
                     if 0 <= completed <= total and total > 0 and (completed, total) != reported and not done.is_set():
                         reported = (completed, total)
                         self._report_progress(completed, total, label)
-            except (OSError, ValueError, KeyError):
+            except OSError, ValueError, KeyError:
                 LOGGER.exception("Could not persist execution state for job %s", job_id)
             done.wait(2)
 
@@ -633,9 +658,12 @@ class ServerAgentWorker:
             try:
                 digest = workspace.digest(item["relative_path"])
             except FileNotFoundError:
-                self._download(f"/api/v1/agent/jobs/{job_id}/checkpoint-files/{item['sha256']}",
-                               workspace.resolve(item["relative_path"]), expected_sha256=item["sha256"],
-                               staging_root=workspace.path)
+                self._download(
+                    f"/api/v1/agent/jobs/{job_id}/checkpoint-files/{item['sha256']}",
+                    workspace.resolve(item["relative_path"]),
+                    expected_sha256=item["sha256"],
+                    staging_root=workspace.path,
+                )
             else:
                 if digest != item["sha256"]:
                     raise ValueError("Restored checkpoint hash mismatch")
@@ -721,8 +749,12 @@ class ServerAgentWorker:
                             if workspace.digest(asset.relative_path) != asset.sha256:
                                 raise ValueError("Existing V2 input does not match the pinned version")
                         except FileNotFoundError:
-                            self._download(f"/api/v1/agent/jobs/{job_id}/inputs/{asset.asset_id}", destination,
-                                expected_sha256=asset.sha256, staging_root=workspace.path)
+                            self._download(
+                                f"/api/v1/agent/jobs/{job_id}/inputs/{asset.asset_id}",
+                                destination,
+                                expected_sha256=asset.sha256,
+                                staging_root=workspace.path,
+                            )
             else:
                 manifest = decode_model(PluginJobManifestV1, raw_manifest)
                 workspace = StagingWorkspace(self.runner.staging_root, job_id)
@@ -750,16 +782,23 @@ class ServerAgentWorker:
                 return {"imported": {"job": {"state": "cancelled"}}}
             operation = str(getattr(transport, "operation", "") or "")
             label = _COMPUTE_LABELS.get(operation, "")
-            if operation in _HEADLESS_COMPUTE_OPERATIONS and transport.parameters.get("execution_mode") != "interactive":
+            if (
+                operation in _HEADLESS_COMPUTE_OPERATIONS
+                and transport.parameters.get("execution_mode") != "interactive"
+            ):
                 total_hint = sum(1 for item in transport.inputs if getattr(item, "frame_id", None))
                 # The person waits in Hub for headless compute, so the progress
                 # dialog must appear before the plugin finishes loading its model.
                 self._report_progress(0, total_hint, label)
             else:
                 total_hint = 0
-            state_sync = threading.Thread(target=self._sync_execution_state,
+            state_sync = threading.Thread(
+                target=self._sync_execution_state,
                 args=(job_id, workspace, compute_done, lost),
-                kwargs={"label": label, "total_hint": total_hint}, daemon=True, name="kraken-agent-state-sync")
+                kwargs={"label": label, "total_hint": total_hint},
+                daemon=True,
+                name="kraken-agent-state-sync",
+            )
             state_sync.start()
             self.runner.run_once(job_id=job_id, cancel_event=lost)
             compute_done.set()
@@ -779,7 +818,8 @@ class ServerAgentWorker:
                     self._upload(
                         f"/api/v1/agent/jobs/{job_id}/outputs/analysis-map?"
                         + urllib.parse.urlencode({"sha256": result.rendered_map.sha256}),
-                        workspace.resolve(result.rendered_map.relative_path), staging_root=workspace.path,
+                        workspace.resolve(result.rendered_map.relative_path),
+                        staging_root=workspace.path,
                     )
                 if result.bundle is not None:
                     self._upload(
@@ -840,7 +880,7 @@ class ServerAgentWorker:
         while not self._stop.is_set():
             try:
                 worked = self.run_once()
-            except (OSError, TimeoutError, urllib.error.URLError, json.JSONDecodeError):
+            except OSError, TimeoutError, urllib.error.URLError, json.JSONDecodeError:
                 worked = False
             if not worked:
                 self._stop.wait(idle_seconds)

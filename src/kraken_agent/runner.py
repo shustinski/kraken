@@ -66,7 +66,7 @@ class PluginProcessSpec:
         mode = parameters.get("execution_mode")
         if mode is None:
             return self
-        if not isinstance(mode, str) or mode not in self.modes:
+        if not isinstance(mode, str) or self.modes is None or mode not in self.modes:
             raise ValueError("Requested execution mode is not supported by the registered process")
         return replace(self, interactive=mode == "interactive")
 
@@ -208,10 +208,12 @@ class SubprocessPluginRunner:
             if manifest.operation == "layer.stitch.v1":
                 if result.outcome not in {"succeeded", "failed", "cancelled"}:
                     raise ValueError("A mosaic cannot be partially published")
-                if result.outcome == "succeeded" and (len(result.outputs) != 1
-                        or result.outputs[0].scope is not PluginAssetScope.LAYER
-                        or result.outputs[0].role != "mosaic"
-                        or result.outputs[0].media_type != "application/vnd.kraken.mosaic+sqlite3"):
+                if result.outcome == "succeeded" and (
+                    len(result.outputs) != 1
+                    or result.outputs[0].scope is not PluginAssetScope.LAYER
+                    or result.outputs[0].role != "mosaic"
+                    or result.outputs[0].media_type != "application/vnd.kraken.mosaic+sqlite3"
+                ):
                     raise ValueError("Stitching must return exactly one complete layer mosaic")
             return
         if not isinstance(result, PluginResultManifest):
@@ -258,12 +260,16 @@ class SubprocessPluginRunner:
         if result.partition_id != manifest.partition_id or result.project_id != manifest.project_id:
             raise ValueError("Karakal Worker returned a result for another partition")
         from kraken_core.analysis_runtime import validate_worker_runtime
+
         validate_worker_runtime(manifest, result)
         if result.bundle is not None and result.bundle.frame_count != len(manifest.frames):
             raise ValueError("Analysis result bundle must contain exactly the partition frames")
         requested = next((p.value for p in manifest.parameters if p.key == "_render_frame_id"), None)
-        if result.rendered_map is not None and (requested != result.rendered_map.frame_id or len(manifest.frames) != 1
-                                                or requested != manifest.frames[0].frame_id):
+        if result.rendered_map is not None and (
+            requested != result.rendered_map.frame_id
+            or len(manifest.frames) != 1
+            or requested != manifest.frames[0].frame_id
+        ):
             raise ValueError("Worker returned an unrequested rendered map")
         if requested is not None and result.outcome.value == "succeeded" and result.rendered_map is None:
             raise ValueError("Worker did not return the requested rendered map")
@@ -274,15 +280,19 @@ class SubprocessPluginRunner:
             try:
                 with open_regular_read(checkpoint_path, root=workspace.path) as stream:
                     checkpoint = json.loads(stream.read(1024 * 1024 + 1).decode("utf-8"))
-                if (isinstance(checkpoint, dict) and checkpoint.get("job_id") == job_id
-                        and checkpoint != self.store.get(job_id).checkpoint):
+                if (
+                    isinstance(checkpoint, dict)
+                    and checkpoint.get("job_id") == job_id
+                    and checkpoint != self.store.get(job_id).checkpoint
+                ):
                     from kraken_core.job_recovery import execution_state
+
                     execution_state({"checkpoint": checkpoint})
                     for item in checkpoint.get("files", []):
                         if workspace.digest(item["relative_path"]) != item["sha256"]:
                             raise ValueError("Incomplete checkpoint file")
                     self.store.record_checkpoint(job_id, checkpoint)
-            except (OSError, ValueError, TypeError):
+            except OSError, ValueError, TypeError:
                 pass  # An atomic snapshot is picked up on the next poll.
         progress_path = workspace.path / "progress.json"
         if not progress_path.is_file():
@@ -292,7 +302,7 @@ class SubprocessPluginRunner:
                 payload = json.loads(stream.read(1024 * 1024).decode("utf-8"))
             if isinstance(payload, dict) and payload.get("job_id") == job_id:
                 self.store.record_progress(job_id, payload)
-        except (OSError, ValueError, json.JSONDecodeError):
+        except OSError, ValueError, json.JSONDecodeError:
             return
 
     def run_once(self, *, job_id: str | None = None, cancel_event: threading.Event | None = None) -> bool:
@@ -311,8 +321,11 @@ class SubprocessPluginRunner:
             with open_regular_append(resume_path, root=workspace.path) as stream:
                 stream.seek(0)
                 stream.truncate()
-                stream.write(json.dumps({"progress": job.progress, "checkpoint": job.checkpoint},
-                                        allow_nan=False).encode("utf-8"))
+                stream.write(
+                    json.dumps({"progress": job.progress, "checkpoint": job.checkpoint}, allow_nan=False).encode(
+                        "utf-8"
+                    )
+                )
             for item in (job.checkpoint or {}).get("files", []):
                 if workspace.digest(item["relative_path"]) != item["sha256"]:
                     raise ValueError("Saved checkpoint is missing or damaged")
@@ -453,7 +466,7 @@ class SubprocessPluginRunner:
                 target_state=target,
                 allowed_states=(AgentJobState.RUNNING, AgentJobState.WAITING_FOR_USER),
             )
-        except (JobStateError, KeyError):
+        except JobStateError, KeyError:
             return True
         except Exception as exc:
             current = self.store.get(job.job_id)

@@ -427,8 +427,14 @@ def test_training_job_edge_uses_published_dataset_version():
 
     now = datetime.now(UTC)
     source = SimpleNamespace(
-        id="source", name="Images", note="", kind=RepresentationKind.IMAGE,
-        purpose=RepresentationPurpose.SOURCE, active=True, source="managed-import", created_at=now,
+        id="source",
+        name="Images",
+        note="",
+        kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.SOURCE,
+        active=True,
+        source="managed-import",
+        created_at=now,
     )
 
     def event(event_type, job_id, *, manifest=None, version_id=None, state="succeeded"):
@@ -438,32 +444,58 @@ def test_training_job_edge_uses_published_dataset_version():
         if version_id is not None:
             payload["version_id"] = version_id
         return SimpleNamespace(
-            event_type=event_type, event_id=f"{event_type}:{job_id}", payload=payload,
-            recorded_at=now, actor=SimpleNamespace(display_name="Owner"),
+            event_type=event_type,
+            event_id=f"{event_type}:{job_id}",
+            payload=payload,
+            recorded_at=now,
+            actor=SimpleNamespace(display_name="Owner"),
         )
 
     events = (
-        event("PluginJobCreated", "dataset-job", manifest={
-            "layer_id": "layer", "capability": "frames.dataset.prepare.v1",
-            "target_representation_id": "source", "parameters": {"source_representation_id": "source"},
-        }),
+        event(
+            "PluginJobCreated",
+            "dataset-job",
+            manifest={
+                "layer_id": "layer",
+                "capability": "frames.dataset.prepare.v1",
+                "target_representation_id": "source",
+                "parameters": {"source_representation_id": "source"},
+            },
+        ),
         event("ArtifactVersionCreated", "dataset-job", version_id="dataset-version"),
-        event("PluginJobCreated", "other-dataset-job", manifest={
-            "layer_id": "layer", "capability": "frames.dataset.prepare.v1",
-            "target_representation_id": "source", "parameters": {"source_representation_id": "source"},
-        }),
+        event(
+            "PluginJobCreated",
+            "other-dataset-job",
+            manifest={
+                "layer_id": "layer",
+                "capability": "frames.dataset.prepare.v1",
+                "target_representation_id": "source",
+                "parameters": {"source_representation_id": "source"},
+            },
+        ),
         event("ArtifactVersionCreated", "other-dataset-job", version_id="other-dataset-version"),
-        event("PluginJobCreated", "train-job", state="queued", manifest={
-            "layer_id": "layer", "capability": "dataset.model.train.v1",
-            "target_representation_id": "source", "parameters": {
-                "source_representation_id": "source", "dataset_version_id": "dataset-version",
-            }, "inputs": [{"artifact_version_id": "dataset-version"}],
-        }),
+        event(
+            "PluginJobCreated",
+            "train-job",
+            state="queued",
+            manifest={
+                "layer_id": "layer",
+                "capability": "dataset.model.train.v1",
+                "target_representation_id": "source",
+                "parameters": {
+                    "source_representation_id": "source",
+                    "dataset_version_id": "dataset-version",
+                },
+                "inputs": [{"artifact_version_id": "dataset-version"}],
+            },
+        ),
     )
     controller = object.__new__(DesktopController)
     controller.service = SimpleNamespace(
-        list_representations=lambda *_: (source,), history=lambda *_args, **_kwargs: events,
-        latest_karakal_analysis=lambda *_: None, list_derived_runs=lambda *_: (),
+        list_representations=lambda *_: (source,),
+        history=lambda *_args, **_kwargs: events,
+        latest_karakal_analysis=lambda *_: None,
+        list_derived_runs=lambda *_: (),
     )
 
     lane = controller._pipeline_snapshot("project", "layer").lanes[0]
@@ -479,67 +511,143 @@ def test_binarization_depends_on_source_and_matching_trained_model():
 
     now = datetime.now(UTC)
     source = SimpleNamespace(
-        id="source", name="Images", note="", kind=RepresentationKind.IMAGE,
-        purpose=RepresentationPurpose.SOURCE, active=True, source="managed-import", created_at=now,
+        id="source",
+        name="Images",
+        note="",
+        kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.SOURCE,
+        active=True,
+        source="managed-import",
+        created_at=now,
     )
     binary = SimpleNamespace(
-        id="binary", name="Binary", note="", kind=RepresentationKind.IMAGE,
-        purpose=RepresentationPurpose.BINARY, active=True, source_image_representation_id="source",
+        id="binary",
+        name="Binary",
+        note="",
+        kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.BINARY,
+        active=True,
+        source_image_representation_id="source",
         created_at=now,
     )
     cif = SimpleNamespace(
-        id="cif", name="CIF", note="", kind=RepresentationKind.VECTOR,
-        purpose=RepresentationPurpose.VECTOR, active=True, source_image_representation_id="binary",
+        id="cif",
+        name="CIF",
+        note="",
+        kind=RepresentationKind.VECTOR,
+        purpose=RepresentationPurpose.VECTOR,
+        active=True,
+        source_image_representation_id="binary",
         created_at=now,
     )
     other_cif = SimpleNamespace(
-        id="other-cif", name="Other CIF", note="", kind=RepresentationKind.VECTOR,
-        purpose=RepresentationPurpose.VECTOR, active=True, source_image_representation_id="source",
+        id="other-cif",
+        name="Other CIF",
+        note="",
+        kind=RepresentationKind.VECTOR,
+        purpose=RepresentationPurpose.VECTOR,
+        active=True,
+        source_image_representation_id="source",
         created_at=now,
     )
 
     def job(job_id, capability, *, state="succeeded", parameters=None, target="source"):
         return SimpleNamespace(
-            event_type="PluginJobCreated", event_id=f"event:{job_id}", recorded_at=now,
-            actor=SimpleNamespace(display_name="Owner"), payload={
-                "plugin_job_id": job_id, "job": {"layer_id": "layer", "state": state},
-                "manifest": {"layer_id": "layer", "capability": capability,
-                             "target_representation_id": target,
-                             "parameters": {"source_representation_id": "source", **(parameters or {})}},
+            event_type="PluginJobCreated",
+            event_id=f"event:{job_id}",
+            recorded_at=now,
+            actor=SimpleNamespace(display_name="Owner"),
+            payload={
+                "plugin_job_id": job_id,
+                "job": {"layer_id": "layer", "state": state},
+                "manifest": {
+                    "layer_id": "layer",
+                    "capability": capability,
+                    "target_representation_id": target,
+                    "parameters": {"source_representation_id": "source", **(parameters or {})},
+                },
             },
         )
 
     events = (
         job("train-job", "dataset.model.train.v1"),
-        SimpleNamespace(event_type="ArtifactVersionCreated", event_id="artifact:model-version",
-                        recorded_at=now, actor=SimpleNamespace(display_name="Owner"), payload={
-            "plugin_job_id": "train-job", "artifact_version_id": "model-version", "sha256": "a" * 64,
-        }),
-        job("managed-binarize", "frames.binary-segment.v2", state="queued",
-            parameters={"model_version_id": "model-version"}, target="binary"),
-        job("file-binarize", "frames.binary-segment.v2", state="queued",
-            parameters={"model_filename": "weights.pth", "model_sha256": "a" * 64}, target="binary"),
-        job("unrelated-file-binarize", "frames.binary-segment.v2", state="queued",
-            parameters={"model_filename": "other.pth", "model_sha256": "b" * 64}, target="binary"),
+        SimpleNamespace(
+            event_type="ArtifactVersionCreated",
+            event_id="artifact:model-version",
+            recorded_at=now,
+            actor=SimpleNamespace(display_name="Owner"),
+            payload={
+                "plugin_job_id": "train-job",
+                "artifact_version_id": "model-version",
+                "sha256": "a" * 64,
+            },
+        ),
+        job(
+            "managed-binarize",
+            "frames.binary-segment.v2",
+            state="queued",
+            parameters={"model_version_id": "model-version"},
+            target="binary",
+        ),
+        job(
+            "file-binarize",
+            "frames.binary-segment.v2",
+            state="queued",
+            parameters={"model_filename": "weights.pth", "model_sha256": "a" * 64},
+            target="binary",
+        ),
+        job(
+            "unrelated-file-binarize",
+            "frames.binary-segment.v2",
+            state="queued",
+            parameters={"model_filename": "other.pth", "model_sha256": "b" * 64},
+            target="binary",
+        ),
         job("old-binarize", "frames.binary-segment.v2", target="binary"),
         job("new-binarize", "frames.binary-segment.v2", target="binary"),
         job("cancelled-binarize", "frames.binary-segment.v2", state="cancelled", target="binary"),
-        *(SimpleNamespace(event_type="PluginResultImported", event_id=f"imported:{job_id}", recorded_at=now, actor=SimpleNamespace(display_name="Owner"), payload={
-            "plugin_job_id": job_id, "job": {"layer_id": "layer", "state": "succeeded"},
-            "artifact_version_ids": [f"{job_id}-version"],
-        }) for job_id in ("old-binarize", "new-binarize")),
-        job("prepare", "frames.dataset.prepare.v1", parameters={
-            "source_representation_id": "binary", "vector_representation_id": "cif",
-        }, target="binary"),
-        SimpleNamespace(event_type="PluginResultImported", event_id="imported:prepare", recorded_at=now, actor=SimpleNamespace(display_name="Owner"), payload={
-            "plugin_job_id": "prepare", "job": {"layer_id": "layer", "state": "succeeded"},
-            "artifact_version_ids": ["dataset-version"], "result": {"parameters_applied": {"export": True}},
-        }),
+        *(
+            SimpleNamespace(
+                event_type="PluginResultImported",
+                event_id=f"imported:{job_id}",
+                recorded_at=now,
+                actor=SimpleNamespace(display_name="Owner"),
+                payload={
+                    "plugin_job_id": job_id,
+                    "job": {"layer_id": "layer", "state": "succeeded"},
+                    "artifact_version_ids": [f"{job_id}-version"],
+                },
+            )
+            for job_id in ("old-binarize", "new-binarize")
+        ),
+        job(
+            "prepare",
+            "frames.dataset.prepare.v1",
+            parameters={
+                "source_representation_id": "binary",
+                "vector_representation_id": "cif",
+            },
+            target="binary",
+        ),
+        SimpleNamespace(
+            event_type="PluginResultImported",
+            event_id="imported:prepare",
+            recorded_at=now,
+            actor=SimpleNamespace(display_name="Owner"),
+            payload={
+                "plugin_job_id": "prepare",
+                "job": {"layer_id": "layer", "state": "succeeded"},
+                "artifact_version_ids": ["dataset-version"],
+                "result": {"parameters_applied": {"export": True}},
+            },
+        ),
     )
     controller = object.__new__(DesktopController)
     controller.service = SimpleNamespace(
-        list_representations=lambda *_: (source, binary, cif, other_cif), history=lambda *_args, **_kwargs: events,
-        latest_karakal_analysis=lambda *_: None, list_derived_runs=lambda *_: (),
+        list_representations=lambda *_: (source, binary, cif, other_cif),
+        history=lambda *_args, **_kwargs: events,
+        latest_karakal_analysis=lambda *_: None,
+        list_derived_runs=lambda *_: (),
     )
 
     lane = controller._pipeline_snapshot("project", "layer").lanes[0]
@@ -555,6 +663,16 @@ def test_binarization_depends_on_source_and_matching_trained_model():
     assert [node.node_id for node in lane.nodes if node.kind == "vector" and node.active] == ["other-cif"]
 
 
+def test_layer_action_after_project_close_does_not_submit_job():
+    from kraken_hub.presentation.qt.manager_app import DesktopController
+    from kraken_manager.presentation.qt import PipelineNode
+
+    controller = object.__new__(DesktopController)
+    controller._project_id = None
+    controller._action_availability = lambda _: pytest.fail("Closed project must not start an action")
+    controller._layer_manager_action("layer", PipelineNode("source", "Images", "source"), "recognize")
+
+
 def test_running_binarization_owns_binary_output_not_source():
     from datetime import UTC, datetime
     from kraken_hub.presentation.qt.manager_app import DesktopController
@@ -562,24 +680,45 @@ def test_running_binarization_owns_binary_output_not_source():
 
     now = datetime.now(UTC)
     source = SimpleNamespace(
-        id="source", name="Исходные изображения", note="", kind=RepresentationKind.IMAGE,
-        purpose=RepresentationPurpose.SOURCE, active=True, source="managed-import", created_at=now,
+        id="source",
+        name="Исходные изображения",
+        note="",
+        kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.SOURCE,
+        active=True,
+        source="managed-import",
+        created_at=now,
     )
     binary = SimpleNamespace(
-        id="binary", name="Бинаризация — Исходные изображения", note="", kind=RepresentationKind.IMAGE,
-        purpose=RepresentationPurpose.BINARY, active=True, source_image_representation_id="source",
+        id="binary",
+        name="Бинаризация — Исходные изображения",
+        note="",
+        kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.BINARY,
+        active=True,
+        source_image_representation_id="source",
         created_at=now,
     )
 
     def job(job_id, *, state="running"):
         return SimpleNamespace(
-            event_type="PluginJobCreated", event_id=f"event:{job_id}", recorded_at=now,
-            actor=SimpleNamespace(display_name="Owner"), payload={
-                "plugin_job_id": job_id, "job": {"layer_id": "layer", "state": state},
-                "manifest": {"layer_id": "layer", "capability": "frames.binary-segment.v2",
-                             "target_representation_id": "binary",
-                             "parameters": {"source_representation_id": "source",
-                                            "model_filename": "weights.pth", "model_sha256": "a" * 64}},
+            event_type="PluginJobCreated",
+            event_id=f"event:{job_id}",
+            recorded_at=now,
+            actor=SimpleNamespace(display_name="Owner"),
+            payload={
+                "plugin_job_id": job_id,
+                "job": {"layer_id": "layer", "state": state},
+                "manifest": {
+                    "layer_id": "layer",
+                    "capability": "frames.binary-segment.v2",
+                    "target_representation_id": "binary",
+                    "parameters": {
+                        "source_representation_id": "source",
+                        "model_filename": "weights.pth",
+                        "model_sha256": "a" * 64,
+                    },
+                },
             },
         )
 
@@ -587,7 +726,8 @@ def test_running_binarization_owns_binary_output_not_source():
     controller.service = SimpleNamespace(
         list_representations=lambda *_: (source, binary),
         history=lambda *_args, **_kwargs: (job("earlier"), job("running-binarize"), job("failed", state="failed")),
-        latest_karakal_analysis=lambda *_: None, list_derived_runs=lambda *_: (),
+        latest_karakal_analysis=lambda *_: None,
+        list_derived_runs=lambda *_: (),
     )
 
     lane = controller._pipeline_snapshot("project", "layer").lanes[0]
@@ -605,23 +745,41 @@ def test_only_cancelled_binarization_leaves_binary_on_source():
 
     now = datetime.now(UTC)
     source = SimpleNamespace(
-        id="source", name="Images", note="", kind=RepresentationKind.IMAGE,
-        purpose=RepresentationPurpose.SOURCE, active=True, source="managed-import", created_at=now,
+        id="source",
+        name="Images",
+        note="",
+        kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.SOURCE,
+        active=True,
+        source="managed-import",
+        created_at=now,
     )
     binary = SimpleNamespace(
-        id="binary", name="Binary", note="", kind=RepresentationKind.IMAGE,
-        purpose=RepresentationPurpose.BINARY, active=True, source_image_representation_id="source",
+        id="binary",
+        name="Binary",
+        note="",
+        kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.BINARY,
+        active=True,
+        source_image_representation_id="source",
         created_at=now,
     )
 
     def job(job_id, *, state):
         return SimpleNamespace(
-            event_type="PluginJobCreated", event_id=f"event:{job_id}", recorded_at=now,
-            actor=SimpleNamespace(display_name="Owner"), payload={
-                "plugin_job_id": job_id, "job": {"layer_id": "layer", "state": state},
-                "manifest": {"layer_id": "layer", "capability": "frames.binary-segment.v2",
-                             "target_representation_id": "binary",
-                             "parameters": {"source_representation_id": "source"}},
+            event_type="PluginJobCreated",
+            event_id=f"event:{job_id}",
+            recorded_at=now,
+            actor=SimpleNamespace(display_name="Owner"),
+            payload={
+                "plugin_job_id": job_id,
+                "job": {"layer_id": "layer", "state": state},
+                "manifest": {
+                    "layer_id": "layer",
+                    "capability": "frames.binary-segment.v2",
+                    "target_representation_id": "binary",
+                    "parameters": {"source_representation_id": "source"},
+                },
             },
         )
 
@@ -629,7 +787,8 @@ def test_only_cancelled_binarization_leaves_binary_on_source():
     controller.service = SimpleNamespace(
         list_representations=lambda *_: (source, binary),
         history=lambda *_args, **_kwargs: (job("cancelled-binarize", state="cancelled"),),
-        latest_karakal_analysis=lambda *_: None, list_derived_runs=lambda *_: (),
+        latest_karakal_analysis=lambda *_: None,
+        list_derived_runs=lambda *_: (),
     )
 
     lane = controller._pipeline_snapshot("project", "layer").lanes[0]

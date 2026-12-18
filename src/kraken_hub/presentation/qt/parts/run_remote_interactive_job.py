@@ -1,13 +1,48 @@
 """manager_app: run remote interactive job."""
+
 from __future__ import annotations
 from collections.abc import Callable
 from functools import partial
 from threading import Event
+from typing import TYPE_CHECKING, Protocol
 from PyQt6.QtWidgets import QProgressDialog
 from kraken_core.plugins import is_plugin_launchable
 from kraken_manager.domain.identity import Permission
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _LayerCreateThread
+
+if TYPE_CHECKING:
+    from PyQt6.QtCore import QThread
+
+    from kraken_core.plugins import PluginInventoryItem
+    from kraken_hub.application.workspace import ProjectWorkspaceService
+    from kraken_manager.application.results import UserSession
+    from kraken_manager.presentation.qt import ProjectManagerShell, ProjectWorkspacePage
+
+    class LayerController(Protocol):
+        """Desktop state shared by layer actions and the remote job dialog."""
+
+        shell: ProjectManagerShell
+        service: ProjectWorkspaceService
+        session: UserSession
+        _project_id: str | None
+        _workspace: ProjectWorkspacePage | None
+
+        def _error(self, text: str) -> None: ...
+        def _load_representations(self, workspace: ProjectWorkspacePage, project_id: str, layer_id: str) -> None: ...
+        def _action_requirement(self, action: str) -> tuple[str, str, str]: ...
+        def _action_availability(
+            self, action: str, *, permissions: frozenset[Permission] | None = None
+        ) -> tuple[bool, str]: ...
+
+    class _RemoteJobController(LayerController, Protocol):
+        plugin_items: dict[str, PluginInventoryItem]
+        my_work_refresh: Callable[[], None] | None
+        _background_workers: set[QThread]
+
+        def _has_permission(self, permission: Permission) -> bool: ...
+        def _refresh_layer_pipeline(self, project_id: str, layer_id: str, *, background: bool = False) -> bool: ...
+
 
 # Display names for the job dialog; progress titles must not claim Contour for
 # NeuralImage work (recognize, confidence, training) started from the pipeline.
@@ -22,7 +57,7 @@ _PLUGIN_DISPLAY_BY_CAPABILITY = {
 
 
 class RunRemoteInteractiveJobMixin:
-    def _run_remote_interactive_job(self, job, *, registry) -> None:
+    def _run_remote_interactive_job(self: _RemoteJobController, job, *, registry) -> None:
         project_id = str(job.project_id)
         layer_id = str(job.layer_id)
         plugin_name = _PLUGIN_DISPLAY_BY_CAPABILITY.get(str(getattr(job, "capability", "")), "Kraken")
@@ -39,11 +74,16 @@ class RunRemoteInteractiveJobMixin:
 
         def perform(*, progress, cancelled):
             return self.service.run_interactive_job(
-                project_id, job.id, registry=registry, progress=progress, **launch_options,
+                project_id,
+                job.id,
+                registry=registry,
+                progress=progress,
+                **launch_options,
             )
 
         worker = _LayerCreateThread(
-            perform, cancelled=Event(),
+            perform,
+            cancelled=Event(),
             parent=self.shell,
         )
         workers = getattr(self, "_background_workers", None)
@@ -105,7 +145,7 @@ class RunRemoteInteractiveJobMixin:
             "karakal": ("karakal", "layer.confidence.analyze.v1", "headless"),
         }.get(action, ("", "", ""))
 
-    def _menu_action_availability(self) -> Callable[[str], tuple[bool, str]]:
+    def _menu_action_availability(self: _RemoteJobController) -> Callable[[str], tuple[bool, str]]:
         """Use one fresh permission snapshot for this menu preparation only."""
         permissions = (
             frozenset(self.service.project_permissions(self._project_id, self.session.principal))
@@ -115,7 +155,10 @@ class RunRemoteInteractiveJobMixin:
         return partial(self._action_availability, permissions=permissions)
 
     def _action_availability(
-        self, action: str, *, permissions: frozenset[Permission] | None = None,
+        self: _RemoteJobController,
+        action: str,
+        *,
+        permissions: frozenset[Permission] | None = None,
     ) -> tuple[bool, str]:
         has_permission = self._has_permission if permissions is None else permissions.__contains__
         if action == "issue_work":
@@ -165,11 +208,7 @@ class RunRemoteInteractiveJobMixin:
         if inventory is None or not is_plugin_launchable(inventory) or not inventory.metadata.enabled:
             return False, f"Плагин {plugin_id} не установлен или отключён"
         capability = next(
-            (
-                item
-                for item in inventory.metadata.capabilities
-                if item.operation == operation and mode in item.modes
-            ),
+            (item for item in inventory.metadata.capabilities if item.operation == operation and mode in item.modes),
             None,
         )
         if capability is None:

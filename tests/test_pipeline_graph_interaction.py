@@ -455,3 +455,169 @@ def test_continue_opens_existing_waiting_job():
     controller.launch_selected_work = lambda *args: calls.append(args)
     controller._layer_manager_action("layer", PipelineNode("job", "Step", "job", details={"job_id": "job"}), "continue_pipeline_step")
     assert calls == [("job", job)]
+
+
+PREPARE_LABEL = "Подготовить выборку в Contour"
+PREPARE_HINT = "Выберите данное действие с одного из блоков CIF"
+
+
+def _prepare_action(menu):
+    return next((action for action in menu.actions() if action.text() == PREPARE_LABEL), None)
+
+
+def test_cif_menu_offers_prepare_dataset(qtbot, tmp_path, monkeypatch):
+    view, _ = graph(qtbot, tmp_path, [
+        PipelineNode("cif-id", "CIF — Исходные изображения", "vector", representation_id="cif-id"),
+    ])
+    observed = []
+    view.nodeActionRequested.connect(lambda node, action: observed.append((node.node_id, action)))
+
+    def choose(menu, _pos):
+        action = _prepare_action(menu)
+        assert action is not None and action.isEnabled()
+        return action
+
+    monkeypatch.setattr(QMenu, "exec", choose)
+    view._items["cif-id"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+    assert observed == [("cif-id", "prepare_dataset")]
+
+
+def test_source_menu_disables_prepare_dataset_with_multiple_cifs(qtbot, tmp_path, monkeypatch):
+    view, _ = graph(qtbot, tmp_path, [
+        PipelineNode("images", "Исходные изображения", "source", representation_id="images"),
+        PipelineNode("cif-a", "CIF — первая разметка", "vector", representation_id="cif-a"),
+        PipelineNode("cif-b", "CIF — вторая разметка", "vector", representation_id="cif-b"),
+    ])
+
+    def choose(menu, _pos):
+        action = _prepare_action(menu)
+        assert action is not None, "пункт должен оставаться видимым"
+        assert not action.isEnabled()
+        assert action.toolTip() == PREPARE_HINT
+        return None
+
+    monkeypatch.setattr(QMenu, "exec", choose)
+    view._items["images"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+
+    def choose_cif(menu, _pos):
+        action = _prepare_action(menu)
+        assert action is not None and action.isEnabled()
+        return None
+
+    monkeypatch.setattr(QMenu, "exec", choose_cif)
+    view._items["cif-a"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+
+
+def test_source_menu_keeps_prepare_enabled_with_single_cif(qtbot, tmp_path, monkeypatch):
+    view, _ = graph(qtbot, tmp_path, [
+        PipelineNode("images", "Исходные изображения", "source", representation_id="images"),
+        PipelineNode("cif-a", "CIF — первая разметка", "vector", representation_id="cif-a"),
+        PipelineNode("missing-a", "CIF — пропавшая разметка", "missing"),
+    ])
+
+    def choose(menu, _pos):
+        action = _prepare_action(menu)
+        assert action is not None and action.isEnabled()
+        assert action.toolTip() != PREPARE_HINT
+        return None
+
+    monkeypatch.setattr(QMenu, "exec", choose)
+    view._items["images"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+
+    def choose_missing(menu, _pos):
+        assert _prepare_action(menu) is None
+        return None
+
+    monkeypatch.setattr(QMenu, "exec", choose_missing)
+    view._items["missing-a"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+
+
+def test_prepare_dataset_disabled_only_in_own_lane(qtbot, tmp_path, monkeypatch):
+    source = PipelineNode("images", "Исходные изображения", "source", representation_id="images")
+    cif_a = PipelineNode("cif-a", "CIF — первая разметка", "vector", representation_id="cif-a")
+    cif_b = PipelineNode("cif-b", "CIF — вторая разметка", "vector", representation_id="cif-b")
+    settings = QSettings(str(tmp_path / "graph.ini"), QSettings.Format.IniFormat)
+    view = PipelineGraphView(settings)
+    qtbot.addWidget(view)
+    view.resize(850, 400)
+    view.set_snapshot(LayerPipelineSnapshot("project", "layer", (
+        PipelineLane("lane", "Lane", (source, cif_a), (("images", "cif-a"),)),
+        PipelineLane("lane-2", "Lane 2", (cif_b,), ()),
+    )))
+    view.show()
+
+    def choose(menu, _pos):
+        action = _prepare_action(menu)
+        assert action is not None and action.isEnabled()
+        return None
+
+    monkeypatch.setattr(QMenu, "exec", choose)
+    view._items["images"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+
+    view.set_snapshot(LayerPipelineSnapshot("project", "layer", (
+        PipelineLane("lane", "Lane", (source, cif_a, cif_b), (("images", "cif-a"), ("images", "cif-b"))),
+    )))
+
+    def choose_after(menu, _pos):
+        action = _prepare_action(menu)
+        assert action is not None and not action.isEnabled()
+        assert action.toolTip() == PREPARE_HINT
+        return None
+
+    monkeypatch.setattr(QMenu, "exec", choose_after)
+    view._items["images"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+
+
+def test_source_prepare_dataset_hidden_without_permission_even_with_cifs(qtbot, tmp_path, monkeypatch):
+    settings = QSettings(str(tmp_path / "graph.ini"), QSettings.Format.IniFormat)
+    view = PipelineGraphView(settings, action_availability=lambda _code: (False, "Недостаточно прав"))
+    qtbot.addWidget(view)
+    view.resize(850, 400)
+    view.set_snapshot(LayerPipelineSnapshot("project", "layer", (
+        PipelineLane("lane", "Lane", (
+            PipelineNode("images", "Исходные изображения", "source", representation_id="images"),
+            PipelineNode("cif-a", "CIF — первая разметка", "vector", representation_id="cif-a"),
+            PipelineNode("cif-b", "CIF — вторая разметка", "vector", representation_id="cif-b"),
+        ), ()),
+    )))
+    view.show()
+
+    def choose(menu, _pos):
+        action = _prepare_action(menu)
+        assert action is not None and not action.isVisible(), "без прав пункт скрыт, даже когда CIF несколько"
+        return None
+
+    monkeypatch.setattr(QMenu, "exec", choose)
+    view._items["images"].contextMenuEvent(SimpleNamespace(screenPos=lambda: QPoint()))
+
+
+def test_prepare_dataset_action_pins_vector_id_from_cif_node(monkeypatch):
+    submitted: list = []
+    recorded: list = []
+    controller = LayerManagerActionMixin()
+    controller._project_id = "project"
+    controller.session = SimpleNamespace(principal="actor")
+    controller._action_availability = lambda _action: (True, "")
+    controller._action_requirement = lambda _action: ("contour", "frames.dataset.prepare.v1", "interactive")
+    controller._error = pytest.fail
+    controller._layer_dialog = None
+    controller.shell = SimpleNamespace(statusBar=lambda: SimpleNamespace(showMessage=lambda *_a: None))
+    controller._ensure_agent_source_ready = lambda **_kwargs: True
+    vector_node = PipelineNode("cif-id", "CIF — Исходные изображения", "vector", representation_id="cif-id")
+    source_node = PipelineNode("images", "Исходные изображения", "source", representation_id="images")
+    controller._pipeline_snapshot = lambda *_args: SimpleNamespace(
+        lanes=[SimpleNamespace(lane_id="source-rep", nodes=(vector_node, source_node))]
+    )
+    controller.service = SimpleNamespace(record_layer_pipeline_action=lambda **kwargs: recorded.append(kwargs))
+    controller._submit_agent_action = lambda **kwargs: (submitted.append(kwargs) or SimpleNamespace(id="job-1"))
+
+    controller._layer_manager_action("layer", vector_node, "prepare_dataset")
+    assert submitted[0]["parameters"]["vector_representation_id"] == "cif-id"
+    assert submitted[0]["source_representation_id"] == "source-rep"
+    assert recorded[0]["parameters"]["vector_representation_id"] == "cif-id"
+
+    submitted.clear()
+    recorded.clear()
+    controller._layer_manager_action("layer", source_node, "prepare_dataset")
+    assert "vector_representation_id" not in submitted[0]["parameters"]
+    assert "vector_representation_id" not in recorded[0]["parameters"]

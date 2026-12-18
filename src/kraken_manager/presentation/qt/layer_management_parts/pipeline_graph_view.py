@@ -93,6 +93,10 @@ class PipelineGraphView(QGraphicsView):
         for lane in snapshot.lanes:
             visible_nodes = list(lane.nodes)
             visible_edges = list(lane.edges)
+            # A source card offers «Подготовить выборку в Contour» itself only
+            # while its lane has at most one CIF block; with more, the operator
+            # must pick the base CIF from one of those blocks.
+            lane_cif_count = sum(1 for node in lane.nodes if node.kind == "vector")
             internal_nodes = [
                 node
                 for node in lane.nodes
@@ -131,6 +135,7 @@ class PipelineGraphView(QGraphicsView):
                     action_availability=self._action_availability,
                     action_availability_factory=self._action_availability_factory,
                     position_changed=self._update_edges,
+                    lane_cif_count=lane_cif_count,
                 )
                 self.graph_scene.addItem(item)
                 self._items[node.node_id] = item

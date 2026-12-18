@@ -208,6 +208,10 @@ class LayerManagerActionMixin:
         plugin_id = "contour" if action in {"prepare_dataset", "edit_dataset", "vectorize"} else "neuralimage"
         _plugin, capability, mode = self._action_requirement(action)
         parameters: dict[str, object] = {}
+        if action == "prepare_dataset" and _node.kind == "vector" and _node.representation_id:
+            # The action started from a concrete CIF block: that block is the
+            # base of the выборка, not whatever CIF happens to be active.
+            parameters["vector_representation_id"] = str(_node.representation_id)
         if action == "train":
             versions = tuple(_node.details.get("artifact_version_ids", ()))
             if not versions and _node.details.get("path") and not self.service.is_remote_project(self._project_id):

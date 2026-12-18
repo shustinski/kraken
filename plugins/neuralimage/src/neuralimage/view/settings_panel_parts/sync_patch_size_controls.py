@@ -218,7 +218,12 @@ class SyncPatchSizeControlsMixin:
         self.architecture_selector.set_language(russian)
         self.architecture_selector.set_catalog(
             {'stable': self.models, 'experimental': self.experimental_models,
-             'deprecated': self.deprecated_models}, self.get_selected_model()
+             'deprecated': self.deprecated_models}, self.get_selected_model(),
+            auxiliary_names=[
+                name
+                for name in (*self.models, *self.experimental_models, *self.deprecated_models)
+                if name in AUXILIARY_PREDICTION_MODEL_NAMES
+            ],
         )
         self.architecture_selector.setEnabled(self._model_selector_applicable)
         for index, title in enumerate(('Архитектура', 'Предсказания', 'Обучение') if russian else

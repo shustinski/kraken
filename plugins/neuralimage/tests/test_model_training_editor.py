@@ -196,3 +196,36 @@ def test_checkpoint_context_remains_authoritative_for_recognition(tmp_path, arti
     assert runtime._use_cross_attention is False
     assert runtime._context_crop_size == (96, 64)
     assert runtime._context_input_size == (32, 32)
+
+
+def test_auxiliary_filter_in_panel_lists_catalog_capable_models(panel):
+    from neuralimage.model.NeuralNetwork.registrator import AUXILIARY_PREDICTION_MODEL_NAMES
+
+    panel.set_model("EfficientUNet")
+    selector = panel.architecture_selector
+    selector.category.setCurrentIndex(selector.category.findData("auxiliary"))
+    listed = [selector.model.itemData(i) for i in range(selector.model.count())]
+    assert [name for name in listed if name != "EfficientUNet"] == [
+        "FrameUnet", "quasi_dual_scale_unet", "UNetWithContextBranch",
+    ]
+    assert set(AUXILIARY_PREDICTION_MODEL_NAMES) == {"FrameUnet", "quasi_dual_scale_unet", "UNetWithContextBranch"}
+    assert panel.get_selected_model() == "EfficientUNet"
+    selector.model.setCurrentIndex(selector.model.findData("FrameUnet"))
+    assert "доп. выходы" in selector.description.text()
+    # Метка видна и без фильтра по способности — это и есть вторая половина A+.
+    selector.category.setCurrentIndex(selector.category.findData("all"))
+    assert "доп. выходы" in selector.description.text()
+
+
+def test_auxiliary_filter_does_not_enable_selector_without_catalog_architecture(panel):
+    # Режим «только распознавание»: архитектура читается из файла, селектор неактивен.
+    # Проверяется состояние после синхронизации редактора модели: сама смена режима
+    # (`sync_business_logic_controls`) активность селектора не обновляет. Этот сценарий
+    # здесь НЕ покрыт и осознанно оставлен как пробел — см. docs/quality/test-gaps.md.
+    panel.sync_business_logic_controls("recognition_only")
+    panel._sync_model_editor()
+    assert panel.architecture_selector.isEnabled() is False
+    assert panel.architecture_selector.category.findData("auxiliary") >= 0
+    panel.sync_business_logic_controls("train_only")
+    panel._sync_model_editor()
+    assert panel.architecture_selector.isEnabled() is True

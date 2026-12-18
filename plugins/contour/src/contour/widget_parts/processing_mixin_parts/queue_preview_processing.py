@@ -30,6 +30,10 @@ class QueuePreviewProcessingMixin:
             # ре-анкера вернуть вид в ту же точку — переключение становится бесшовным.
             if preserve_view:
                 self._arm_follow_view_anchor(image_path)
+                # Вооружаем единственный атомарный коммит ДО load_image, чтобы за ним идущий
+                # (единственный) _finish_frame_load_ui применил бесшовный визуал. re-anchor-флаг
+                # здесь НЕ трогаем — им владеет _apply_follow_commit_visual внутри транзакции.
+                self._follow_commit_in_flight = str(Path(image_path))
             if self._image_path_in_image_list(image_path):
                 self._set_image_list_current_path(image_path, fallback_to_first=False)
             self._workspace._current_image_path = str(Path(image_path))

@@ -67,6 +67,46 @@ class FrameMatrixNavigationMixin:
 
         self.assertEqual(loaded, [(paths[1], False), (paths[2], True)])
 
+    def test_follow_activation_arms_atomic_commit(self) -> None:
+        # Автосмена следованием (preserve_view=True) вооружает единственный атомарный коммит:
+        # до load_image выставляем _follow_commit_in_flight, чтобы следующий за загрузкой
+        # (единственный) _finish_frame_load_ui его застал и применил бесшовный визуал.
+        paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]
+        self.widget._workspace._image_paths = paths
+        self.widget.load_image = lambda *_a, **_k: None  # type: ignore[method-assign]
+        self.widget._image_path_in_image_list = lambda _p: False  # type: ignore[method-assign]
+
+        self.widget._on_neighbor_frame_activated(paths[1], True)
+
+        self.assertEqual(self.widget._follow_commit_in_flight, str(Path(paths[1])))
+        # re-anchor флаг в активации НЕ выставляем — им владеет транзакция коммита (R1).
+        self.assertIsNot(getattr(self.widget, "_follow_reanchor_in_place", False), True)
+
+    def test_follow_commit_supersede_latest_wins(self) -> None:
+        # «Последний отдых побеждает»: новая активация перезаписывает _follow_commit_in_flight,
+        # а устаревшая загрузка не доходит до finish (supersede-guard в _begin_frame_load).
+        paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]
+        self.widget._workspace._image_paths = paths
+        self.widget.load_image = lambda *_a, **_k: None  # type: ignore[method-assign]
+        self.widget._image_path_in_image_list = lambda _p: False  # type: ignore[method-assign]
+
+        self.widget._on_neighbor_frame_activated(paths[1], True)
+        self.widget._on_neighbor_frame_activated(paths[2], True)
+
+        self.assertEqual(self.widget._follow_commit_in_flight, str(Path(paths[2])))
+
+    def test_follow_activation_without_preserve_view_arms_nothing(self) -> None:
+        # Ручной выбор/двойной клик (preserve_view=False) НЕ вооружает атомарный коммит:
+        # штатный путь загрузки остаётся нетронутым.
+        paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]
+        self.widget._workspace._image_paths = paths
+        self.widget.load_image = lambda *_a, **_k: None  # type: ignore[method-assign]
+        self.widget._image_path_in_image_list = lambda _p: False  # type: ignore[method-assign]
+
+        self.widget._on_neighbor_frame_activated(paths[1], False)
+
+        self.assertIsNone(self.widget._follow_commit_in_flight)
+
     def test_follow_activation_arms_world_anchor_from_viewport_center(self) -> None:
         # Мир под центром вьюпорта должен сохраниться после ре-анкера поля: цель centerOn
         # = центр вьюпорта минус левый верхний угол кандидата (он переедет в (0,0)).

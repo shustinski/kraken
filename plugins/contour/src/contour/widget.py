@@ -375,6 +375,9 @@ class PolygonExtractionWidget(
         self._frame_load_pending: tuple[str, bool, bool] | None = None
         self._preserve_editor_view_position_path: str | None = None
         self._desired_image_path: str | None = None
+        # Путь кадра follow-переключения для которого идёт атомарный коммит визуала; выставляется
+        # в активации следования (preserve_view) до load_image и читается в _finish_frame_load_ui.
+        self._follow_commit_in_flight: str | None = None
         self._image_selection_request_serial = 0
         self._deferred_image_load_timers: list[QTimer] = []
         self._defer_vector_load_until_cif_index = False

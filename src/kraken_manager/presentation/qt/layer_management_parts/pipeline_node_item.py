@@ -24,6 +24,7 @@ from kraken_manager.domain.layer_board import (
 from kraken_manager.presentation.qt.layer_management_parts.format_scalar import format_creation_date
 
 FOOTER_LINE_HEIGHT = 16
+SELECT_CIF_PREPARE_HINT = "Выберите данное действие с одного из блоков CIF"
 
 
 def _provenance_footer(details: dict) -> str:
@@ -69,6 +70,7 @@ class PipelineNodeItem(QGraphicsRectItem):
         action_availability_factory: Callable[[], Callable[[str], tuple[bool, str]]] | None = None,
         request_selection_action: Callable[[tuple[PipelineNode, ...], str], None] | None = None,
         selected_nodes: Callable[[], tuple[PipelineNode, ...]] | None = None,
+        lane_cif_count: int = 0,
     ) -> None:
         self._parameter_lines = _node_parameter_lines(node)
         footer_text = _provenance_footer(node.details)
@@ -99,6 +101,7 @@ class PipelineNodeItem(QGraphicsRectItem):
         self._position_changed = position_changed
         self._request_selection_action = request_selection_action
         self._selected_nodes = selected_nodes or (lambda: ())
+        self._lane_cif_count = lane_cif_count
         self.setFlag(self.GraphicsItemFlag.ItemIsMovable, node.kind != "blackbox")
         self.setFlag(self.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(self.GraphicsItemFlag.ItemSendsGeometryChanges, True)
@@ -199,6 +202,7 @@ class PipelineNodeItem(QGraphicsRectItem):
                            ("Векторизовать на выбранных ПК…", "pool_vectorize")),
                 "vector": (
                     ("Выдать работу…", "issue_work"),
+                    ("Подготовить выборку в Contour", "prepare_dataset"),
                     ("Назначить слои для проверки", "assign_review_layers"),
                     ("Добавить CIF из внешнего источника…", "add_external_vector"),
                 ),
@@ -275,6 +279,15 @@ class PipelineNodeItem(QGraphicsRectItem):
                     else action_availability(code)
                 )
                 checkpoint(f"availability:{code}")
+                if (
+                    enabled
+                    and code == "prepare_dataset"
+                    and self.node.kind == "source"
+                    and self._lane_cif_count >= 2
+                ):
+                    # With several CIF blocks the choice of the base CIF is
+                    # ambiguous, so the operator must start from one of them.
+                    enabled, reason = False, SELECT_CIF_PREPARE_HINT
                 menu_action.setEnabled(enabled)
                 if not enabled and reason.startswith("Недостаточно прав"):
                     menu_action.setVisible(False)

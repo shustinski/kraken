@@ -11,23 +11,6 @@ from contour.widget_parts._imports import (
 
 
 class FinishFrameLoadUiMixin:
-    def _apply_follow_light_late_load(self: Any, image_path: Any) -> bool:
-        # Лёгкая догрузка полного кадра после follow-коммита превью: подменяем только
-        # главное изображение, не трогая сцену (без очист/центрирования/синка соседей),
-        # иначе сотрудник видит вторичное мерцание там, где кадр уже на месте.
-        pending = getattr(self, "_follow_light_swap", None)
-        if pending is None or str(Path(pending)) != str(Path(image_path)):
-            return False
-        self._apply_frame_to_editor(
-            defer_neighbors=True,
-            defer_heavy_overlays=True,
-            preserve_view=True,
-            clear_neighbors=False,
-            sync_neighbors=False,
-        )
-        self._follow_light_swap = None
-        return True
-
     def _finish_frame_load_ui(
         self: Any,
         image_result: WorkspaceLoadResult,
@@ -40,10 +23,6 @@ class FinishFrameLoadUiMixin:
         cif_path_for_profile: str | None = None,
         phase_start: float = 0.0,
     ) -> None:
-        # Лёгкая догрузка ПОСЛЕ follow-коммита перехватывает кадр здесь, раньше guard-обёртки
-        # follow-коммита и штатного диспетчера поля: кадр полностью обработан, хвост пропускаем.
-        if self._apply_follow_light_late_load(image_result.image_path):
-            return
         profile_timings = profile_timings or {}
         phase_start = phase_start or perf_counter()
         self._show_produced_recognition_for_current_file(image_result.image_path)

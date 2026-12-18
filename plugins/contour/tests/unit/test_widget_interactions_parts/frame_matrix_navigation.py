@@ -251,39 +251,6 @@ class FrameMatrixNavigationMixin:
         self.assertEqual(counts["save"], 1)
         self.assertEqual(counts["prefetch"], 1)
 
-    def test_follow_light_late_load_only_swaps_main(self):
-        widget = self.widget
-        path = r"d:\frames\right.png"
-        widget._follow_light_swap = str(Path(path))
-        with patch.object(widget, "_center_editor_on_current_main_image") as recenter, \
-             patch.object(widget, "_request_neighbor_frame_sync") as resync, \
-             patch.object(widget, "_apply_frame_to_editor") as apply_frame:
-            handled = widget._apply_follow_light_late_load(path)
-        assert handled is True
-        kwargs = apply_frame.call_args.kwargs
-        assert kwargs["clear_neighbors"] is False
-        assert kwargs["sync_neighbors"] is False
-        assert kwargs["preserve_view"] is True
-        recenter.assert_not_called()
-        resync.assert_not_called()
-        assert widget._follow_light_swap is None
-
-    def test_follow_light_late_load_ignored_without_matching_swap(self):
-        # Без выставленного признака или для чужого кадра лёгкая догрузка не срабатывает:
-        # штатный хвост не перехватывается, главный кадр не подменяется.
-        widget = self.widget
-        widget._follow_light_swap = None
-        with patch.object(widget, "_apply_frame_to_editor") as apply_frame:
-            assert widget._apply_follow_light_late_load(r"d:\frames\right.png") is False
-        apply_frame.assert_not_called()
-
-        widget._follow_light_swap = str(Path(r"d:\frames\right.png"))
-        with patch.object(widget, "_apply_frame_to_editor") as apply_frame:
-            assert widget._apply_follow_light_late_load(r"d:\frames\other.png") is False
-        apply_frame.assert_not_called()
-        # Чужой кадр не должен сбрасывать признак своего кадра.
-        assert widget._follow_light_swap == str(Path(r"d:\frames\right.png"))
-
     def test_frame_matrix_navigation_cancel_keeps_current_frame(self) -> None:
         paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]
         self.widget._workspace._image_paths = paths

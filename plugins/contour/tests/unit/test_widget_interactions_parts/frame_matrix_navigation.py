@@ -2,9 +2,13 @@
 from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
+import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker
 from PyQt6.QtGui import QPolygonF
 from PyQt6.QtTest import QTest
+
+from contour.application.processing import ImageProcessingState
+from contour.application.services.workspace_session import WorkspaceLoadResult
 
 
 class FrameMatrixNavigationMixin:
@@ -99,6 +103,90 @@ class FrameMatrixNavigationMixin:
         center_on.assert_not_called()
         # Чужой кадр не должен съедать якорь своего кадра.
         self.assertIsNotNone(self.widget._follow_view_anchor)
+
+    def test_follow_commit_visual_is_atomic(self):
+        widget = self.widget
+        target = QPointF(-50.0, 40.0)
+        path = r"d:\frames\right.png"
+        widget._follow_commit_in_flight = str(Path(path))
+        widget._follow_view_anchor = (str(Path(path)), target)
+        editor = widget.polygon_editor
+        with patch.object(widget, "_apply_cached_neighbor_frames") as sync, \
+             patch.object(editor, "centerOn") as center_on, \
+             patch.object(widget, "_center_editor_on_current_main_image") as recenter, \
+             patch.object(widget, "_suspend_editor_viewport_updates", side_effect=lambda cb: cb()) as susp:
+            applied = widget._apply_follow_commit_visual(path)
+        assert applied is True
+        susp.assert_called_once()
+        sync.assert_called_once()
+        center_on.assert_called_once_with(target)
+        recenter.assert_not_called()
+        assert widget._follow_commit_in_flight is None
+        assert widget._follow_reanchor_in_place is False
+
+    def _run_finish_frame_load_with_follow(self, handled: bool) -> dict[str, int]:
+        """Прогоняет _finish_frame_load_ui с подставленным результатом follow-коммита.
+
+        Возвращает счётчики штатного визуального пути поля, чтобы проверить: при
+        handled=True очист/центрирование/синк соседей для этого кадра не выполняются,
+        но обязательная не-визуальная логика (сохранение пути, prefetch) остаётся.
+        """
+        widget = self.widget
+        path = str(Path(r"d:\frames\right.png"))
+        state = ImageProcessingState(image_path=path, source_image=np.zeros((8, 8), dtype=np.uint8))
+        counts = {"apply": 0, "center": 0, "sync": 0, "prefetch": 0, "save": 0}
+        widget._workspace._current_image_path = path
+        widget._workspace._current_state = state
+
+        def _noop(*_args, **_kwargs):
+            return None
+
+        with patch.object(widget, "_apply_follow_commit_visual", return_value=handled) as follow, \
+             patch.object(widget, "_show_produced_recognition_for_current_file", side_effect=_noop), \
+             patch.object(widget, "_save_persisted_current_image_path",
+                          side_effect=lambda *_a, **_k: counts.__setitem__("save", counts["save"] + 1)), \
+             patch.object(widget, "_is_extraction_mode_enabled", return_value=False), \
+             patch.object(widget, "_handle_gamification_ui_event", side_effect=_noop), \
+             patch.object(widget, "_find_matching_cif_path", return_value=None), \
+             patch.object(widget, "_clear_stale_preprocessed_image_for_current_pipeline", side_effect=_noop), \
+             patch.object(widget, "_apply_frame_to_editor",
+                          side_effect=lambda *_a, **_k: counts.__setitem__("apply", counts["apply"] + 1)), \
+             patch.object(widget, "_center_editor_on_current_main_image",
+                          side_effect=lambda *_a, **_k: counts.__setitem__("center", counts["center"] + 1)), \
+             patch.object(widget, "_request_neighbor_frame_sync",
+                          side_effect=lambda *_a, **_k: counts.__setitem__("sync", counts["sync"] + 1)), \
+             patch.object(widget, "_defer_frame_chrome_updates", side_effect=_noop), \
+             patch.object(widget, "_apply_follow_view_anchor", side_effect=_noop), \
+             patch.object(widget, "_resume_frame_matrix_thumbnail_loading", side_effect=_noop), \
+             patch.object(widget, "_prepared_image_update_required", return_value=False), \
+             patch.object(widget, "_append_log", side_effect=_noop), \
+             patch.object(widget, "_schedule_frame_prefetch",
+                          side_effect=lambda *_a, **_k: counts.__setitem__("prefetch", counts["prefetch"] + 1)):
+            widget._finish_frame_load_ui(
+                WorkspaceLoadResult(image_path=path, state=state, cache_hit=True),
+                load_vectors=False,
+            )
+        follow.assert_called_once_with(path)
+        return counts
+
+    def test_finish_frame_load_ui_skips_field_path_on_follow_commit(self):
+        counts = self._run_finish_frame_load_with_follow(handled=True)
+        # Визуал применён атомарно: штатного очист/центрирование/синка для этого кадра нет.
+        self.assertEqual(counts["apply"], 0)
+        self.assertEqual(counts["center"], 0)
+        self.assertEqual(counts["sync"], 0)
+        # Обязательная не-визуальная логика сохранена.
+        self.assertEqual(counts["save"], 1)
+        self.assertEqual(counts["prefetch"], 1)
+
+    def test_finish_frame_load_ui_uses_field_path_without_follow_commit(self):
+        counts = self._run_finish_frame_load_with_follow(handled=False)
+        # Без follow-коммита штатный путь поля выполняется как раньше (без регрессий).
+        self.assertEqual(counts["apply"], 1)
+        self.assertEqual(counts["center"], 1)
+        self.assertEqual(counts["sync"], 1)
+        self.assertEqual(counts["save"], 1)
+        self.assertEqual(counts["prefetch"], 1)
 
     def test_frame_matrix_navigation_cancel_keeps_current_frame(self) -> None:
         paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]

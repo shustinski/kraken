@@ -80,6 +80,32 @@ class QueuePreviewProcessingMixin:
         if hasattr(editor, "_update_navigation_scene_rect"):
             editor._update_navigation_scene_rect()
 
+    def _apply_follow_commit_visual(self: Any, image_path: Any) -> bool:
+        """Атомарно применить визуал автосмены кадра в одной no-paint транзакции.
+
+        Вызывается из ``_finish_frame_load_ui``: если для этого кадра идёт follow-коммит
+        (``_follow_commit_in_flight``), перестраиваем видимое поле соседей на месте и
+        возвращаем вьюпорт в запомненную мировую точку одним обновлением без штатных
+        очист/центрирование, чтобы не было пустоты и скачка позиции. Возвращает True,
+        когда визуал применён (вызывающий должен пропустить штатный путь поля), иначе False.
+        """
+        pending = getattr(self, "_follow_commit_in_flight", None)
+        if pending is None or str(Path(pending)) != str(Path(image_path)):
+            return False
+
+        def _commit() -> None:
+            # Ре-анкер поля на месте: ``_sync_neighbor_frames`` при этом флаге не чистит поле.
+            self._follow_reanchor_in_place = True
+            self._apply_cached_neighbor_frames()
+            # ``_sync_neighbor_frames`` может выйти рано (до apply) и не сбросить флаг —
+            # гарантированно снимаем его, чтобы не оставить «залипший» режим in-place.
+            self._follow_reanchor_in_place = False
+            self._apply_follow_view_anchor(image_path)
+
+        self._suspend_editor_viewport_updates(_commit)
+        self._follow_commit_in_flight = None
+        return True
+
     def _abort_in_flight_interactive_processing(self: Any, *, preview: bool, prepared: bool) -> None:
         self._geometry_validation_generation = int(getattr(self, "_geometry_validation_generation", 0)) + 1
         self._preview_update_timer.stop()

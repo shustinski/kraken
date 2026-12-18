@@ -34,6 +34,9 @@ class QueuePreviewProcessingMixin:
                 # (единственный) _finish_frame_load_ui применил бесшовный визуал. re-anchor-флаг
                 # здесь НЕ трогаем — им владеет _apply_follow_commit_visual внутри транзакции.
                 self._follow_commit_in_flight = str(Path(image_path))
+                # Новое взведение follow аннулирует незавершённую финализацию предыдущего
+                # async-коммита (иначе sync-ветка коммита её не сбросит и она протечёт).
+                self._follow_pending_finalize = None
             if self._image_path_in_image_list(image_path):
                 self._set_image_list_current_path(image_path, fallback_to_first=False)
             self._workspace._current_image_path = str(Path(image_path))

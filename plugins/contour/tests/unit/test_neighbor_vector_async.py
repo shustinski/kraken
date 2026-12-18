@@ -52,6 +52,32 @@ def test_cif_parsing_is_off_ui_thread_and_retains_cached_identity(qtbot, monkeyp
     assert cached[0][0]._description_invalid is False
 
 
+def test_streamed_source_cif_loader_is_used_for_neighbor_vectors(qtbot, monkeypatch):
+    # Managed (server-streamed) jobs: the CIF is not a local file, so the neighbor
+    # field must fetch labels through ``_source_cif_loader`` like the frame switch does.
+    local_calls: list[str] = []
+    stream_calls: list[str] = []
+    host = Host(["frame.png"])
+    qtbot.addWidget(host)
+
+    def local_load(path):
+        local_calls.append(path)
+        return "", (20, 20), [polygon()]
+
+    def stream(path):
+        stream_calls.append(path)
+        return "", (20, 20), [polygon()]
+
+    monkeypatch.setattr(module, "load_polygons_vector", local_load)
+    host._source_cif_loader = stream
+
+    assert host._neighbor_frame_vectors("frame.png") == ([], None)
+    qtbot.waitUntil(lambda: bool(host._neighbor_vector_cache["frame.png"][0]))
+
+    assert stream_calls == ["frame.png.cif"]
+    assert local_calls == []
+
+
 def test_closing_does_not_start_waiting_vector_batches(qtbot, monkeypatch):
     gate = Event()
     calls = []

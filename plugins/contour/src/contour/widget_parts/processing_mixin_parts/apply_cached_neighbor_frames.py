@@ -27,18 +27,23 @@ class _NeighborVectorSignals(QObject):
 
 
 class _NeighborVectorBatch(QRunnable):
-    def __init__(self, request, batch):
+    def __init__(self, request, batch, loader=None):
         super().__init__()
         self.request = request
         self.batch = batch
+        # Managed (server-streamed) jobs have no local CIF file: read labels through the
+        # same streamed source the frame switch uses. It is RAM-cached and RLock-guarded,
+        # so it is safe to call from this worker thread. ``None`` keeps the local reader.
+        self.loader = loader
         self.signals = _NeighborVectorSignals()
 
     def run(self) -> None:
         results = []
+        reader = self.loader or load_polygons_vector
         for image_path, cif_path, placeholder in self.batch:
             try:
                 # The reader returns an owned list, including on parse-cache hits.
-                _reference, image_size, polygons = load_polygons_vector(cif_path)
+                _reference, image_size, polygons = reader(cif_path)
                 for polygon in polygons:
                     polygon.description_is_invalid()
                 size = None if image_size is None else (max(1, int(image_size[0])), max(1, int(image_size[1])))
@@ -146,7 +151,7 @@ class ApplyCachedNeighborFramesMixin:
             if batch:
                 request = object()
                 self._neighbor_vector_jobs[request] = (self._neighbor_frame_specs, cache)
-                worker = _NeighborVectorBatch(request, batch)
+                worker = _NeighborVectorBatch(request, batch, getattr(self, "_source_cif_loader", None))
                 connect_queued(worker.signals.completed, self._on_neighbor_vector_batch_loaded)
                 self._neighbor_vector_pool.start(worker)
             if self._neighbor_vector_waiting and perf_counter() >= deadline:

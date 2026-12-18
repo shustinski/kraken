@@ -154,6 +154,20 @@ Run: `.\.venv\Scripts\python.exe -m pytest plugins/contour/tests/unit/test_widge
 
 ---
 
+### Task 3: ОТМЕНЕНА (superseded) — лёгкая поздняя догрузка не нужна
+
+**Grounding по коду (решение координатора):** одно `load_image` даёт РОВНО ОДИН
+`_finish_frame_load_ui` (sync-кэш-ветка `begin_frame_load.py:54` XOR async `_on_result:129`;
+supersede-guard `begin_frame_load.py:112-128` вообще не вызывает finish для устаревшей загрузки).
+`_on_neighbor_frame_activated` до `load_image` выставляет `_current_image_path` на кандидата,
+поэтому единственный штатный finish уже несёт его реальное состояние, и атомарный коммит (Task 2)
+единолично укладывает кадр + ре-анкерит поле + возвращает якорь. Второй full-res finish через
+finish НЕ происходит (поздняя пиксма — через `_on_display_ready`, вне finish, допустимо по
+глубине A). Ранний «облегчённый» return в начале finish ЛОМАН: затеняет коммит, теряет ре-анкер
+поля/возврат якоря/сброс `_loading_image_path`/prefetch. **Решение: светлый путь НЕ вводим;
+коммит остаётся единственным follow-обработчиком.** Реализация Task 3 откатывается фикс-коммитом.
+Защитный тест (Task 5): finish с `_follow_commit_in_flight == путь` обязан выполнить именно коммит.
+
 ### Task 4: Проводка follow-переключения на атомарный коммит + гонка
 
 **Files:**

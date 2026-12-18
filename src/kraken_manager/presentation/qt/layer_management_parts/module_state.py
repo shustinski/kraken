@@ -19,7 +19,7 @@ _EVENT_TYPE_LABELS: dict[str, str] = {
     "RepresentationNoteUpdated": "Обновлено примечание репрезентации",
     "RepresentationActivated": "Репрезентация активирована",
     "RepresentationDeactivated": "Репрезентация деактивирована",
-    "RepresentationArchived": "Репрезентация архивирована",
+    "RepresentationArchived": "Блок удалён",
     "ArtifactSeriesCreated": "Добавлен файл",
     "ArtifactSeriesRenamed": "Файл переименован",
     "ArtifactSeriesArchived": "Файл перенесён в архив",

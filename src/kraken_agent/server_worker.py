@@ -48,6 +48,21 @@ LOGGER = logging.getLogger(__name__)
 _OUTPUT_UPLOAD_BATCH = 64
 _OUTPUT_UPLOAD_PARALLEL = 8
 
+# Human-readable processing stages shown in the Hub progress dialog while the
+# plugin runs. Only headless compute reports frame progress; interactive jobs
+# display progress once the plugin starts writing its batch progress file.
+_COMPUTE_LABELS = {
+    "frames.binary-segment.v1": "Распознавание NeuralImage",
+    "frames.binary-segment.v2": "Распознавание NeuralImage",
+    "frames.confidence.v1": "Подсчёт уверенности NeuralImage",
+    "frames.vectorize.v1": "Векторизация Contour",
+    "frames.dataset.prepare.v1": "Подготовка выборки Contour",
+    "dataset.model.train.v1": "Обучение модели NeuralImage",
+}
+_HEADLESS_COMPUTE_OPERATIONS = frozenset(
+    {"frames.binary-segment.v1", "frames.binary-segment.v2", "frames.confidence.v1"}
+)
+
 
 @dataclass(frozen=True, slots=True)
 class _PendingOutput:
@@ -305,6 +320,14 @@ class ServerAgentWorker:
                 **({"transfer": transfer} if transfer is not None else {}),
             )
             uploaded()
+
+    def _report_progress(self, completed: int, total: int, label: str) -> None:
+        if self.progress is None:
+            return
+        try:
+            self.progress(max(0, int(completed)), max(0, int(total)), label)
+        except Exception:  # noqa: BLE001 - a UI callback must never abort a leased job
+            LOGGER.exception("Progress callback failed for worker of %s", self.server_url)
 
     def _complete_job(self, job_id: str) -> dict[str, Any]:
         if self.progress is not None:
@@ -582,11 +605,24 @@ class ServerAgentWorker:
         return canonical
 
     def _sync_execution_state(self, job_id: str, workspace: StagingWorkspace,
-                              done: threading.Event, lost: threading.Event) -> None:
+                              done: threading.Event, lost: threading.Event,
+                              *, label: str = "", total_hint: int = 0) -> None:
         previous = ""
+        reported: tuple[int, int] | None = None
         while not done.is_set() and not lost.is_set():
             try:
                 previous = self._save_execution_state(job_id, workspace, previous=previous)
+                if label:
+                    # Frame progress arrives from the plugin's progress.json via
+                    # the runner; forward each new frame count to the waiting UI.
+                    progress = self.store.get(job_id).progress or {}
+                    raw_completed = progress.get("completed")
+                    raw_total = progress.get("total")
+                    completed = int(raw_completed) if isinstance(raw_completed, (int, str)) else 0
+                    total = (int(raw_total) if isinstance(raw_total, (int, str)) else 0) or total_hint
+                    if total > 0 and (completed, total) != reported:
+                        reported = (completed, total)
+                        self._report_progress(completed, total, label)
             except (OSError, ValueError, KeyError):
                 LOGGER.exception("Could not persist execution state for job %s", job_id)
             done.wait(2)
@@ -714,8 +750,18 @@ class ServerAgentWorker:
                 except JobStateError:
                     pass
                 return {"imported": {"job": {"state": "cancelled"}}}
+            operation = str(getattr(transport, "operation", "") or "")
+            label = _COMPUTE_LABELS.get(operation, "")
+            if operation in _HEADLESS_COMPUTE_OPERATIONS:
+                total_hint = sum(1 for item in transport.inputs if getattr(item, "frame_id", None))
+                # The person waits in Hub for headless compute, so the progress
+                # dialog must appear before the plugin finishes loading its model.
+                self._report_progress(0, total_hint, label)
+            else:
+                total_hint = 0
             state_sync = threading.Thread(target=self._sync_execution_state,
-                args=(job_id, workspace, done, lost), daemon=True, name="kraken-agent-state-sync")
+                args=(job_id, workspace, done, lost),
+                kwargs={"label": label, "total_hint": total_hint}, daemon=True, name="kraken-agent-state-sync")
             state_sync.start()
             self.runner.run_once(job_id=job_id, cancel_event=lost)
             job = self.store.get(job_id)

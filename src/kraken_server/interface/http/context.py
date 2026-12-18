@@ -21,6 +21,7 @@ import anyio
 from kraken_core.version import application_version
 
 from kraken_manager.application.department_work import DEPARTMENT_SCOPE
+from kraken_server.interface.http import request_timing
 from kraken_server.interface.http.prefix import API_PREFIX
 from kraken_server.interface.session import SessionPrincipal
 from kraken_server.services import (
@@ -204,28 +205,53 @@ def build_http_context(
     configure_operation_log(os.environ.get("KRAKEN_LOG_LEVEL", "none"))
     journal_names = backend_name_book(backend, agent_gateway)
 
+    barrier_key = None
+
+    def _occupied() -> str:
+        """Who is busy right now: the worker thread pool and the database pool."""
+        from anyio.to_thread import current_default_thread_limiter
+
+        limiter = current_default_thread_limiter()
+        shown = f"threads={limiter.borrowed_tokens}/{limiter.total_tokens}"
+        pool = getattr(getattr(backend, "engine", None), "pool", None)
+        return shown if pool is None else f"{shown} {pool.status()}"
+
     @app.middleware("http")
     async def _journal_request(request: Request, call_next):  # type: ignore[no-untyped-def]
+        track = request_timing.enabled()
+        started = perf_counter()
         requester, token = begin_request()
         try:
             response = await call_next(request)
         finally:
             end_request(token)
         method, path, status = request.method, request.url.path, response.status_code
+        handler_ms = (perf_counter() - started) * 1000
+        journal_ms = 0.0
         if should_record(method, path, status):
             route = getattr(request.scope.get("route"), "path", None)
             params = dict(request.scope.get("path_params") or {})
+            journal_started = perf_counter()
             await run_in_threadpool(
                 record_http_request, method, path, status,
                 route=route, params=params, names=journal_names, requester=requester,
+            )
+            journal_ms = (perf_counter() - journal_started) * 1000
+        if track:
+            request_timing.report(
+                method, path, status,
+                started=started, handler_ms=handler_ms, journal_ms=journal_ms,
+                barrier_ms=request.scope.get(barrier_key) if barrier_key else None,
+                busy=_occupied,
             )
         return response
 
     app.state.connection_hub = hub
     app.state.outbox_publisher = outbox_publisher
     if hasattr(backend, "engine"):
-        from kraken_server.project_deletion import ProjectOperationMiddleware
+        from kraken_server.project_deletion import BARRIER_MS_KEY, ProjectOperationMiddleware
 
+        barrier_key = BARRIER_MS_KEY
         app.add_middleware(ProjectOperationMiddleware, engine=backend.engine)
 
     def problem(

@@ -350,6 +350,10 @@ class LayerManagerActionMixin:
                 "observed_size": link.size,
                 "changed_since_observation": False,
             }
+        if action == "recognize" and not distributed:
+            # Recognition is performed in the NeuralImage desktop window with its own
+            # workers and progress; Agent/worker launch it interactively for this job.
+            parameters["execution_mode"] = "interactive"
         if distributed:
             from kraken_hub.presentation.qt.compute_hosts_dialog import ComputeHostsDialog
 
@@ -390,6 +394,11 @@ class LayerManagerActionMixin:
             return
         if plugin_id == "contour":
             self.shell.statusBar().showMessage("Contour запускается с изображениями слоя…", 10000)
+            return
+        if bool(getattr(self.service, "is_remote_project", lambda _id: False)(self._project_id)):
+            # For a server project the window itself executes the job via the
+            # desktop worker; its progress dialog is already open, and a modal
+            # "handed to Kraken Agent" message would be misleading here.
             return
         QMessageBox.information(
             self.shell,

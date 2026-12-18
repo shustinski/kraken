@@ -72,6 +72,59 @@ def test_random_patch_code_switch_enables_profiler(monkeypatch):
     assert config.max_batches == 17
 
 
+def test_train_profile_env_enables_torch_profiler(monkeypatch):
+    trainer = TrainerProcess.__new__(TrainerProcess)
+    trainer._train_dataloader = SimpleNamespace(
+        batch_sampler=SimpleNamespace(variable_patch_sizes=False),
+    )
+    monkeypatch.delenv('NEURALIMAGE_TRAIN_PROFILE', raising=False)
+    monkeypatch.delenv('NEURALIMAGE_TRAIN_PROFILE_STEPS', raising=False)
+
+    assert trainer._resolve_training_profiler_config().enabled is False
+
+    monkeypatch.setenv('NEURALIMAGE_TRAIN_PROFILE', '0')
+
+    assert trainer._resolve_training_profiler_config().enabled is False
+
+    monkeypatch.setenv('NEURALIMAGE_TRAIN_PROFILE', '1')
+    monkeypatch.setenv('NEURALIMAGE_TRAIN_PROFILE_STEPS', '7')
+
+    config = trainer._resolve_training_profiler_config()
+
+    assert config.enabled
+    assert config.max_batches == 7
+
+
+def test_train_profile_env_starts_torch_profiler(tmp_path, monkeypatch):
+    trainer = TrainerProcess.__new__(TrainerProcess)
+    trainer._bus = _StubBus()
+    trainer._train_dataloader = SimpleNamespace(
+        batch_sampler=SimpleNamespace(variable_patch_sizes=False),
+    )
+    trainer._save_path = tmp_path / 'model.pth'
+    monkeypatch.setenv('NEURALIMAGE_TRAIN_PROFILE', '1')
+    monkeypatch.setenv('NEURALIMAGE_TRAIN_PROFILE_STEPS', '2')
+    trainer._training_profiler_config = trainer._resolve_training_profiler_config()
+
+    try:
+        active = trainer._start_training_profiler(
+            device=torch.device('cpu'),
+            train_size=3,
+            is_main_process=True,
+            distributed=False,
+        )
+    except Exception as profiler_error:
+        pytest.skip(f'torch.profiler is unavailable on this host: {profiler_error}')
+
+    assert active is not None
+    assert active.trace_path.parent == tmp_path / 'profiles'
+
+    trainer._stop_training_profiler(active)
+
+    assert active.is_closed
+    assert any('Профилирование обучения включено' in str(message) for message in trainer._bus.messages)
+
+
 def test_random_patch_profile_writes_batch_and_shape_csv(tmp_path):
     trainer = TrainerProcess.__new__(TrainerProcess)
     trainer._save_path = tmp_path / 'model.pth'

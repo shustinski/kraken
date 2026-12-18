@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import time
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
@@ -18,6 +19,9 @@ from .services import ConflictError, ValidationError
 
 REASON_LIMIT = 500
 _STORAGE_GUARDS = ContextVar("kraken_storage_guards", default=frozenset())
+# Scope key and threshold for the request diagnostics in interface.http.request_timing.
+BARRIER_MS_KEY = "kraken_barrier_ms"
+_SLOW_BARRIER_MS = 150.0
 
 
 def _storage_key(engine):
@@ -323,11 +327,14 @@ class ProjectOperationMiddleware:
             "matrix-raster-page", "matrix-raster-pages",
         }
         guard = self._barrier(project_id, share=matrix_read)
+        waiting = time.monotonic()
         try:
             await guard.__aenter__()
         except ConflictError as exc:
             await JSONResponse({"detail": str(exc)}, status_code=409)(scope, receive, send)
             return
+        acquired = time.monotonic()
+        scope[BARRIER_MS_KEY] = (acquired - waiting) * 1000
         try:
             token = _STORAGE_GUARDS.set(_STORAGE_GUARDS.get() | {_storage_key(self.engine)})
             try:
@@ -336,3 +343,9 @@ class ProjectOperationMiddleware:
                 _STORAGE_GUARDS.reset(token)
         finally:
             await guard.__aexit__(None, None, None)
+            held_ms = (time.monotonic() - acquired) * 1000
+            if held_ms >= _SLOW_BARRIER_MS:
+                logging.getLogger(__name__).warning(
+                    "Project barrier held %s %s: wait=%.1fms hold=%.1fms",
+                    scope.get("method"), scope.get("path"), scope[BARRIER_MS_KEY], held_ms,
+                )

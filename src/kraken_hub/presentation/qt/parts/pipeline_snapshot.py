@@ -89,6 +89,8 @@ _OPERATION_TITLES = {
     "frames.confidence.v1": "Получение уверенности",
 }
 
+_TERMINAL_JOB_STATES = frozenset({"failed", "cancelled"})
+
 _STATE_TITLES = {
     "queued": "В очереди", "running": "Выполняется", "launched": "Запущено",
     "succeeded": "Завершено", "failed": "Ошибка", "cancelled": "Отменено",
@@ -160,6 +162,26 @@ class PipelineSnapshotMixin:
         for _, job_id in sorted(imported_jobs, key=lambda item: item[0]):
             if target := binary_targets.get(job_id):
                 binary_producers[target] = job_id
+        # When a binary target has no imported producer yet (e.g. the job is still
+        # running), keep it linked to the latest active binarization job instead of
+        # falling back to the source image. Imported producers still win, so this
+        # only fills the gap before the first result is imported.
+        binary_active_producers: dict[str, tuple[tuple, str]] = {}
+        for index, event in enumerate(histories):
+            manifest = event.payload.get("manifest", {})
+            if manifest.get("capability") not in {"frames.binary-segment.v1", "frames.binary-segment.v2"}:
+                continue
+            target = str(manifest.get("target_representation_id", ""))
+            if not target or binary_producers.get(target):
+                continue
+            job_id = str(event.payload.get("plugin_job_id", ""))
+            current_job = dict(latest_job_events.get(job_id, event).payload.get("job", {}))
+            if str(current_job.get("state", "")) in _TERMINAL_JOB_STATES:
+                continue
+            order = (event.recorded_at, index)
+            previous = binary_active_producers.get(target)
+            if previous is None or order > previous[0]:
+                binary_active_producers[target] = (order, job_id)
         dataset_job_ids = {
             str(event.payload.get("plugin_job_id", ""))
             for event in histories
@@ -468,7 +490,8 @@ class PipelineSnapshotMixin:
                             },
                         )
                     )
-                if job_id in binary_targets and binary_producers.get(target_id) != job_id:
+                if job_id in binary_targets and (binary_producers.get(target_id)
+                        or (binary_active_producers.get(target_id) or (None, None))[1]) != job_id:
                     continue
                 if output_id and (not output_kind or str(job.get("state", "")) == "succeeded"):
                     lane_edges.append((job_id, output_id))

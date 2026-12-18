@@ -553,3 +553,84 @@ def test_binarization_depends_on_source_and_matching_trained_model():
     assert {origin for origin, target in edges if target == "prepare"} == {"binary", "cif"}
     assert ("prepare", "prepare:dataset") in edges
     assert [node.node_id for node in lane.nodes if node.kind == "vector" and node.active] == ["other-cif"]
+
+
+def test_running_binarization_owns_binary_output_not_source():
+    from datetime import UTC, datetime
+    from kraken_hub.presentation.qt.manager_app import DesktopController
+    from kraken_manager.domain.project import RepresentationKind, RepresentationPurpose
+
+    now = datetime.now(UTC)
+    source = SimpleNamespace(
+        id="source", name="Исходные изображения", note="", kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.SOURCE, active=True, source="managed-import", created_at=now,
+    )
+    binary = SimpleNamespace(
+        id="binary", name="Бинаризация — Исходные изображения", note="", kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.BINARY, active=True, source_image_representation_id="source",
+        created_at=now,
+    )
+
+    def job(job_id, *, state="running"):
+        return SimpleNamespace(
+            event_type="PluginJobCreated", event_id=f"event:{job_id}", recorded_at=now,
+            actor=SimpleNamespace(display_name="Owner"), payload={
+                "plugin_job_id": job_id, "job": {"layer_id": "layer", "state": state},
+                "manifest": {"layer_id": "layer", "capability": "frames.binary-segment.v2",
+                             "target_representation_id": "binary",
+                             "parameters": {"source_representation_id": "source",
+                                            "model_filename": "weights.pth", "model_sha256": "a" * 64}},
+            },
+        )
+
+    controller = object.__new__(DesktopController)
+    controller.service = SimpleNamespace(
+        list_representations=lambda *_: (source, binary),
+        history=lambda *_args, **_kwargs: (job("running-binarize"),),
+        latest_karakal_analysis=lambda *_: None, list_derived_runs=lambda *_: (),
+    )
+
+    lane = controller._pipeline_snapshot("project", "layer").lanes[0]
+    edges = lane.edges
+    assert ("source", "running-binarize") in edges
+    assert ("running-binarize", "binary") in edges
+    assert ("source", "binary") not in edges
+
+
+def test_only_cancelled_binarization_leaves_binary_on_source():
+    from datetime import UTC, datetime
+    from kraken_hub.presentation.qt.manager_app import DesktopController
+    from kraken_manager.domain.project import RepresentationKind, RepresentationPurpose
+
+    now = datetime.now(UTC)
+    source = SimpleNamespace(
+        id="source", name="Images", note="", kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.SOURCE, active=True, source="managed-import", created_at=now,
+    )
+    binary = SimpleNamespace(
+        id="binary", name="Binary", note="", kind=RepresentationKind.IMAGE,
+        purpose=RepresentationPurpose.BINARY, active=True, source_image_representation_id="source",
+        created_at=now,
+    )
+
+    def job(job_id, *, state):
+        return SimpleNamespace(
+            event_type="PluginJobCreated", event_id=f"event:{job_id}", recorded_at=now,
+            actor=SimpleNamespace(display_name="Owner"), payload={
+                "plugin_job_id": job_id, "job": {"layer_id": "layer", "state": state},
+                "manifest": {"layer_id": "layer", "capability": "frames.binary-segment.v2",
+                             "target_representation_id": "binary",
+                             "parameters": {"source_representation_id": "source"}},
+            },
+        )
+
+    controller = object.__new__(DesktopController)
+    controller.service = SimpleNamespace(
+        list_representations=lambda *_: (source, binary),
+        history=lambda *_args, **_kwargs: (job("cancelled-binarize", state="cancelled"),),
+        latest_karakal_analysis=lambda *_: None, list_derived_runs=lambda *_: (),
+    )
+
+    lane = controller._pipeline_snapshot("project", "layer").lanes[0]
+    edges = lane.edges
+    assert [origin for origin, target in edges if target == "binary"] == ["source"]

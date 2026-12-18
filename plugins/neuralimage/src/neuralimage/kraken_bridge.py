@@ -396,6 +396,206 @@ class NeuralImageKrakenSession:
             errors=(message[:10_000],),
         )
 
+    def _success_result(
+        self,
+        outputs: list[PluginFrameOutput],
+        provenance: dict[str, Any],
+    ) -> PluginResultManifest | PluginResultPublicationV2:
+        if isinstance(self.manifest, PluginJobManifestV2):
+            by_frame = {
+                str(item.frame_id): item
+                for item in self.frame_inputs
+                if isinstance(item, PluginAsset) and item.frame_id is not None
+            }
+            return PluginResultPublicationV2(
+                job_id=self.manifest.job_id,
+                publication_id=str(uuid4()),
+                sequence=1,
+                plugin_id="neuralimage",
+                plugin_version=APP_VERSION,
+                outputs=tuple(
+                    PluginAsset(
+                        asset_id=output.output_id,
+                        role="confidence" if output.role == "confidence" else "binary",
+                        scope=PluginAssetScope.FRAME,
+                        relative_path=output.relative_path,
+                        sha256=output.sha256,
+                        media_type=output.media_type,
+                        frame_id=output.frame_id,
+                        representation_id=(
+                            self.manifest.target_representation_ids[0]
+                            if self.manifest.target_representation_ids
+                            else None
+                        ),
+                        x=by_frame[output.frame_id].x,
+                        y=by_frame[output.frame_id].y,
+                    )
+                    for output in outputs
+                ),
+                applied_parameters=provenance,
+                final=True,
+            )
+        return PluginResultManifest(
+            job_id=self.manifest.job_id,
+            outcome=PluginJobOutcome.SUCCEEDED.value,
+            plugin_id="neuralimage",
+            plugin_version=APP_VERSION,
+            outputs=tuple(outputs),
+            applied_parameters=provenance,
+        )
+
+    def _materialize_server_frames(self) -> None:
+        """Stream server inputs to their staging paths so the desktop window can open the folder.
+
+        ``ServerAssetSource.open`` verifies each input's SHA-256 while reading, so a
+        written file is exactly the immutable frame the job pinned.
+        """
+        if self.server_source is None:
+            return
+        for path in self.input_paths:
+            if path.exists():
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(f".{path.name}.{os.getpid()}.part")
+            try:
+                with self.server_source.open(str(path)) as stream, temporary.open("xb") as writer:
+                    shutil.copyfileobj(stream, writer, length=1024 * 1024)
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def _write_progress(self, completed_count: int) -> None:
+        total_frames = len(self.frame_inputs)
+        _atomic_text(
+            self.staging_root / "progress.json",
+            json.dumps({
+                "job_id": self.manifest.job_id,
+                "completed": completed_count,
+                "total": total_frames,
+                "fraction": min(0.99, completed_count / total_frames) if total_frames else 0.0,
+            }),
+        )
+
+    def _collect_interactive_result(self, completed: Mapping[Path, Path]) -> PluginResultManifest | PluginResultPublicationV2:
+        """Turn the desktop session's completed masks into a manifest-ready job result.
+
+        Validation is total before the first copy so a refused return leaves no partial
+        canonical outputs behind, and a corrected second return can rewrite them all.
+        """
+        resolved: list[tuple[object, Path]] = []
+        missing: list[str] = []
+        for frame, source in zip(self.frame_inputs, self.input_paths, strict=True):
+            output = completed.get(source.resolve(strict=True))
+            if output is None:
+                missing.append(str(frame.frame_id))
+                continue
+            if self.staging_root not in output.parents:
+                raise KrakenBridgeError(f"Нейросеть вернула результат вне рабочей папки: {output.name}")
+            _validate_binary_png(output)
+            resolved.append((frame, output))
+        if missing:
+            raise KrakenBridgeError(
+                f"NeuralImage ещё не обработал {len(missing)} кадр(ов). Завершите распознавание и повторите возврат."
+            )
+        frame_positions = dict(self.manifest.parameters.get("frame_positions", {}))
+        outputs: list[PluginFrameOutput] = []
+        for index, (frame, output) in enumerate(resolved, start=1):
+            try:
+                position = int(frame_positions.get(frame.frame_id, index - 1))
+            except (TypeError, ValueError):
+                position = index - 1
+            if position < 0:
+                raise KrakenBridgeError(f"Frame {frame.frame_id} has an invalid negative filename position")
+            destination = self.output_directory / f"{index:06d}_{frame.x}_{frame.y}_{position}.png"
+            if destination.exists() and destination.is_file():
+                # A previous refused return never copied; this is a corrected retry.
+                destination.unlink()
+            _atomic_copy(output, destination)
+            outputs.append(
+                PluginFrameOutput(
+                    output_id=f"{self.manifest.job_id}:neuralimage:{index}",
+                    frame_id=frame.frame_id,
+                    relative_path=destination.relative_to(self.staging_root).as_posix(),
+                    sha256=_sha256(destination),
+                    media_type="image/png",
+                    role="binary-image",
+                )
+            )
+        return self._success_result(outputs, {"mode": "interactive"})
+
+    def run_interactive(self) -> None:
+        """Open the full NeuralImage window for this job's frames and pinned model.
+
+        The person recognizes with the regular desktop machinery (its workers,
+        progress bars and settings), then returns results through the Kraken menu.
+        """
+        from PyQt6.QtGui import QAction, QKeySequence
+        from PyQt6.QtWidgets import QMainWindow, QMessageBox
+
+        from .controller import AppController
+        from .lib.data_interfaces import WorkMode
+
+        self._materialize_server_frames()
+        relative_model = str(self.manifest.parameters.get("model_relative_path", "")).strip()
+        if not relative_model:
+            raise KrakenBridgeError("model_relative_path is required for interactive recognition")
+        model = _contained_file(self.staging_root, relative_model)
+
+        controller = AppController(ui_only=False)
+        presenter = getattr(controller, "main_window_presenter", None)
+        window = getattr(presenter, "view", None)
+        state = getattr(presenter, "main_window_state", None)
+        if not isinstance(window, QMainWindow) or state is None:
+            raise KrakenBridgeError("NeuralImage interactive recognition requires the full desktop presenter")
+
+        completed: dict[Path, Path] = {}
+
+        def capture_metrics(payload: object) -> None:
+            if not isinstance(payload, dict) or payload.get("type") != "recognition_completed":
+                return
+            try:
+                source = Path(str(payload["source_path"])).resolve(strict=True)
+                output = Path(str(payload["output_path"])).resolve(strict=True)
+            except (KeyError, OSError):
+                return
+            completed[source] = output
+            self._write_progress(len(completed))
+
+        presenter.message_bus.subscribe("metrics", capture_metrics)
+
+        frames_directory = self.staging_root / "inputs"
+        masks_directory = self.output_directory / "masks"
+        masks_directory.mkdir(exist_ok=True)
+        window.rb_recognition.click()
+        window.set_source_path(str(frames_directory))
+        window.set_result_path(str(masks_directory))
+        window.model_path.setText(str(model))
+        state.work_mode = WorkMode.recognition_only.value
+        state.source_folder = str(frames_directory)
+        state.result_folder = str(masks_directory)
+        state.model_path = str(model)
+
+        menu = window.menuBar().addMenu("Kraken")
+        action = QAction("Вернуть результаты в Kraken", window)
+        action.setShortcut(QKeySequence("Ctrl+Shift+Return"))
+
+        def return_results() -> None:
+            try:
+                self.write_result(self._collect_interactive_result(completed))
+            except Exception as exc:
+                QMessageBox.critical(window, "Kraken", f"Не удалось вернуть результаты:\n{exc}")
+                return
+            QMessageBox.information(window, "Kraken", "Результаты переданы Kraken. NeuralImage можно закрыть.")
+            window.close()
+
+        action.triggered.connect(return_results)
+        menu.addAction(action)
+        setattr(window, "_kraken_return_action", action)
+        from kraken_inspector.live_host import plugin_live_control
+
+        with plugin_live_control("neuralimage"):
+            controller.exec()
+
     def run_headless(
         self,
     ) -> PluginResultManifest | PluginResultPublicationV2:
@@ -406,49 +606,7 @@ class NeuralImageKrakenSession:
             provenance["applied_threshold"] = applied_threshold
             if self.manifest.operation == PluginOperation.GENERATE_FRAME_CONFIDENCE.value:
                 provenance["confidence_save_mode"] = "separate_grayscale"
-            if isinstance(self.manifest, PluginJobManifestV2):
-                by_frame = {
-                    str(item.frame_id): item
-                    for item in self.frame_inputs
-                    if isinstance(item, PluginAsset) and item.frame_id is not None
-                }
-                result = PluginResultPublicationV2(
-                    job_id=self.manifest.job_id,
-                    publication_id=str(uuid4()),
-                    sequence=1,
-                    plugin_id="neuralimage",
-                    plugin_version=APP_VERSION,
-                    outputs=tuple(
-                        PluginAsset(
-                            asset_id=output.output_id,
-                            role="confidence" if output.role == "confidence" else "binary",
-                            scope=PluginAssetScope.FRAME,
-                            relative_path=output.relative_path,
-                            sha256=output.sha256,
-                            media_type=output.media_type,
-                            frame_id=output.frame_id,
-                            representation_id=(
-                                self.manifest.target_representation_ids[0]
-                                if self.manifest.target_representation_ids
-                                else None
-                            ),
-                            x=by_frame[output.frame_id].x,
-                            y=by_frame[output.frame_id].y,
-                        )
-                        for output in outputs
-                    ),
-                    applied_parameters=provenance,
-                    final=True,
-                )
-            else:
-                result = PluginResultManifest(
-                    job_id=self.manifest.job_id,
-                    outcome=PluginJobOutcome.SUCCEEDED.value,
-                    plugin_id="neuralimage",
-                    plugin_version=APP_VERSION,
-                    outputs=tuple(outputs),
-                    applied_parameters=provenance,
-                )
+            result = self._success_result(outputs, provenance)
         except Exception as exc:
             result = self.failed_result(exc)
         return self.write_result(result)

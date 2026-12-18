@@ -29,6 +29,17 @@ from .protocols import parse_result_json
 ANALYSIS_OPERATION = "karakal.analyze.v1"
 
 
+def _batch_priority_flags() -> int:
+    """Scheduling flags for unattended Kraken work.
+
+    Batch work that saturates the machine must lose the contest for CPU to the
+    interactive Hub that started it. Without this, a running calculation stalls
+    every click in the interface because both processes compete at one priority.
+    Children inherit the class of the worker, so its own tools are lowered too.
+    """
+    return getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if os.name == "nt" else 0
+
+
 @dataclass(frozen=True, slots=True)
 class PluginProcessSpec:
     operation: str
@@ -366,6 +377,9 @@ class SubprocessPluginRunner:
                     stdin=None if spec.interactive else subprocess.DEVNULL,
                     stdout=log,
                     stderr=subprocess.STDOUT,
+                    # An interactive plugin is a window the person is driving, so it keeps the
+                    # Hub's priority. Unattended work must not stall the interface that started it.
+                    creationflags=0 if spec.interactive else _batch_priority_flags(),
                 )
                 while process.poll() is None:
                     self._capture_progress(workspace, job.job_id)

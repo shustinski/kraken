@@ -40,6 +40,80 @@ def test_neighbor_field_contains_every_frame_without_square_radius_cap(qtbot):
     assert applied == [True]
 
 
+def test_follow_reanchor_keeps_neighbor_items_in_place(qtbot):
+    view = PolygonEditorView()
+    qtbot.addWidget(view)
+    view.set_image(np.zeros((100, 100), dtype=np.uint8))
+    image = QImage(32, 32, QImage.Format.Format_RGB32)
+    image.fill(0)
+    view.set_neighbor_frames([(1, 0, image, "neighbor.png", [], (100, 100))], 0.5)
+    scene = view._editor_scene
+    assert scene._neighbor_frame_items
+
+    paths = ["current.png", "neighbor.png"]
+    host = SimpleNamespace(
+        polygon_editor=view,
+        _workspace=SimpleNamespace(current_image_path="neighbor.png"),
+        _neighbor_frames_enabled=lambda: True,
+        _frame_switch_profile_for_path=lambda path: None,
+        _ordered_workspace_image_paths=lambda: paths,
+        _image_path_to_index={path: index for index, path in enumerate(paths)},
+        neighbor_columns_spin=SimpleNamespace(value=lambda: 2),
+        neighbor_overlap_spin=SimpleNamespace(value=lambda: 0),
+        _neighbor_queued_paths=set(),
+        _apply_cached_neighbor_frames=lambda: None,
+        _follow_reanchor_in_place=True,
+    )
+    SyncNeighborFramesMixin._sync_neighbor_frames(host)
+    assert scene._neighbor_frame_items
+    assert host._follow_reanchor_in_place is False
+
+
+def test_neighbor_sync_without_reanchor_clears_neighbor_frames(qtbot):
+    # Негативный кейс (защита от инверсии Task 1): БЕЗ ``_follow_reanchor_in_place``
+    # ``_sync_neighbor_frames`` по-прежнему чистит поле соседей через ``clear_neighbor_frames``.
+    # Иначе штатная смена кадра оставила бы на сцене устаревшие кадры-соседи.
+    view = PolygonEditorView()
+    qtbot.addWidget(view)
+    view.set_image(np.zeros((100, 100), dtype=np.uint8))
+    image = QImage(32, 32, QImage.Format.Format_RGB32)
+    image.fill(0)
+    view.set_neighbor_frames([(1, 0, image, "neighbor.png", [], (100, 100))], 0.5)
+    scene = view._editor_scene
+    assert scene._neighbor_frame_items
+
+    clear_calls: list[bool] = []
+    real_clear = scene.clear_neighbor_frames
+
+    def _spy_clear():
+        clear_calls.append(True)
+        real_clear()
+
+    monkey_clear = getattr(scene, "clear_neighbor_frames")
+    scene.clear_neighbor_frames = _spy_clear  # type: ignore[method-assign]
+    try:
+        paths = ["current.png", "neighbor.png"]
+        host = SimpleNamespace(
+            polygon_editor=view,
+            _workspace=SimpleNamespace(current_image_path="current.png"),
+            _neighbor_frames_enabled=lambda: True,
+            _frame_switch_profile_for_path=lambda path: None,
+            _ordered_workspace_image_paths=lambda: paths,
+            _image_path_to_index={path: index for index, path in enumerate(paths)},
+            neighbor_columns_spin=SimpleNamespace(value=lambda: 2),
+            neighbor_overlap_spin=SimpleNamespace(value=lambda: 0),
+            _neighbor_queued_paths=set(),
+            _apply_cached_neighbor_frames=lambda: None,
+            _follow_reanchor_in_place=False,
+        )
+        SyncNeighborFramesMixin._sync_neighbor_frames(host)
+    finally:
+        scene.clear_neighbor_frames = monkey_clear  # type: ignore[method-assign]
+
+    assert clear_calls == [True]
+    assert scene._neighbor_frame_items == []
+
+
 def test_repeated_neighbor_apply_keeps_unchanged_scene_items(qtbot):
     view = PolygonEditorView()
     qtbot.addWidget(view)

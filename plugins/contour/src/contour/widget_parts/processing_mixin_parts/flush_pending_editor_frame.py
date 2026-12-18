@@ -45,13 +45,36 @@ class FlushPendingEditorFrameMixin:
         self.polygon_editor.set_polygon_category_visible("metal_border", show_conductors)
         self.polygon_editor.set_polygon_category_visible("metal_wide_gradient", show_conductors)
 
+    def _finalize_follow_after_main_ready(self: Any, image_path: str) -> bool:
+        """Завершить follow-коммит ровно когда главный кадр реально лёг в (0,0).
+
+        Вызывается из ``_flush_pending_editor_frame_apply`` (он крутится внутри
+        suspend-транзакции приземления main через ``_on_display_ready`` → ``_commit_display``),
+        куда коммит отложил финализацию (``_follow_pending_finalize``), когда подмена main была
+        асинхронной. Выполняет НАСТОЯЩИЙ in-place ре-анкер поля и возвращает вьюпорт в ту же
+        отрисовку, что и подмена кадра. Возвращает True, когда финализация выполнена
+        (вызывающий должен пропустить штатный пересинк соседей), иначе False.
+        """
+        fp = getattr(self, "_follow_pending_finalize", None)
+        if fp is None or str(Path(fp)) != str(Path(image_path)):
+            return False
+        self._follow_pending_finalize = None
+        # Тот же suspend-контекст, что и подмена main → одна отрисовка: поле перепривязывается
+        # на месте (без очист) и вьюпорт заякоривается именно сейчас, когда main в (0,0).
+        self._follow_reanchor_in_place = True
+        self._sync_neighbor_frames()
+        self._follow_reanchor_in_place = False  # страховка (sync сам сбрасывает)
+        self._apply_follow_view_anchor(image_path)
+        return True
+
     def _flush_pending_editor_frame_apply(self: Any, image_path: str) -> None:
         pending = getattr(self, "_pending_editor_frame_apply", None)
         if pending is None:
             session = self._frame_switch_profile_for_path(image_path)
             if session is not None:
                 session.complete_pending("editor_vectors", suffix="_none_pending")
-            self._schedule_neighbor_frames_after_main_image_ready()
+            if not self._finalize_follow_after_main_ready(image_path):
+                self._schedule_neighbor_frames_after_main_image_ready()
             return
         pending_path, _queued_polygons, defer_heavy_overlays = pending
         self._pending_editor_frame_apply = None
@@ -83,4 +106,5 @@ class FlushPendingEditorFrameMixin:
             session.complete_pending("editor_vectors", suffix="_flushed")
         # Vectors just became visible (pixmap was async); validate off the UI thread.
         self._schedule_deferred_geometry_validation(pending_path)
-        self._schedule_neighbor_frames_after_main_image_ready()
+        if not self._finalize_follow_after_main_ready(image_path):
+            self._schedule_neighbor_frames_after_main_image_ready()

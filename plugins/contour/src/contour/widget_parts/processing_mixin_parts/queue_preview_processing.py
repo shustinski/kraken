@@ -30,11 +30,22 @@ class QueuePreviewProcessingMixin:
             # ре-анкера вернуть вид в ту же точку — переключение становится бесшовным.
             if preserve_view:
                 self._arm_follow_view_anchor(image_path)
+                # Вооружаем единственный атомарный коммит ДО load_image, чтобы за ним идущий
+                # (единственный) _finish_frame_load_ui применил бесшовный визуал. re-anchor-флаг
+                # здесь НЕ трогаем — им владеет _apply_follow_commit_visual внутри транзакции.
+                self._follow_commit_in_flight = str(Path(image_path))
+                # Новое взведение follow аннулирует незавершённую финализацию предыдущего
+                # async-коммита (иначе sync-ветка коммита её не сбросит и она протечёт).
+                self._follow_pending_finalize = None
             if self._image_path_in_image_list(image_path):
                 self._set_image_list_current_path(image_path, fallback_to_first=False)
             self._workspace._current_image_path = str(Path(image_path))
             self._workspace._current_state = None
-            self.load_image(image_path, preserve_editor_view_position=preserve_view)
+            self.load_image(
+                image_path,
+                preserve_editor_view_position=preserve_view,
+                follow_commit=preserve_view,
+            )
 
     def _arm_follow_view_anchor(self: Any, image_path: str) -> None:
         self._follow_view_anchor = None
@@ -79,6 +90,65 @@ class QueuePreviewProcessingMixin:
         editor.centerOn(target)
         if hasattr(editor, "_update_navigation_scene_rect"):
             editor._update_navigation_scene_rect()
+
+    def _apply_follow_commit_visual(self: Any, image_path: Any) -> bool:
+        """Атомарно применить визуал автосмены кадра в одной no-paint транзакции.
+
+        Вызывается из ``_finish_frame_load_ui``: если для этого кадра идёт follow-коммит
+        (``_follow_commit_in_flight``), в одной no-paint транзакции подменяем ГЛАВНОЕ
+        изображение кандидата и редактируемый слой. Дальше два варианта, чтобы поле и
+        вьюпорт перестроились ровно КОГДА главный кадр реально встал в (0,0):
+        - СИНХРОННО (пиксма кандидата уже в кэше → main подменён сразу): прямо здесь, внутри
+          этой же внешней транзакции, делаем НАСТОЯЩИЙ in-place ре-анкер поля
+          (``_sync_neighbor_frames`` при ``_follow_reanchor_in_place``: без очист, продвигает
+          ``_neighbor_sync_image_path`` и пересчитывает specs относительно нового current)
+          и возвращаем вьюпорт в запомненную мировую точку;
+        - АСИНХРОННО (main отложен на display-ready): откладываем финализацию
+          (``_follow_pending_finalize``) — её выполнит ``_flush_pending_editor_frame_apply``
+          внутри suspend-транзакции приземления main, в той же отрисовке, что и подмена кадра.
+        Так не было ни пустоты, ни преждевременного скачка вьюпорта. Возвращает True, когда
+        визуал применён (вызывающий должен пропустить штатный путь поля), иначе False.
+        """
+        pending = getattr(self, "_follow_commit_in_flight", None)
+        if pending is None or str(Path(pending)) != str(Path(image_path)):
+            return False
+
+        def _reanchor_in_place_and_anchor() -> None:
+            # 2) НАСТОЯЩИЙ in-place ре-анкер поля на новом current: ``_sync_neighbor_frames``
+            #    при этом флаге НЕ чистит поле, продвигает ``_neighbor_sync_image_path`` и
+            #    пересчитывает specs относительно нового кадра (вызывая apply_cached на месте).
+            self._follow_reanchor_in_place = True
+            self._sync_neighbor_frames()
+            # ``_sync_neighbor_frames`` может выйти рано (до сброса) — гарантированно снимаем,
+            # чтобы не оставить «залипший» режим in-place.
+            self._follow_reanchor_in_place = False
+            # 3) Вьюпорт в запомненную мировую точку: кандидат теперь в (0,0).
+            self._apply_follow_view_anchor(image_path)
+
+        def _commit() -> None:
+            # 1) Подменяем ГЛАВНОЕ изображение кандидата и ре-таргетим редактируемый слой,
+            #    БЕЗ очистки поля (clear_neighbors=False) и БЕЗ отдельного запроса синка
+            #    соседей (sync_neighbors=False) — перестройку поля на месте делает шаг ниже.
+            self._apply_frame_to_editor(
+                defer_neighbors=True,
+                defer_heavy_overlays=True,
+                preserve_view=True,
+                clear_neighbors=False,
+                sync_neighbors=False,
+            )
+            # Развилка sync/async по факту: остался ли главный кадр в подвешенном состоянии.
+            pending_apply = getattr(self, "_pending_editor_frame_apply", None)
+            if pending_apply is not None and str(Path(pending_apply[0])) == str(Path(image_path)):
+                # main отложен на display-ready → финализируй (поле+якорь) там, в одной
+                # отрисовке с приземлением main, чтобы не было преждевременного скачка.
+                self._follow_pending_finalize = str(Path(image_path))
+            else:
+                # main уже в (0,0) → финализируй сейчас, внутри этой же внешней транзакции.
+                _reanchor_in_place_and_anchor()
+
+        self._suspend_editor_viewport_updates(_commit)
+        self._follow_commit_in_flight = None
+        return True
 
     def _abort_in_flight_interactive_processing(self: Any, *, preview: bool, prepared: bool) -> None:
         self._geometry_validation_generation = int(getattr(self, "_geometry_validation_generation", 0)) + 1

@@ -84,7 +84,8 @@ class SyncNeighborFramesMixin:
                 timer.stop()
         scene = self.polygon_editor._editor_scene
         scene._pending_neighbor_frames = None
-        scene.clear_neighbor_frames()
+        if not bool(getattr(self, "_follow_reanchor_in_place", False)):
+            scene.clear_neighbor_frames()
         specs: list[tuple[int, int, str]] = []
         for index, image_path in enumerate(image_paths):
             if index != current_index:
@@ -113,5 +114,6 @@ class SyncNeighborFramesMixin:
         self._neighbor_spec_paths = spec_paths
         self._neighbor_queued_paths.intersection_update(spec_paths)
         self._apply_cached_neighbor_frames()
+        self._follow_reanchor_in_place = False
         if session is not None and not getattr(self, "_neighbor_queued_paths", set()):
             session.complete_pending("neighbor_sync", suffix="_cached_only")

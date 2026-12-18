@@ -2,7 +2,8 @@
 from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
-from PyQt6.QtCore import QSignalBlocker
+from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker
+from PyQt6.QtGui import QPolygonF
 from PyQt6.QtTest import QTest
 
 
@@ -61,6 +62,43 @@ class FrameMatrixNavigationMixin:
         self.widget._on_neighbor_frame_activated(paths[2], True)
 
         self.assertEqual(loaded, [(paths[1], False), (paths[2], True)])
+
+    def test_follow_activation_arms_world_anchor_from_viewport_center(self) -> None:
+        # Мир под центром вьюпорта должен сохраниться после ре-анкера поля: цель centerOn
+        # = центр вьюпорта минус левый верхний угол кандидата (он переедет в (0,0)).
+        editor = self.widget.polygon_editor
+        scene = editor._editor_scene
+        target_path = r"d:\frames\right.png"
+        scene._neighbor_frame_bounds = [(target_path, QRectF(100, 0, 50, 50))]
+        with patch.object(editor, "mapToScene", return_value=QPolygonF([
+            QPointF(0, 0), QPointF(100, 0), QPointF(100, 80), QPointF(0, 80),
+        ])):
+            self.widget._arm_follow_view_anchor(target_path)
+        self.assertIsNotNone(self.widget._follow_view_anchor)
+        self.assertEqual(self.widget._follow_view_anchor[0], str(Path(target_path)))
+        self.assertEqual(self.widget._follow_view_anchor[1], QPointF(50 - 100, 40 - 0))
+
+    def test_follow_view_anchor_recenters_view_on_apply(self) -> None:
+        target = QPointF(-50.0, 40.0)
+        path = r"d:\frames\right.png"
+        self.widget._follow_view_anchor = (str(Path(path)), target)
+        editor = self.widget.polygon_editor
+        with patch.object(editor, "centerOn") as center_on:
+            self.widget._apply_follow_view_anchor(path)
+        center_on.assert_called_once_with(target)
+        # Якорь одноразовый: повторное применение не двигает вид.
+        with patch.object(editor, "centerOn") as center_on_again:
+            self.widget._apply_follow_view_anchor(path)
+        center_on_again.assert_not_called()
+
+    def test_follow_view_anchor_ignored_for_other_frame(self) -> None:
+        self.widget._follow_view_anchor = (str(Path(r"d:\frames\right.png")), QPointF(1, 2))
+        editor = self.widget.polygon_editor
+        with patch.object(editor, "centerOn") as center_on:
+            self.widget._apply_follow_view_anchor(r"d:\frames\other.png")
+        center_on.assert_not_called()
+        # Чужой кадр не должен съедать якорь своего кадра.
+        self.assertIsNotNone(self.widget._follow_view_anchor)
 
     def test_frame_matrix_navigation_cancel_keeps_current_frame(self) -> None:
         paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]

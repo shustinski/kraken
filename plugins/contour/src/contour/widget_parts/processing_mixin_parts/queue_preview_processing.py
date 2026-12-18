@@ -1,6 +1,7 @@
 """processing_mixin: queue preview processing."""
 from __future__ import annotations
 from typing import Any
+from PyQt6.QtCore import QPointF
 from ...infrastructure.filter_application_profiler import FilterApplicationProfile
 from ...infrastructure.profiling import (
     filter_application_profiling_enabled,
@@ -23,11 +24,61 @@ from contour.widget_parts._imports import (
 class QueuePreviewProcessingMixin:
     def _on_neighbor_frame_activated(self: Any, image_path: str, preserve_view: bool = False) -> None:
         if image_path in self._workspace.image_paths:
+            # Автосмена следованием за вьюпортом (preserve_view): поле кадров заякорено на
+            # текущем кадре, поэтому при смене кадра вся сетка переезжает на шаг и картинка
+            # под вьюпортом прыгает. Запоминаем мировую точку под центром вьюпорта, чтобы после
+            # ре-анкера вернуть вид в ту же точку — переключение становится бесшовным.
+            if preserve_view:
+                self._arm_follow_view_anchor(image_path)
             if self._image_path_in_image_list(image_path):
                 self._set_image_list_current_path(image_path, fallback_to_first=False)
             self._workspace._current_image_path = str(Path(image_path))
             self._workspace._current_state = None
             self.load_image(image_path, preserve_editor_view_position=preserve_view)
+
+    def _arm_follow_view_anchor(self: Any, image_path: str) -> None:
+        self._follow_view_anchor = None
+        editor = getattr(self, "polygon_editor", None)
+        if editor is None:
+            return
+        scene = getattr(editor, "_editor_scene", None)
+        if scene is None:
+            return
+        target_path = str(Path(image_path))
+        candidate_rect = None
+        for neighbor_path, frame_rect in list(getattr(scene, "_neighbor_frame_bounds", ()) or ()):
+            if str(Path(neighbor_path)) == target_path:
+                candidate_rect = frame_rect
+                break
+        if candidate_rect is None:
+            return
+        viewport = editor.viewport()
+        if viewport is None:
+            return
+        center = editor.mapToScene(viewport.rect()).boundingRect().center()
+        # Кандидат переедет в начало координат (его левый верхний угол станет (0,0));
+        # встречный сдвиг вьюпорта на тот же угол сохраняет мировую точку под центром.
+        self._follow_view_anchor = (
+            target_path,
+            QPointF(center.x() - candidate_rect.left(), center.y() - candidate_rect.top()),
+        )
+
+    def _apply_follow_view_anchor(self: Any, image_path: Any) -> None:
+        pending = getattr(self, "_follow_view_anchor", None)
+        if pending is None:
+            return
+        anchor_path, target = pending
+        if not image_path or str(Path(anchor_path)) != str(Path(image_path)):
+            return
+        # Якорь привязан к этому кадру: забираем его только когда применяем, чтобы чужая
+        # загрузка не съелаpending-переключение.
+        self._follow_view_anchor = None
+        editor = getattr(self, "polygon_editor", None)
+        if editor is None:
+            return
+        editor.centerOn(target)
+        if hasattr(editor, "_update_navigation_scene_rect"):
+            editor._update_navigation_scene_rect()
 
     def _abort_in_flight_interactive_processing(self: Any, *, preview: bool, prepared: bool) -> None:
         self._geometry_validation_generation = int(getattr(self, "_geometry_validation_generation", 0)) + 1

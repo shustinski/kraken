@@ -182,6 +182,9 @@ class FinishFrameLoadUiMixin:
                 profile_timings["defer_frame_chrome"] = (perf_counter() - step_start) * 1000.0
         if getattr(self, "_loading_image_path", None) == image_result.image_path:
             self._loading_image_path = None
+        # Возвращаем вид в мировую точку, запомненную до автосмены: переключение кадра
+        # следованием не сдвигает картинку под вьюпортом.
+        self._apply_follow_view_anchor(image_result.image_path)
         step_start = perf_counter()
         self._resume_frame_matrix_thumbnail_loading()
         if profile_enabled:

@@ -89,6 +89,8 @@ _OPERATION_TITLES = {
     "frames.confidence.v1": "Получение уверенности",
 }
 
+_TERMINAL_JOB_STATES = frozenset({"succeeded", "failed", "cancelled"})
+
 _STATE_TITLES = {
     "queued": "В очереди", "running": "Выполняется", "launched": "Запущено",
     "succeeded": "Завершено", "failed": "Ошибка", "cancelled": "Отменено",
@@ -160,6 +162,23 @@ class PipelineSnapshotMixin:
         for _, job_id in sorted(imported_jobs, key=lambda item: item[0]):
             if target := binary_targets.get(job_id):
                 binary_producers[target] = job_id
+        # When a binary target has no imported producer yet (e.g. the job is still
+        # running), keep it linked to the latest active binarization job instead of
+        # falling back to the source image. Imported producers still win, so this
+        # only fills the gap before the first result is imported.
+        active_producers: dict[str, tuple[datetime, str]] = {}
+        for event in histories:
+            job_id = str(event.payload.get("plugin_job_id", ""))
+            target = binary_targets.get(job_id)
+            if not job_id or not target or target in binary_producers:
+                continue
+            current_job = latest_job_events.get(job_id, event).payload.get("job", {})
+            if current_job.get("state") in _TERMINAL_JOB_STATES:
+                continue
+            previous = active_producers.get(target)
+            if previous is None or event.recorded_at >= previous[0]:
+                active_producers[target] = (event.recorded_at, job_id)
+        binary_producers.update({target: job_id for target, (_, job_id) in active_producers.items()})
         dataset_job_ids = {
             str(event.payload.get("plugin_job_id", ""))
             for event in histories

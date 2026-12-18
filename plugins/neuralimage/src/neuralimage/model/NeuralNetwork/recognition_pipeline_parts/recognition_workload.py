@@ -69,6 +69,7 @@ class RecognitionWorkload:
     active_learning: ActiveLearningConfig | None = None
     active_learning_metadata: dict[str, object] | None = None
     uncertainty: UncertaintyConfig | None = None
+    lossless_binary_png: bool = False
 
     @property
     def frame_count(self) -> int:

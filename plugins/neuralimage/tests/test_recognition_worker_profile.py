@@ -6,6 +6,32 @@ from pathlib import Path
 import pytest
 
 
+def test_managed_sew_worker_writes_binary_png_without_changing_standalone_default(tmp_path):
+    import threading
+    import numpy as np
+    from PIL import Image
+    from neuralimage.model.NeuralNetwork.recognition_pipeline_parts.run_cut_worker import _run_sew_worker
+
+    for managed, suffix in ((True, ".png"), (False, ".jpg")):
+        pending = queue_module.Queue()
+        finished = queue_module.Queue()
+        pending.put({
+            "name": "frame.jpg", "baseim_size": (8, 8), "overlap": 0,
+            "predicted_image": np.ones((1, 1, 8, 8), dtype=np.float32),
+        })
+        pending.put("__STOP__")
+        _run_sew_worker(
+            queue_module.Queue(), tmp_path, pending, finished, 95, threading.Event(),
+            threshold=0.5, **({"lossless_binary_png": True} if managed else {}),
+        )
+        path = finished.get_nowait()["output_path"]
+        assert path.suffix == suffix
+        with Image.open(path) as mask:
+            assert mask.format == ("PNG" if managed else "JPEG")
+            assert mask.mode == "L"
+            assert mask.getextrema() == (255, 255)
+
+
 def _run_imgsew(monkeypatch, tmp_path, *, enabled: bool):
     # imgsew re-imports `sew` from recognition_pipeline INSIDE the function body,
     # so patch it there (the re-import source), not on the worker module.

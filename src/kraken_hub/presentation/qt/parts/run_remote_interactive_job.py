@@ -9,16 +9,28 @@ from kraken_manager.domain.identity import Permission
 
 from kraken_hub.presentation.qt.parts.layer_create_thread import _LayerCreateThread
 
+# Display names for the job dialog; progress titles must not claim Contour for
+# NeuralImage work (recognize, confidence, training) started from the pipeline.
+_PLUGIN_DISPLAY_BY_CAPABILITY = {
+    "frames.vectorize.v1": "Contour",
+    "frames.dataset.prepare.v1": "Contour",
+    "frames.binary-segment.v1": "NeuralImage",
+    "frames.binary-segment.v2": "NeuralImage",
+    "frames.confidence.v1": "NeuralImage",
+    "dataset.model.train.v1": "NeuralImage",
+}
+
 
 class RunRemoteInteractiveJobMixin:
     def _run_remote_interactive_job(self, job, *, registry) -> None:
         project_id = str(job.project_id)
         layer_id = str(job.layer_id)
+        plugin_name = _PLUGIN_DISPLAY_BY_CAPABILITY.get(str(getattr(job, "capability", "")), "Kraken")
         live_host = getattr(self, "_live_control_host", None)
         live_environment = live_host.environment() if live_host is not None else {}
         launch_options = {"live_environment": live_environment} if live_environment else {}
         dialog = QProgressDialog("", "", 0, 0, self.shell)
-        dialog.setWindowTitle("Результаты Contour")
+        dialog.setWindowTitle(f"{plugin_name}: выполнение задания")
         dialog.setCancelButton(None)
         dialog.setAutoClose(False)
         dialog.setAutoReset(False)
@@ -53,11 +65,11 @@ class RunRemoteInteractiveJobMixin:
             if state == "cancelled":
                 self.shell.statusBar().showMessage("Задание отменено.", 10000)
             elif state == "failed":
-                self._error(f"Contour завершил задание со статусом: {state}")
+                self._error(f"{plugin_name} завершил задание со статусом: {state}")
             elif imported.get("requires_partial_confirmation"):
-                self._error("Contour вернул неполный результат. Проверьте задание в разделе «Моя работа».")
+                self._error("Плагин вернул неполный результат. Проверьте задание в разделе «Моя работа».")
             else:
-                self.shell.statusBar().showMessage("Результаты Contour сохранены в проекте.", 10000)
+                self.shell.statusBar().showMessage(f"Результаты {plugin_name} сохранены в проекте.", 10000)
             if (
                 self._workspace is not None
                 and str(self._project_id) == project_id
@@ -70,7 +82,7 @@ class RunRemoteInteractiveJobMixin:
 
         def failed(message: str) -> None:
             dialog.close()
-            self._error(f"Не удалось завершить работу Contour: {message}")
+            self._error(f"Не удалось завершить обработку {plugin_name}: {message}")
 
         worker.progress.connect(update_progress)
         worker.succeeded.connect(finished)
@@ -87,7 +99,7 @@ class RunRemoteInteractiveJobMixin:
             "edit_dataset": ("contour", "frames.dataset.prepare.v1", "interactive"),
             "vectorize": ("contour", "frames.vectorize.v1", "interactive"),
             "train": ("neuralimage", "dataset.model.train.v1", "interactive"),
-            "recognize": ("neuralimage", "frames.binary-segment.v2", "headless"),
+            "recognize": ("neuralimage", "frames.binary-segment.v2", "interactive"),
             "recognize_external": ("neuralimage", "frames.binary-segment.v2", "headless"),
             "confidence": ("neuralimage", "frames.confidence.v1", "headless"),
             "karakal": ("karakal", "layer.confidence.analyze.v1", "headless"),

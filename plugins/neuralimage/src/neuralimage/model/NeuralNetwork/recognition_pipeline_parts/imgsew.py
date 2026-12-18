@@ -34,6 +34,7 @@ def imgsew(
     active_learning: ActiveLearningConfig | None = None,
     active_learning_metadata: dict[str, object] | None = None,
     stop_token: str = '__STOP__',
+    lossless_binary_png: bool = False,
 ) -> None:
     from neuralimage.model.NeuralNetwork.recognition_pipeline import _try_get_queue_item, sew
 
@@ -60,6 +61,7 @@ def imgsew(
                 threshold=threshold,
                 postprocess_kernel_size=postprocess_kernel_size,
                 confidence_save_mode=confidence_save_mode,
+                lossless_binary_png=lossless_binary_png,
                 active_learning=active_learning,
                 active_learning_metadata=active_learning_metadata,
             )

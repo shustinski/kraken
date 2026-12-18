@@ -123,6 +123,7 @@ class PrepareModelMixin:
             confidence_save_mode=str(getattr(self._parameters, 'confidence_save_mode', 'off') or 'off'),
             devices=list(self.devices_list),
             model_source=cast(str | Path, self._parameters.model),
+            lossless_binary_png=bool(getattr(self._parameters, 'lossless_binary_png', False)),
             use_context_branch=bool(self._use_context_branch),
             use_cross_attention=bool(self._use_cross_attention),
             context_crop_size=self._context_crop_size,

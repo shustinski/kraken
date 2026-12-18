@@ -18,6 +18,8 @@ from .services import ConflictError, ValidationError
 
 REASON_LIMIT = 500
 _STORAGE_GUARDS = ContextVar("kraken_storage_guards", default=frozenset())
+# Time spent waiting before the inner HTTP journal middleware starts.
+BARRIER_MS_KEY = "kraken_barrier_ms"
 
 
 def _storage_key(engine):
@@ -323,11 +325,14 @@ class ProjectOperationMiddleware:
             "matrix-raster-page", "matrix-raster-pages",
         }
         guard = self._barrier(project_id, share=matrix_read)
+        waiting = time.monotonic()
         try:
             await guard.__aenter__()
         except ConflictError as exc:
             await JSONResponse({"detail": str(exc)}, status_code=409)(scope, receive, send)
             return
+        acquired = time.monotonic()
+        scope[BARRIER_MS_KEY] = (acquired - waiting) * 1000
         try:
             token = _STORAGE_GUARDS.set(_STORAGE_GUARDS.get() | {_storage_key(self.engine)})
             try:

@@ -6,7 +6,8 @@ CHECKPOINT_SUFFIX = '.ckpt'
 
 STOP_TOKEN = '__STOP__'
 
-# Global profiler switch (set in code, not via env var).
+# Global profiler switch. Change only to flip the default; NEURALIMAGE_TRAIN_PROFILE=1
+# enables the same torch.profiler for a launched process without editing this file.
 TRAINING_PROFILER_ENABLED = False
 
 # Diagnostic profiler for the variable-size patch path. Change only this

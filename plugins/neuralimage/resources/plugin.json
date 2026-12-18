@@ -22,7 +22,8 @@
     },
     {
       "operation": "frames.binary-segment.v2",
-      "modes": ["headless"],
+      "modes": ["interactive", "headless"],
+      "default_mode": "headless",
       "input_media_types": ["image/png", "image/tiff", "image/jpeg", "application/x-pytorch"],
       "output_media_types": ["image/png"],
       "maximum_batch_size": 10000

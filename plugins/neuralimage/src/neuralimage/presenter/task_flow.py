@@ -40,7 +40,8 @@ def on_start_requested(presenter) -> None:
         settings_state=copy.deepcopy(presenter.settings_state),
     )
     from neuralimage.remote.ui import remote_url
-    selected_url = remote_url()
+    # Kraken already selected the execution host and staged its private inputs.
+    selected_url = None if getattr(presenter, 'kraken_recognition_inputs', None) else remote_url()
     task.runtime.execution_mode = "remote" if selected_url is not None else "local"
     task.runtime.remote_url = selected_url or ""
     presenter.message_bus.publish('logging', f'Задача #{task.task_id} добавлена в очередь.')
@@ -357,6 +358,9 @@ def start_task(
     url = task.runtime.remote_url or remote_url()
     if task.runtime.execution_mode is not None:
         url = task.runtime.remote_url if task.runtime.execution_mode == "remote" else None
+    managed_inputs = getattr(presenter, 'kraken_recognition_inputs', None)
+    if managed_inputs:
+        url = None
     if url is not None:
         from neuralimage.remote.qt_worker import RemoteJobThread
         presenter.neuaral_handler = RemoteJobThread(
@@ -379,6 +383,10 @@ def start_task(
         task.main_window_state,
         task.settings_state,
     )
+    if managed_inputs and work_mode == WorkMode.recognition_only:
+        recognition_parameters.source_files = list(managed_inputs)
+        recognition_parameters.binarize_output = True
+        recognition_parameters.lossless_binary_png = True
     if (
         runtime.training_completed
         and work_mode in (WorkMode.train_and_recognition, WorkMode.further_training)

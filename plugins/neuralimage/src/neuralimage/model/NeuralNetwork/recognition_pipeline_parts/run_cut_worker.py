@@ -114,6 +114,7 @@ def _run_sew_worker(
     active_learning_metadata: dict[str, object] | None = None,
     stop_token: str = '__STOP__',
     profile_base_dir: Path | None = None,
+    lossless_binary_png: bool = False,
 ) -> None:
     if profile_base_dir is not None:
         profiling.set_profile_base_dir(Path(profile_base_dir))
@@ -131,6 +132,7 @@ def _run_sew_worker(
             active_learning,
             active_learning_metadata,
             stop_token,
+            lossless_binary_png=lossless_binary_png,
         )
     except Exception:
         _report_worker_exception(error_queue, 'sew')

@@ -48,6 +48,21 @@ LOGGER = logging.getLogger(__name__)
 _OUTPUT_UPLOAD_BATCH = 64
 _OUTPUT_UPLOAD_PARALLEL = 8
 
+# Human-readable processing stages shown in the Hub progress dialog while the
+# plugin runs. Only headless compute reports frame progress; interactive jobs
+# display progress once the plugin starts writing its batch progress file.
+_COMPUTE_LABELS = {
+    "frames.binary-segment.v1": "Распознавание NeuralImage",
+    "frames.binary-segment.v2": "Распознавание NeuralImage",
+    "frames.confidence.v1": "Подсчёт уверенности NeuralImage",
+    "frames.vectorize.v1": "Векторизация Contour",
+    "frames.dataset.prepare.v1": "Подготовка выборки Contour",
+    "dataset.model.train.v1": "Обучение модели NeuralImage",
+}
+_HEADLESS_COMPUTE_OPERATIONS = frozenset(
+    {"frames.binary-segment.v1", "frames.binary-segment.v2", "frames.confidence.v1"}
+)
+
 
 @dataclass(frozen=True, slots=True)
 class _PendingOutput:
@@ -238,11 +253,9 @@ class ServerAgentWorker:
         def uploaded() -> None:
             nonlocal completed
             completed += 1
-            if self.progress is not None:
-                self.progress(completed, len(pending), "Передача результатов на сервер")
+            self._report_progress(completed, len(pending), "Передача результатов на сервер")
 
-        if self.progress is not None:
-            self.progress(0, len(pending), "Передача результатов на сервер")
+        self._report_progress(0, len(pending), "Передача результатов на сервер")
         for start in range(0, len(pending), _OUTPUT_UPLOAD_BATCH):
             self._upload_output_batch(job_id, workspace, pending[start : start + _OUTPUT_UPLOAD_BATCH], uploaded=uploaded)
 
@@ -306,9 +319,16 @@ class ServerAgentWorker:
             )
             uploaded()
 
+    def _report_progress(self, completed: int, total: int, label: str) -> None:
+        if self.progress is None:
+            return
+        try:
+            self.progress(max(0, int(completed)), max(0, int(total)), label)
+        except Exception:  # noqa: BLE001 - a UI callback must never abort a leased job
+            LOGGER.exception("Progress callback failed for worker of %s", self.server_url)
+
     def _complete_job(self, job_id: str) -> dict[str, Any]:
-        if self.progress is not None:
-            self.progress(0, 0, "Сохранение результатов в проекте")
+        self._report_progress(0, 0, "Сохранение результатов в проекте")
         # The endpoint imports the entire result synchronously, like partial
         # confirmation. Large CIF sets need the same import timeout budget.
         return self._request("POST", f"/api/v1/agent/jobs/{job_id}/complete", {}, timeout=600)
@@ -582,11 +602,24 @@ class ServerAgentWorker:
         return canonical
 
     def _sync_execution_state(self, job_id: str, workspace: StagingWorkspace,
-                              done: threading.Event, lost: threading.Event) -> None:
+                              done: threading.Event, lost: threading.Event,
+                              *, label: str = "", total_hint: int = 0) -> None:
         previous = ""
+        reported = (0, total_hint)
         while not done.is_set() and not lost.is_set():
             try:
                 previous = self._save_execution_state(job_id, workspace, previous=previous)
+                if label and self.progress is not None and not done.is_set():
+                    # Frame progress arrives from the plugin's progress.json via
+                    # the runner; forward each new frame count to the waiting UI.
+                    progress = self.store.get(job_id).progress or {}
+                    raw_completed = progress.get("completed")
+                    raw_total = progress.get("total")
+                    completed = int(raw_completed) if isinstance(raw_completed, (int, str)) else 0
+                    total = (int(raw_total) if isinstance(raw_total, (int, str)) else 0) or total_hint
+                    if 0 <= completed <= total and total > 0 and (completed, total) != reported and not done.is_set():
+                        reported = (completed, total)
+                        self._report_progress(completed, total, label)
             except (OSError, ValueError, KeyError):
                 LOGGER.exception("Could not persist execution state for job %s", job_id)
             done.wait(2)
@@ -651,6 +684,7 @@ class ServerAgentWorker:
         done = threading.Event()
         lost = threading.Event()
         heartbeat = threading.Thread(target=self._heartbeat, args=(job_id, done, lost, deadline), daemon=True)
+        compute_done = threading.Event()
         state_sync = None
         try:
             heartbeat.start()
@@ -714,10 +748,21 @@ class ServerAgentWorker:
                 except JobStateError:
                     pass
                 return {"imported": {"job": {"state": "cancelled"}}}
+            operation = str(getattr(transport, "operation", "") or "")
+            label = _COMPUTE_LABELS.get(operation, "")
+            if operation in _HEADLESS_COMPUTE_OPERATIONS and transport.parameters.get("execution_mode") != "interactive":
+                total_hint = sum(1 for item in transport.inputs if getattr(item, "frame_id", None))
+                # The person waits in Hub for headless compute, so the progress
+                # dialog must appear before the plugin finishes loading its model.
+                self._report_progress(0, total_hint, label)
+            else:
+                total_hint = 0
             state_sync = threading.Thread(target=self._sync_execution_state,
-                args=(job_id, workspace, done, lost), daemon=True, name="kraken-agent-state-sync")
+                args=(job_id, workspace, compute_done, lost),
+                kwargs={"label": label, "total_hint": total_hint}, daemon=True, name="kraken-agent-state-sync")
             state_sync.start()
             self.runner.run_once(job_id=job_id, cancel_event=lost)
+            compute_done.set()
             job = self.store.get(job_id)
             if self._stop.is_set():
                 # Keep the lease reclaimable. Stopping a process is not a failed task.
@@ -768,6 +813,7 @@ class ServerAgentWorker:
                 LOGGER.exception("Could not report failure for server job %s", job_id)
             raise
         finally:
+            compute_done.set()
             done.set()
             if heartbeat.is_alive():
                 heartbeat.join(timeout=7)

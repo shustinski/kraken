@@ -5,12 +5,6 @@ from contextlib import nullcontext
 from typing import Any, ContextManager
 import torch
 
-from neuralimage.model.NeuralNetwork.model_train_and_recognition_parts.module_state import (
-    RANDOM_PATCH_PROFILE_BATCHES,
-    RANDOM_PATCH_PROFILING_ENABLED,
-    TRAINING_PROFILER_ENABLED,
-)
-
 from neuralimage.model.NeuralNetwork.model_train_and_recognition_parts.epoch_stats import _TrainingProfilerConfig
 
 
@@ -34,7 +28,9 @@ class ResolveTrainingProfilerConfigMixin:
         from neuralimage.model.NeuralNetwork.model_train_and_recognition import RANDOM_PATCH_PROFILE_BATCHES, RANDOM_PATCH_PROFILING_ENABLED, TRAINING_PROFILER_ENABLED
 
         random_patch_profile = bool(RANDOM_PATCH_PROFILING_ENABLED and self._uses_variable_patch_sizes())
-        enabled = bool(TRAINING_PROFILER_ENABLED or random_patch_profile)
+        # The code constant stays the default. NEURALIMAGE_TRAIN_PROFILE=1 turns the
+        # torch.profiler on for a launched process; TrainerProcess inherits the env.
+        enabled = bool(self._env_bool('NEURALIMAGE_TRAIN_PROFILE', TRAINING_PROFILER_ENABLED) or random_patch_profile)
         max_batches = (
             max(1, int(RANDOM_PATCH_PROFILE_BATCHES))
             if random_patch_profile

@@ -147,6 +147,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             else:
                 kraken_session.run_interactive()
             return
+        if (
+            operation == "frames.binary-segment.v2"
+            and kraken_session.manifest.parameters.get('execution_mode') == 'interactive'
+        ):
+            kraken_session.run_interactive()
+            return
         if args.ui_only:
             parser.error('Kraken Agent mode is headless and cannot be combined with --ui-only.')
         kraken_session.run_headless()

@@ -122,6 +122,9 @@ def test_hub_published_selection_submits_reference_without_local_model_path(monk
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: pytest.fail("Published model opened file picker"))
     mixin._layer_manager_action(obj, "layer", node, action)
     assert submitted[0]["parameters"]["model_version_id"] == "exact-published-version"
+    assert submitted[0]["parameters"].get("execution_mode", "headless") == (
+        "interactive" if action == "recognize" else "headless"
+    )
     assert "model_source_path" not in submitted[0]["parameters"]
     assert recorded[0]["parameters"]["model_version_id"] == "exact-published-version"
 

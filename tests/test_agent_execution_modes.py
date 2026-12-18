@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 import hashlib
+import json
+from pathlib import Path
 import sys
 import threading
 import time
@@ -29,6 +31,19 @@ PluginFrameOutput(output_id='probe',frame_id='frame-1',relative_path='outputs/pr
 media_type='application/octet-stream',role='diagnostic'),))
 Path(os.environ['KRAKEN_RESULT_MANIFEST']).write_text(result.to_json())
 """
+
+
+def test_neuralimage_catalogs_offer_interactive_recognition_with_headless_default():
+    root = Path(__file__).resolve().parents[1]
+    catalog = json.loads((root / "src/kraken_hub/resources/plugins.json").read_text(encoding="utf-8"))
+    hub = next(plugin for plugin in catalog["plugins"] if plugin["id"] == "neuralimage")
+    plugin = json.loads((root / "plugins/neuralimage/resources/plugin.json").read_text(encoding="utf-8"))
+    for entry in (hub, plugin):
+        capability = PluginCapability.from_dict(
+            next(item for item in entry["capabilities"] if item["operation"] == "frames.binary-segment.v2")
+        )
+        assert set(capability.modes) == {"interactive", "headless"}
+        assert capability.default_mode == "headless"
 
 
 def test_capability_default_mode_round_trip_and_validation():

@@ -265,6 +265,28 @@ def test_main_presenter_shows_warning_for_invalid_workflow_snapshot(qapp, monkey
     presenter.view.close()
 
 
+def test_kraken_recognition_uses_only_pinned_inputs_and_binary_png(qapp, monkeypatch, tmp_path):
+    module = _import_main_presenter_with_stubs(monkeypatch)
+    presenter = module.MainPresenter(_FakeStateStore())
+    monkeypatch.setattr('neuralimage.presenter.main_presenter_parts.shutdown.GeneralNeuralHandlerThread', _FakeHandlerThread)
+    presenter.kraken_recognition_inputs = (tmp_path / 'one.png', tmp_path / 'two.png')
+    task = types.SimpleNamespace(
+        task_id=1,
+        main_window_state=MainWindowState(
+            work_mode='recognition_only', model_path=str(tmp_path / 'model.pth'),
+            source_folder=str(tmp_path), result_folder=str(tmp_path / 'out'),
+        ),
+        settings_state=SettingsState(recognition_binarize_output=False),
+    )
+    try:
+        presenter._start_task(task)
+        params = presenter.neuaral_handler.kwargs['recognition_parameters']
+        assert params.binarize_output and params.lossless_binary_png
+        assert tuple(params.source_files) == presenter.kraken_recognition_inputs
+    finally:
+        presenter.view.allow_close()
+
+
 @pytest.mark.parametrize(
     ("work_mode", "should_save_snapshot"),
     [

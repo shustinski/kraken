@@ -171,6 +171,7 @@ class RunMixin:
                     self._config.workload.active_learning_metadata,
                     self._config.stop_token,
                     self._config.workload.result_folder,
+                    self._config.workload.lossless_binary_png,
                 ),
             )
             process.start()

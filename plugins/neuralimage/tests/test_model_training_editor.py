@@ -219,8 +219,9 @@ def test_auxiliary_filter_in_panel_lists_catalog_capable_models(panel):
 
 def test_auxiliary_filter_does_not_enable_selector_without_catalog_architecture(panel):
     # Режим «только распознавание»: архитектура читается из файла, селектор неактивен.
-    # Новый пункт фильтра не должен этого менять (проверка делается синхронизацией
-    # редактора модели — смена режима сама её не вызывает).
+    # Проверяется состояние после синхронизации редактора модели: сама смена режима
+    # (`sync_business_logic_controls`) активность селектора не обновляет. Этот сценарий
+    # здесь НЕ покрыт и осознанно оставлен как пробел — см. docs/quality/test-gaps.md.
     panel.sync_business_logic_controls("recognition_only")
     panel._sync_model_editor()
     assert panel.architecture_selector.isEnabled() is False

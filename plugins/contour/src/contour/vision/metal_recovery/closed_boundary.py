@@ -10,31 +10,21 @@ polarity of the wall tells which of the two neighbouring regions is metal.
 
 from __future__ import annotations
 
-import cv2
 import numpy as np
 
-from ...utils import ensure_binary_mask, ensure_uint8
+from ..._native import backend
+from ...utils import ensure_uint8
 from .gradient_watershed import GradientWatershedConfig
-
-# Structural constants: they describe how an edge is shaped, not how strong it is.
-_WALL_SEAL_PX = 2
-_RIM_BAND_PX = 4
-_MIN_REGION_AREA_PX = 60
 
 
 def boundary_relief_field(smoothed: np.ndarray, *, background_sigma: float) -> np.ndarray:
     """Height of every pixel above the local background: ridges positive, trenches negative."""
-    background = cv2.GaussianBlur(smoothed, (0, 0), max(0.5, float(background_sigma)))
-    return smoothed.astype(np.float32) - background.astype(np.float32)
+    return backend.boundary_relief(smoothed, background_sigma)
 
 
 def seal_edge_walls(ridge: np.ndarray, trench: np.ndarray, *, seal_px: int) -> np.ndarray:
     """Join ridge and trench into continuous walls so that regions stay enclosed."""
-    wall = cv2.bitwise_or(ridge, trench)
-    if seal_px <= 0:
-        return wall
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * seal_px + 1, 2 * seal_px + 1))
-    return cv2.morphologyEx(wall, cv2.MORPH_CLOSE, kernel)
+    return backend.seal_walls(ridge, trench, seal_px)
 
 
 def regions_lined_by_ridges(
@@ -53,21 +43,7 @@ def regions_lined_by_ridges(
     comparison and therefore survives frames where metal and substrate share the
     same grey level.
     """
-    interior = cv2.bitwise_not(wall)
-    count, labels, stats, _centroids = cv2.connectedComponentsWithStats(interior, connectivity=4)
-    if count <= 1:
-        return np.zeros(wall.shape, dtype=np.uint8)
-
-    kernel = cv2.getStructuringElement(
-        cv2.MORPH_ELLIPSE, (2 * rim_band_px + 1, 2 * rim_band_px + 1)
-    )
-    inside = interior > 0
-    ridge_contact = np.bincount(labels[(cv2.dilate(ridge, kernel) > 0) & inside], minlength=count)
-    trench_contact = np.bincount(labels[(cv2.dilate(trench, kernel) > 0) & inside], minlength=count)
-    keep = ridge_contact > trench_contact
-    keep &= stats[:, cv2.CC_STAT_AREA] >= max(1, int(min_region_area))
-    keep[0] = False
-    return np.where(keep[labels], 255, 0).astype(np.uint8)
+    return backend.ridge_regions(wall, ridge, trench, rim_band_px, max(1, int(min_region_area)))
 
 
 def closed_boundary_mask(gray: np.ndarray, config: GradientWatershedConfig) -> np.ndarray:
@@ -76,20 +52,4 @@ def closed_boundary_mask(gray: np.ndarray, config: GradientWatershedConfig) -> n
     if source.ndim != 2 or source.size == 0:
         return np.zeros(source.shape[:2], dtype=np.uint8)
 
-    smoothed = cv2.GaussianBlur(source, (0, 0), max(0.1, float(config.smoothing_sigma)))
-    relief = boundary_relief_field(smoothed, background_sigma=config.boundary_background_sigma)
-    threshold = max(1.0, float(config.boundary_relief))
-    ridge = (relief >= threshold).astype(np.uint8) * 255
-    trench = (relief <= -threshold).astype(np.uint8) * 255
-    if not np.any(ridge):
-        return np.zeros(source.shape[:2], dtype=np.uint8)
-
-    wall = seal_edge_walls(ridge, trench, seal_px=_WALL_SEAL_PX)
-    filled = regions_lined_by_ridges(
-        wall,
-        ridge,
-        trench,
-        rim_band_px=_RIM_BAND_PX,
-        min_region_area=_MIN_REGION_AREA_PX,
-    )
-    return ensure_binary_mask(cv2.bitwise_or(filled, ridge))
+    return backend.closed_boundary(source, config)

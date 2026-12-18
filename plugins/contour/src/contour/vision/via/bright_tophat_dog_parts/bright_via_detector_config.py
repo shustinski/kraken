@@ -1,11 +1,13 @@
 """bright_tophat_dog: bright via detector config."""
+
 from __future__ import annotations
+
 from dataclasses import dataclass, replace
 from typing import Any
 
 from contour.vision.via.bright_tophat_dog_parts.build_isolation_map import _odd_kernel_size
-
 from contour.vision.via.bright_tophat_dog_parts.draw_overlay import _normalize_metal_constraint_mode
+
 
 @dataclass(frozen=True, slots=True)
 class BrightViaDetectorConfig:

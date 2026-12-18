@@ -1,16 +1,14 @@
 """bright_tophat_dog: bright via detection."""
+
 from __future__ import annotations
-from typing import TYPE_CHECKING
+
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
 import numpy as np
-from contour.vision.io_normalize import to_gray_u8
-from ...via_detection.binary_mask import looks_like_binary_mask
 
-from contour.vision.via.bright_tophat_dog_parts.detect_binary_vias import _detect_binary_vias
+from contour._native import backend as _native
 
-from contour.vision.via.bright_tophat_dog_parts.prepare_bright_via_candidates import prepare_bright_via_candidates
-
-from contour.vision.via.bright_tophat_dog_parts.score_bright_via_candidates import score_bright_via_candidates
 
 @dataclass(frozen=True, slots=True)
 class BrightViaDetection:
@@ -34,6 +32,7 @@ class BrightViaDetection:
     status: str = "accepted"
     hard_reason: str = ""
 
+
 @dataclass(slots=True)
 class BrightViaDetectionResult:
     """detections: accepted only (exported / mask). candidates: all after NMS + scoring."""
@@ -41,6 +40,7 @@ class BrightViaDetectionResult:
     detections: list[BrightViaDetection] = field(default_factory=list)
     candidates: list[BrightViaDetection] = field(default_factory=list)
     debug_images: dict[str, np.ndarray] = field(default_factory=dict)
+
 
 @dataclass(slots=True)
 class BrightViaPreparedCandidates:
@@ -62,6 +62,7 @@ class BrightViaPreparedCandidates:
     metal_mode: str
     isolation: tuple[np.ndarray, np.ndarray] | None = None
 
+
 @dataclass(slots=True)
 class _CandidateDebugMaps:
     radial_symmetry: np.ndarray
@@ -76,6 +77,7 @@ class _CandidateDebugMaps:
             line_likeness=np.zeros(shape, dtype=np.uint8),
         )
 
+
 @dataclass(slots=True)
 class _RawStage1:
     center: tuple[float, float]
@@ -87,13 +89,10 @@ class _RawStage1:
     prelim: float
     source: str
 
+
 def detect_bright_vias(image: np.ndarray, config: BrightViaDetectorConfig) -> BrightViaDetectionResult:
-    cfg = config.validated().with_diameter_scaled_kernels()
-    gray = to_gray_u8(image)
-    if looks_like_binary_mask(gray):
-        return _detect_binary_vias(gray, cfg)
-    prepared = prepare_bright_via_candidates(image, cfg)
-    return score_bright_via_candidates(prepared, cfg)
+    return _native.bright_detect(image, config)
+
 
 if TYPE_CHECKING:
     from contour.vision.via.bright_tophat_dog_parts.bright_via_detector_config import BrightViaDetectorConfig

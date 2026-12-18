@@ -1,0 +1,12 @@
+[package]
+name = "contour-backend"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "contour_backend"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "=0.27.2", features = ["extension-module"] }

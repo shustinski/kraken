@@ -1,35 +1,36 @@
 """detector: detect metalization explicit."""
+
 from __future__ import annotations
+
 from typing import TYPE_CHECKING
+
 import cv2
 import numpy as np
-from ....application.preview_cancellation import raise_if_preview_cancelled
-from contour.domain import PolygonData
-from contour.utils import ensure_binary_mask, ensure_uint8
-from contour.vision.metal_recovery.pipeline_stages import axis_gradient_debug_images, build_metal_segmentation_mask_staged
-from contour.vision.metal_recovery.strategy_registry import IMPLEMENTED_NEW_STRATEGIES
 
+from contour._native import backend
+from contour.utils import ensure_binary_mask, ensure_uint8
 from contour.vision.metal_recovery.detector_parts.contour_extraction_settings_metal import (
     MetalDetectionResult,
-    MetalPolygonRecord,
-    _border_touch_points,
-    _passes_trace_geometry,
     _requested_segmentation_strategy,
     _segmentation_config_from_recovery,
 )
-
 from contour.vision.metal_recovery.detector_parts.extract_polygons_per_instance import (
     _extract_polygons_cached,
     _extract_polygons_per_instance,
 )
-
-from contour.vision.metal_recovery.detector_parts.filter_conductors_by_source import _filter_conductors_by_source_contrast
-
+from contour.vision.metal_recovery.detector_parts.filter_conductors_by_source import (
+    _filter_conductors_by_source_contrast,
+)
 from contour.vision.metal_recovery.detector_parts.filter_holes_by_source import _filter_holes_by_source_contrast
-
-from contour.vision.metal_recovery.detector_parts.polygon_interior_median import _renumber_polygons_preserving_parents
-
 from contour.vision.metal_recovery.detector_parts.rasterize_accepted_conductors import _rasterize_accepted_conductors
+from contour.vision.metal_recovery.pipeline_stages import (
+    axis_gradient_debug_images,
+    build_metal_segmentation_mask_staged,
+)
+from contour.vision.metal_recovery.strategy_registry import IMPLEMENTED_NEW_STRATEGIES
+
+from ....application.preview_cancellation import raise_if_preview_cancelled
+
 
 def _detect_metalization_explicit(
     image: np.ndarray,
@@ -74,7 +75,6 @@ def _detect_metalization_explicit(
         strategy_debug_data = {}
     raise_if_preview_cancelled()
 
-    h, w = mask.shape[:2]
     hole_source = source_image
     if hole_source is not None and hole_source.shape[:2] != gray.shape[:2]:
         hole_source = None
@@ -105,47 +105,7 @@ def _detect_metalization_explicit(
         min_rim_area_fraction=config.min_object_rim_area_fraction,
     )
 
-    accepted: list[PolygonData] = []
-    border_mode = str(config.border_mode or "mark").strip().lower()
-
-    for polygon in polygons:
-        if not _passes_trace_geometry(polygon, config):
-            continue
-
-        poly = polygon.clone()
-        if polygon.is_hole:
-            poly.category = "conductor"
-            accepted.append(poly)
-            continue
-
-        touches_border = _border_touch_points(poly.points, width=w, height=h)
-        if border_mode == "ignore" and touches_border:
-            continue
-
-        poly.category = "conductor"
-        if border_mode == "mark" and touches_border:
-            poly.category = "metal_border"
-
-        accepted.append(poly)
-
-    accepted_conductor_ids = {int(polygon.id) for polygon in accepted if not polygon.is_hole}
-    accepted = [
-        polygon
-        for polygon in accepted
-        if not polygon.is_hole
-        or (polygon.parent_id is not None and int(polygon.parent_id) in accepted_conductor_ids)
-    ]
-    _renumber_polygons_preserving_parents(accepted)
-    border = [
-        MetalPolygonRecord(
-            polygon=polygon.clone(),
-            area=float(polygon.area),
-            perimeter=float(polygon.perimeter),
-            border_touch=True,
-        )
-        for polygon in accepted
-        if polygon.category == "metal_border"
-    ]
+    accepted, border = backend.accept_metal(polygons, config, mask.shape[:2])
     accepted_mask = _rasterize_accepted_conductors(accepted, mask.shape[:2])
 
     def build_debug() -> dict[str, np.ndarray]:
@@ -196,6 +156,7 @@ def _detect_metalization_explicit(
         params_snapshot=params_snapshot,
         deferred_debug=build_debug if defer_debug else None,
     )
+
 
 if TYPE_CHECKING:
     from contour.vision.metal_recovery.detector_parts.metal_recovery_config import MetalRecoveryConfig

@@ -1,12 +1,12 @@
 """marker_consolidation: corridor boundary veto."""
+
 from __future__ import annotations
-from typing import TYPE_CHECKING
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
 import numpy as np
-from contour.vision.metal_recovery.conductor_bands import (
-    corridor_has_transverse_separator,
-    evidence_from_consolidation,
-)
+
 
 def _corridor_boundary_veto(
     evidence: ConsolidationEvidence,
@@ -17,16 +17,10 @@ def _corridor_boundary_veto(
     edge_peak: float,
     orientation_aware: bool,
 ) -> bool:
-    if not orientation_aware:
-        return edge_peak >= edge_veto
-    return corridor_has_transverse_separator(
-        evidence_from_consolidation(evidence),
-        source.row,
-        source.col,
-        target.row,
-        target.col,
-        edge_veto=edge_veto,
-    )
+    from contour._native.backend import structural_boundary_veto
+
+    return structural_boundary_veto(evidence, source, target, edge_veto, edge_peak, orientation_aware)
+
 
 @dataclass(frozen=True, slots=True)
 class _CorridorSample:
@@ -37,6 +31,7 @@ class _CorridorSample:
     center_interior: np.ndarray
     edge: np.ndarray
     interior: np.ndarray
+
 
 if TYPE_CHECKING:
     from contour.vision.metal_recovery.marker_consolidation_parts.ridge_link import ConsolidationEvidence, _Endpoint

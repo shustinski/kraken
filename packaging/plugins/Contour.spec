@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 block_cipher = None
 _SPEC_DIR = Path(SPECPATH).resolve()
@@ -25,6 +25,7 @@ binaries += [(str(path), "cv2") for path in sorted(_cv2_dir.glob("cv2*.pyd"))]
 
 datas = collect_data_files("contour") + collect_data_files("kraken_core") + collect_data_files("cv2")
 datas += [
+    (str(PLUGIN / "THIRD_PARTY_NOTICES.md"), "contour"),
     (str(PLUGIN / "resources" / "update_client.json"), "resources"),
     (str(PLUGIN / "resources" / "icons"), "plugins/contour/resources/icons"),
 ]
@@ -34,7 +35,8 @@ a = Analysis(
     pathex=[str(PLUGIN / "src"), str(ROOT / "src")],
     binaries=binaries,
     datas=datas,
-    hiddenimports=["contour", "cv2"],
+    hiddenimports=["contour", "contour._native.backend", "contour._native.multi_separator", "contour._native.cif_loader", "cv2"]
+        + collect_submodules("contour.vision"),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

@@ -27,6 +27,9 @@ editing, and export from microscope imagery and similar grayscale inputs.
 - Windows 10 or newer (for the installer build). The widget itself is
   cross-platform but only Windows is CI-tested.
 - Python 3.14 for development.
+- A stable Rust toolchain with Cargo and the platform linker for source builds.
+  The Windows build uses x64 MSVC and the Windows SDK. End users of a
+  prebuilt wheel or installer do not need a compiler.
 - Optional: Inno Setup 6+ (`iscc` on `PATH`, or installed under
   `Program Files\Inno Setup 7`).
 
@@ -102,6 +105,20 @@ paths outside staging, and SHA-256 mismatches are rejected.
 [`examples/contour_integration.py`](examples/contour_integration.py).
 
 ## Development
+
+The native implementation lives in `rust/src`. Python loads the required
+`contour._native.backend` extension. The wheel builds this library and the
+existing C++ extensions together. To rebuild Rust alone, close local Contour
+processes using the extension, then run these commands from the workspace root.
+
+```powershell
+.venv/Scripts/python plugins/contour/scripts/build_rust.py
+cargo test --locked --manifest-path plugins/contour/rust/Cargo.toml
+```
+
+Keep `rust/Cargo.lock` and the offline kit in sync. The kit supplies a local
+compiler and both Cargo dependency trees. See [the native backend guide](rust/README.md)
+for worker ownership, the test harness and release checks.
 
 Run the quality gates:
 

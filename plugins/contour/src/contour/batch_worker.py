@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 from kraken_core.asset_source import AssetDownloadProfile
 
+from ._native.backend import run_chunk
 from .application.processing import (
     BatchFrameTiming,
     BatchImageMetadata,
@@ -94,8 +95,6 @@ def process_batch_chunk(
     configure_worker_runtime()
     worker_pid = os.getpid()
     wall_started = perf_counter()
-    busy_ms = 0.0
-    metadata: list[BatchImageMetadata] = []
 
     process = _current_process()
     cpu_before = _cpu_times(process)
@@ -111,51 +110,50 @@ def process_batch_chunk(
     profiler = cProfile.Profile() if request.profile_functions else None
     if profiler is not None:
         profiler.enable()
-    for image_path in request.image_paths:
-        if cancel_event is not None and cancel_event.is_set():
-            break
-        frame_started = perf_counter()
-        try:
-            result, timing = process_image_path_timed(
-                image_path=image_path,
-                pipeline_config=request.pipeline_config,
-                contour_settings=contour_settings,
-                output_directory=request.output_directory,
-                save_options=save_options,
-                display_settings=display_settings,
-                pipeline=pipeline,
-                image_loader=image_loader,
-            )
-            metadata.append(
-                BatchImageMetadata(
-                    image_path=image_path,
-                    polygon_count=len(result.polygons),
-                    saved_files=dict(result.saved_files),
-                    timing=timing,
-                    worker_pid=worker_pid,
-                )
-            )
-        except Exception as exc:
-            elapsed = (perf_counter() - frame_started) * 1000.0
-            metadata.append(
-                BatchImageMetadata(
-                    image_path=image_path,
-                    polygon_count=0,
-                    timing=BatchFrameTiming(total_frame_ms=elapsed),
-                    worker_pid=worker_pid,
-                    error=str(exc),
-                )
-            )
-        finally:
-            busy_ms += (perf_counter() - frame_started) * 1000.0
-            _increment_batch_progress(progress_counter, progress_lock)
+
+    def process_frame(image_path: str) -> BatchImageMetadata:
+        result, timing = process_image_path_timed(
+            image_path=image_path,
+            pipeline_config=request.pipeline_config,
+            contour_settings=contour_settings,
+            output_directory=request.output_directory,
+            save_options=save_options,
+            display_settings=display_settings,
+            pipeline=pipeline,
+            image_loader=image_loader,
+        )
+        return BatchImageMetadata(
+            image_path=image_path,
+            polygon_count=len(result.polygons),
+            saved_files=dict(result.saved_files),
+            timing=timing,
+            worker_pid=worker_pid,
+        )
+
+    def failed_frame(image_path: str, error: str, elapsed: float) -> BatchImageMetadata:
+        return BatchImageMetadata(
+            image_path=image_path,
+            polygon_count=0,
+            timing=BatchFrameTiming(total_frame_ms=elapsed),
+            worker_pid=worker_pid,
+            error=error,
+        )
+
+    metadata, busy_ms = run_chunk(
+        request.image_paths,
+        process_frame,
+        failed_frame,
+        cancel_event,
+        lambda: _increment_batch_progress(progress_counter, progress_lock),
+    )
 
     if profiler is not None:
         profiler.disable()
         function_stats = [
             (key, calls, primitive_calls, own_seconds, cumulative_seconds)
-            for key, (calls, primitive_calls, own_seconds, cumulative_seconds, _callers)
-            in pstats.Stats(profiler).stats.items()
+            for key, (calls, primitive_calls, own_seconds, cumulative_seconds, _callers) in vars(
+                pstats.Stats(profiler)
+            )["stats"].items()
         ]
     else:
         function_stats = []

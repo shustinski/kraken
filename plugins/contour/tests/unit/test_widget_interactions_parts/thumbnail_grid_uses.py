@@ -1,12 +1,22 @@
 """test_widget_interactions: test thumbnail grid uses."""
+
 from __future__ import annotations
+
 import os
 import tempfile
+
 import cv2
 import numpy as np
+from PyQt6.QtCore import QThreadPool
 
 
 class ThumbnailGridUsesMixin:
+    def _wait_for_grid_readers(self) -> None:
+        # Loading the grid also queues neighbor/prefetch reads. Windows cannot
+        # remove the temporary input directory while those files are open.
+        for pool in self.widget.findChildren(QThreadPool):
+            self.assertTrue(pool.waitForDone(5000))
+
     def test_thumbnail_grid_uses_display_frames_per_row(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             paths: list[str] = []
@@ -35,6 +45,7 @@ class ThumbnailGridUsesMixin:
             self.assertEqual(len(set(first_row_y)), 1)
             fifth_rect = self.widget.thumbnail_grid.visualItemRect(self.widget.thumbnail_grid.item(4))
             self.assertGreater(fifth_rect.y(), first_row_y[0])
+            self._wait_for_grid_readers()
 
     def test_thumbnail_grid_applies_frame_overlap(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -64,3 +75,4 @@ class ThumbnailGridUsesMixin:
             self.assertEqual(
                 self.widget.thumbnail_grid.visualItemRect(self.widget.thumbnail_grid.item(4)).y(), 48 - overlap_y
             )
+            self._wait_for_grid_readers()

@@ -5,9 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-import numpy as np
-
-from ..domain import PolygonData, compute_polygon_metrics, integer_points
+from .._native import backend
+from ..domain import PolygonData
 from .contour_extraction import SemContourConfig, SemContourExtractor
 from .io_normalize import make_image_ref, to_gray_u8
 from .schemas import (
@@ -99,10 +98,7 @@ def _run_sem_via_detection(
     if mode in (VIA_SEARCH_MODE_TEMPLATE, VIA_SEARCH_MODE_HYBRID):
         tcfg = template_config_from_settings(legacy_settings)
         template_result = detect_vias_template(gray, tcfg)
-        template_hits = [
-            _detection_to_hit(d, "template", fixed_output_diameters)
-            for d in template_result.accepted
-        ]
+        template_hits = [_detection_to_hit(d, "template", fixed_output_diameters) for d in template_result.accepted]
         template_log = f"template: n_templates={len(tcfg.templates)} min_corr={tcfg.min_correlation:.3f}"
         if mode == VIA_SEARCH_MODE_TEMPLATE:
             return ViaDetectionOutput(
@@ -121,9 +117,7 @@ def _run_sem_via_detection(
 
         hcfg = heuristic_config_from_settings(legacy_settings)
         heuristic_result = detect_vias_heuristic(gray, hcfg)
-        heuristic_hits = [
-            _detection_to_hit(d, "heuristic", fixed_output_diameters) for d in heuristic_result.accepted
-        ]
+        heuristic_hits = [_detection_to_hit(d, "heuristic", fixed_output_diameters) for d in heuristic_result.accepted]
         hits = _dedupe_via_hits([*template_hits, *heuristic_hits])
         return ViaDetectionOutput(
             image=image_ref,
@@ -216,60 +210,15 @@ def _run_sem_via_detection(
 
 
 def contour_output_to_polygons(output: ContourExtractionOutput, *, category: str = "conductor") -> list[PolygonData]:
-    polygons: list[PolygonData] = []
-    for index, component in enumerate(output.components, start=1):
-        points = integer_points(list(component.points))
-        area, perimeter, bbox = compute_polygon_metrics(points)
-        polygons.append(
-            PolygonData(
-                id=index,
-                points=points,
-                is_hole=bool(component.is_hole),
-                parent_id=component.parent_id,
-                category=category,
-                shape_hint=_shape_hint(output.output_kind),
-                area=area,
-                perimeter=perimeter,
-                bbox=bbox,
-            )
-        )
-    return polygons
+    return backend.output_polygons(output.components, _shape_hint(output.output_kind), category)
 
 
 def _dedupe_via_hits(hits: list[ViaHit]) -> list[ViaHit]:
-    kept: list[ViaHit] = []
-    for hit in sorted(hits, key=lambda item: float(item.score), reverse=True):
-        distance = max(float(hit.width), float(hit.height)) + 2.0
-        if any(
-            (hit.center_x - other.center_x) ** 2 + (hit.center_y - other.center_y) ** 2
-            <= max(distance, max(float(other.width), float(other.height)) + 2.0) ** 2
-            for other in kept
-        ):
-            continue
-        kept.append(hit)
-    return kept
+    return backend.merge_hits(hits)
 
 
 def via_output_to_polygons(output: ViaDetectionOutput) -> list[PolygonData]:
-    polygons: list[PolygonData] = []
-    for index, hit in enumerate(output.hits, start=1):
-        points = integer_points(_via_hit_points(hit, output.output_kind))
-        area, perimeter, bbox = compute_polygon_metrics(points)
-        polygons.append(
-            PolygonData(
-                id=index,
-                points=points,
-                is_hole=False,
-                parent_id=None,
-                category="via",
-                shape_hint=_shape_hint(output.output_kind),
-                area=area,
-                perimeter=perimeter,
-                bbox=bbox,
-                recognition_score=max(0.0, min(100.0, float(hit.score))),
-            )
-        )
-    return polygons
+    return backend.output_polygons(output.hits, _shape_hint(output.output_kind), None)
 
 
 def components_to_mask_components(output: ContourExtractionOutput) -> list[HierarchicalComponent]:
@@ -296,30 +245,3 @@ def _shape_hint(kind: OutputShapeKind) -> str:
     if kind is OutputShapeKind.ROTATED_BOX:
         return "rbox"
     return "polygon"
-
-
-def _via_hit_points(hit: ViaHit, kind: OutputShapeKind) -> list[tuple[float, float]]:
-    if kind is OutputShapeKind.POLYGON:
-        return _ellipse_points(hit.center_x, hit.center_y, hit.width * 0.5, hit.height * 0.5, vertices=20)
-    x_coord, y_coord, width, height = hit.to_axis_aligned_box()
-    left = float(x_coord)
-    top = float(y_coord)
-    right = float(x_coord + width)
-    bottom = float(y_coord + height)
-    return [(left, top), (right, top), (right, bottom), (left, bottom)]
-
-
-def _ellipse_points(
-    center_x: float,
-    center_y: float,
-    radius_x: float,
-    radius_y: float,
-    *,
-    vertices: int,
-) -> list[tuple[float, float]]:
-    count = max(8, int(vertices))
-    result: list[tuple[float, float]] = []
-    for index in range(count):
-        angle = 2.0 * np.pi * float(index) / float(count)
-        result.append((float(center_x + np.cos(angle) * radius_x), float(center_y + np.sin(angle) * radius_y)))
-    return result

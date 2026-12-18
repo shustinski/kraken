@@ -1,1 +1,1 @@
-"""Native classical-segmentation backends built with the Contour package."""
+"""Native Contour computation and the bundled external codecs and solvers."""

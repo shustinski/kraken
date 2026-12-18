@@ -35,6 +35,17 @@ dependencies = [
     "shapely>=2.1",
 ]
 
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "setup.py" },
+    { file = "scripts/build_rust.py" },
+    { file = "rust/Cargo.toml" },
+    { file = "rust/Cargo.lock" },
+    { file = "rust/src/**/*.rs" },
+    { file = "third_party/**/*" },
+]
+
 [tool.uv.sources]
 kraken = { workspace = true }
 

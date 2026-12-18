@@ -6,10 +6,10 @@ from math import ceil
 from pathlib import Path
 from threading import RLock
 
-import cv2
 import numpy as np
 from PyQt6.QtCore import QRectF
 
+from .._native import backend
 from ..utils import load_image_color
 
 # Площадь пересечения в px², ниже которой кадры считаются равными при автосмене текущего.
@@ -48,9 +48,7 @@ def dominant_follow_candidate(
         if area <= 0.0:
             continue
         intersection_center = intersection.center()
-        distance_sq = (intersection_center.x() - center.x()) ** 2 + (
-            intersection_center.y() - center.y()
-        ) ** 2
+        distance_sq = (intersection_center.x() - center.x()) ** 2 + (intersection_center.y() - center.y()) ** 2
         if area > best_area + area_epsilon or (
             abs(area - best_area) <= area_epsilon and distance_sq < best_distance_sq
         ):
@@ -226,7 +224,7 @@ class PyramidFrameStore:
             frame = (
                 source
                 if width == source_width and height == source_height
-                else cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA)
+                else backend.pyramid_resize(source, (width, height))
             )
         self._cache_frame(cache_key, frame)
         return frame
@@ -266,59 +264,18 @@ class PyramidFrameStore:
             return frame
         scale = max_size / float(longest)
         target_size = (max(1, round(width * scale)), max(1, round(height * scale)))
-        return cv2.resize(frame, target_size, interpolation=cv2.INTER_AREA)
+        return backend.pyramid_resize(frame, target_size)
 
 
 def _normalize_image_array(array: np.ndarray) -> np.ndarray:
-    image = np.asarray(array)
-    if image.ndim == 2:
-        pass
-    elif image.ndim == 3 and image.shape[-1] in (1, 3, 4):
-        if image.shape[-1] == 1:
-            image = image[..., 0]
-    elif image.ndim == 3 and image.shape[0] in (1, 3, 4):
-        image = np.moveaxis(image, 0, -1)
-        if image.shape[-1] == 1:
-            image = image[..., 0]
-    else:
-        image = np.squeeze(image)
-        if image.ndim > 3:
-            image = image.reshape(image.shape[-3:])
-    if image.dtype == np.uint8:
-        return np.ascontiguousarray(image)
-    if np.issubdtype(image.dtype, np.floating):
-        finite = image[np.isfinite(image)]
-        if finite.size and float(finite.max()) <= 1.0 and float(finite.min()) >= 0.0:
-            image = image * 255.0
-        image = np.nan_to_num(image, nan=0.0, posinf=255.0, neginf=0.0)
-    image = np.clip(image, 0, 255).astype(np.uint8, copy=False)
-    return np.ascontiguousarray(image)
+    return backend.display_array(array)
 
 
 def _load_source_image(path: Path) -> np.ndarray:
-    image = load_image_color(path)
-    if image.ndim == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
-    elif image.ndim == 3 and image.shape[2] == 4:
-        image = cv2.cvtColor(image, cv2.COLOR_BGRA2RGB)
-    elif image.ndim == 3:
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-    image = _normalize_image_array(image)
-    if image.ndim == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
-    return np.ascontiguousarray(image[..., :3], dtype=np.uint8)
+    return backend.display_rgb(load_image_color(path))
 
 
-def _pyramid_lod_shapes(width: int, height: int, *, max_lods: int = 8, min_dimension: int = 64) -> list[tuple[int, int]]:
-    shapes: list[tuple[int, int]] = []
-    lod_width = max(1, int(width))
-    lod_height = max(1, int(height))
-    while True:
-        shapes.append((lod_width, lod_height))
-        if len(shapes) >= max_lods:
-            break
-        if len(shapes) >= 2 and lod_width <= min_dimension and lod_height <= min_dimension:
-            break
-        lod_width = max(1, lod_width // 2)
-        lod_height = max(1, lod_height // 2)
-    return shapes
+def _pyramid_lod_shapes(
+    width: int, height: int, *, max_lods: int = 8, min_dimension: int = 64
+) -> list[tuple[int, int]]:
+    return backend.pyramid_sizes(width, height, max_lods, min_dimension)

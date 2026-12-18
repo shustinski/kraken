@@ -23,12 +23,21 @@ def run(job_manifest, result_manifest, staging_root):
     from functools import partial
     from multiprocessing import get_context
 
+    from contour._native.backend import process_inputs
+    from contour.batch_processor import (
+        _available_memory_bytes,
+        limit_worker_native_threads,
+        memory_limited_worker_count,
+    )
+
     parameters = session.manifest.parameters
     pipeline_config = parameters.get("pipeline_config", {})
     settings_data = parameters.get("contour_settings", {})
     if not isinstance(pipeline_config, dict) or not isinstance(settings_data, dict):
         raise ValueError("Contour processing parameters must be objects")
     workers = min(len(session.input_paths), int(os.environ.get("KRAKEN_COMPUTE_WORKERS", "1")))
+    if workers > 1:
+        workers = memory_limited_worker_count(workers, available_bytes=_available_memory_bytes())
     # Send each worker just its own immutable input binding.
     frames = (
         (
@@ -44,12 +53,11 @@ def run(job_manifest, result_manifest, staging_root):
         _vectorize, pipeline=pipeline_config, settings=settings_data, output_directory=session.output_directory
     )
     if workers > 1:
+        limit_worker_native_threads()
         with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as executor:
-            for _ in executor.map(process, frames, buffersize=workers):
-                pass
+            process_inputs(frames, workers, process, executor)
     else:
-        for frame in frames:
-            process(frame)
+        process_inputs(frames, 1, process, None)
     return session.write_result()
 
 

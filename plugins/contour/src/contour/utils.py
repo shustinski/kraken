@@ -9,6 +9,7 @@ from typing import BinaryIO
 import cv2
 import numpy as np
 
+from ._native.backend import binary_mask, normalize_u8
 from .application.processing import DisplaySettings
 from .domain import PolygonData
 from .i18n import tr
@@ -44,18 +45,7 @@ def ensure_directory(path: str | Path) -> Path:
 
 
 def ensure_uint8(image: np.ndarray) -> np.ndarray:
-    if image.dtype == np.uint8:
-        return image
-    if image.dtype == np.bool_:
-        return image.astype(np.uint8) * 255
-    data = image.astype(np.float32)
-    data = np.nan_to_num(data, copy=False)
-    min_value = float(np.min(data)) if data.size else 0.0
-    max_value = float(np.max(data)) if data.size else 0.0
-    if max_value <= min_value:
-        return np.zeros_like(data, dtype=np.uint8)
-    normalized = (data - min_value) / (max_value - min_value)
-    return np.clip(normalized * 255.0, 0, 255).astype(np.uint8)
+    return normalize_u8(image)
 
 
 def _imread_unicode_safe(path: str | Path | BinaryIO, flags: int) -> np.ndarray | None:
@@ -151,21 +141,7 @@ def load_image_color(path: str | Path | BinaryIO) -> np.ndarray:
 
 
 def ensure_binary_mask(image: np.ndarray) -> np.ndarray:
-    gray = ensure_uint8(image)
-    if gray.ndim == 3 and gray.shape[2] == 4:
-        gray = cv2.cvtColor(gray, cv2.COLOR_BGRA2GRAY)
-    elif gray.ndim == 3:
-        gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
-    if gray.size == 0:
-        return np.where(gray > 0, 255, 0).astype(np.uint8)
-    if gray.ndim == 2:
-        histogram = cv2.calcHist([gray], [0], None, [256], [0, 256])
-        if np.count_nonzero(histogram) <= 2:
-            return cv2.compare(gray, 0, cv2.CMP_GT)
-    elif np.unique(gray).size <= 2:
-        return np.where(gray > 0, 255, 0).astype(np.uint8)
-    _, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-    return mask
+    return binary_mask(ensure_uint8(image))
 
 
 def cv_to_qimage(image: np.ndarray | None):

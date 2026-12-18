@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
+from threading import Lock
 from time import perf_counter
 
 import cv2
 import numpy as np
+
+from contour._native import backend
 
 from ...application.preview_cancellation import raise_if_preview_cancelled
 from ...utils import ensure_binary_mask, ensure_uint8
@@ -25,14 +28,13 @@ from .segmentation import (
     is_seeded_segmentation_strategy,
     normalize_metal_adaptive_method,
     normalize_metal_segmentation_strategy,
-    otsu_segmentation_mask,
 )
 from .strategy_contracts import StrategyUnavailableError
 from .strategy_registry import IMPLEMENTED_NEW_STRATEGIES, normalize_strategy_parameters, strategy_spec
 
 
 def image_signature(gray: np.ndarray) -> str:
-    digest = hashlib.sha1(np.ascontiguousarray(gray).tobytes()).hexdigest()
+    digest = hashlib.sha1(memoryview(np.ascontiguousarray(gray))).hexdigest()
     return f"{int(gray.shape[0])}x{int(gray.shape[1])}:{digest}"
 
 
@@ -43,10 +45,9 @@ class _SegmentationStageCache:
     requested_strategy: str | None = None
     structural_variant: str | None = None
     extra_debug: dict[str, np.ndarray] | None = None
+    raw_instance_labels: np.ndarray | None = None
     instance_labels: np.ndarray | None = None
-    watershed_key: (
-        tuple[float, float, float, int, int, int, float, float, int, int, int, float, float] | None
-    ) = None
+    watershed_key: tuple[float, float, float, int, int, int, float, float, int, int, int, float, float] | None = None
     adaptive_key: tuple[int, float, str] | None = None
     strategy: str | None = None
     gray: np.ndarray | None = None
@@ -65,23 +66,29 @@ class _SegmentationStageCache:
 # evict the previous one, recomputing the raw segmentation on every switch.
 _SegmentationCacheKey = tuple[str, str]
 _SEGMENTATION_CACHE: dict[_SegmentationCacheKey, _SegmentationStageCache] = {}
+_CACHE_LOCK = Lock()
 _SEGMENTATION_CACHE_MAX_ITEMS = 16
 _SEGMENTATION_CACHE_MAX_BYTES = 256 * 1024 * 1024
 
 
 def clear_metal_segmentation_cache() -> None:
-    _SEGMENTATION_CACHE.clear()
+    with _CACHE_LOCK:
+        _SEGMENTATION_CACHE.clear()
 
 
 def _store_cache_entry(key: _SegmentationCacheKey, entry: _SegmentationStageCache) -> None:
-    _SEGMENTATION_CACHE.pop(key, None)
-    while len(_SEGMENTATION_CACHE) >= _SEGMENTATION_CACHE_MAX_ITEMS:
-        oldest = next(iter(_SEGMENTATION_CACHE))
-        _SEGMENTATION_CACHE.pop(oldest, None)
-    _SEGMENTATION_CACHE[key] = entry
-    while len(_SEGMENTATION_CACHE) > 1 and _segmentation_cache_bytes() > _SEGMENTATION_CACHE_MAX_BYTES:
-        oldest = next(iter(_SEGMENTATION_CACHE))
-        _SEGMENTATION_CACHE.pop(oldest, None)
+    with _CACHE_LOCK:
+        current = _SEGMENTATION_CACHE.pop(key, None)
+        if current is not None:
+            # Keep the cache entry identity stable for existing observers.
+            for field in fields(entry):
+                setattr(current, field.name, getattr(entry, field.name))
+        _SEGMENTATION_CACHE[key] = current if current is not None else replace(entry)
+        while _SEGMENTATION_CACHE and (
+            len(_SEGMENTATION_CACHE) > _SEGMENTATION_CACHE_MAX_ITEMS
+            or _segmentation_cache_bytes() > _SEGMENTATION_CACHE_MAX_BYTES
+        ):
+            _SEGMENTATION_CACHE.pop(next(iter(_SEGMENTATION_CACHE)))
 
 
 def _cached_gray_for_signature(image_sig: str) -> np.ndarray | None:
@@ -102,6 +109,9 @@ def _segmentation_cache_bytes() -> int:
             entry.contrast_filtered,
             entry.after_topology,
             entry.mask,
+            entry.raw_instance_labels,
+            entry.instance_labels,
+            *(entry.extra_debug or {}).values(),
         ):
             if array is not None and id(array) not in seen:
                 seen.add(id(array))
@@ -124,14 +134,7 @@ def _invalidate_contrast(entry: _SegmentationStageCache) -> None:
 
 
 def _adaptive_block_size(gray: np.ndarray, requested: int) -> int:
-    shortest = max(3, min(gray.shape[:2]))
-    if requested <= 0:
-        block_size = min(63, max(15, (shortest // 16) | 1))
-    else:
-        block_size = max(3, int(requested) | 1)
-    if block_size >= shortest:
-        block_size = max(3, (shortest - 1) | 1)
-    return int(block_size)
+    return backend.adaptive_window(gray.shape[:2], requested)
 
 
 def _adaptive_segmentation_mask(
@@ -142,23 +145,11 @@ def _adaptive_segmentation_mask(
     c: float = 0.0,
     method: str = "gaussian",
 ) -> np.ndarray:
+    from contour._native import backend
+
     window = _adaptive_block_size(gray, block_size)
-    mode = cv2.THRESH_BINARY_INV if dark_foreground else cv2.THRESH_BINARY
-    adaptive_method = (
-        cv2.ADAPTIVE_THRESH_MEAN_C
-        if normalize_metal_adaptive_method(method) == "mean"
-        else cv2.ADAPTIVE_THRESH_GAUSSIAN_C
-    )
-    return ensure_binary_mask(
-        cv2.adaptiveThreshold(
-            gray,
-            255,
-            adaptive_method,
-            mode,
-            window,
-            float(c),
-        )
-    )
+    normalized = normalize_metal_adaptive_method(method)
+    return backend.adaptive_segmentation_mask(gray, dark_foreground, window, float(c), normalized)
 
 
 def render_gradient_field_bgr(gradient_x: np.ndarray, gradient_y: np.ndarray) -> np.ndarray:
@@ -185,23 +176,14 @@ def _filter_instance_labels_by_area(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Drop small instance IDs without merging neighbouring labels."""
 
-    if labels.size == 0 or not np.any(labels > 0):
-        empty = np.zeros(labels.shape, dtype=np.uint8)
-        return labels.astype(np.int32, copy=False), empty
-    max_id = int(labels.max())
-    areas = np.bincount(np.clip(labels, 0, None).ravel(), minlength=max_id + 1)
-    keep = areas >= max(1, int(min_area))
-    keep[0] = False
-    filtered = np.where(keep[np.clip(labels, 0, None)], labels, 0).astype(np.int32)
-    mask = np.where(filtered > 0, 255, 0).astype(np.uint8)
-    return filtered, mask
+    return backend.filter_instances(labels, min_area)
 
 
 def axis_gradient_debug_images(gray: np.ndarray) -> dict[str, np.ndarray]:
     """Sobel ∂I/∂x, ∂I/∂y and vector-field preview for debug overlay."""
     source = ensure_uint8(gray)
     if source.ndim != 2 or source.size == 0:
-        height, width = (source.shape[:2] if source.ndim >= 2 else (0, 0))
+        height, width = source.shape[:2] if source.ndim >= 2 else (0, 0)
         empty = np.zeros((height, width), dtype=np.uint8)
         empty_f32 = np.zeros((height, width), dtype=np.float32)
         empty_field = np.zeros((height, width, 3), dtype=np.uint8)
@@ -225,21 +207,7 @@ def axis_gradient_debug_images(gray: np.ndarray) -> dict[str, np.ndarray]:
 
 def _segmentation_quality(gray: np.ndarray, mask: np.ndarray) -> float:
     """Prefer connected, edge-aligned masks without near-empty/full flooding."""
-    binary = (mask > 0).astype(np.uint8)
-    fill = float(binary.mean())
-    if fill <= 0.002 or fill >= 0.998:
-        return -1_000.0
-    count, _labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
-    areas = stats[1:, cv2.CC_STAT_AREA] if count > 1 else np.empty(0, dtype=np.int32)
-    tiny_fraction = float(np.count_nonzero(areas < 12)) / max(1, len(areas))
-    largest_share = float(areas.max()) / max(1.0, float(areas.sum())) if len(areas) else 0.0
-    boundary = cv2.morphologyEx(binary, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 0
-    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
-    gradient = cv2.magnitude(gx, gy)
-    edge_agreement = float(gradient[boundary].mean()) / (float(gradient.mean()) + 1e-6) if boundary.any() else 0.0
-    fill_penalty = max(0.0, abs(fill - 0.35) - 0.30) * 4.0
-    return edge_agreement + 0.35 * largest_share - 0.55 * tiny_fraction - fill_penalty
+    return backend.segmentation_quality(gray, mask)
 
 
 def _watershed_cache_key(
@@ -278,35 +246,10 @@ def _segment(
             watershed_config or GradientWatershedConfig(),
         )
         return mask, SemPolarity.BRIGHT_FOREGROUND, strategy
-    strategies = ("legacy_otsu", "local_adaptive") if strategy == "auto" else (strategy,)
-    candidates: list[tuple[float, np.ndarray, SemPolarity, str]] = []
-    for candidate_strategy in strategies:
-        polarities = (
-            (
-                (False, SemPolarity.BRIGHT_FOREGROUND),
-                (True, SemPolarity.DARK_FOREGROUND),
-            )
-            if strategy == "auto"
-            else ((False, SemPolarity.BRIGHT_FOREGROUND),)
-        )
-        for dark_foreground, polarity in polarities:
-            if candidate_strategy == "local_adaptive":
-                mask = _adaptive_segmentation_mask(
-                    gray,
-                    dark_foreground=dark_foreground,
-                    block_size=adaptive_block_size,
-                    c=adaptive_c,
-                    method=adaptive_method,
-                )
-            else:
-                mask = otsu_segmentation_mask(
-                    gray,
-                    otsu_offset=0.0,
-                    dark_foreground=dark_foreground,
-                )
-            candidates.append((_segmentation_quality(gray, mask), mask, polarity, candidate_strategy))
-    _score, selected_mask, selected_polarity, selected_strategy = max(candidates, key=lambda item: item[0])
-    return selected_mask, selected_polarity, selected_strategy
+    mask, dark, selected = backend.segment_intensity(
+        gray, strategy, adaptive_block_size, adaptive_c, normalize_metal_adaptive_method(adaptive_method) == "mean"
+    )
+    return mask, SemPolarity.DARK_FOREGROUND if dark else SemPolarity.BRIGHT_FOREGROUND, selected
 
 
 def _apply_minimum_contrast(
@@ -317,25 +260,9 @@ def _apply_minimum_contrast(
     min_contrast: float,
 ) -> np.ndarray:
     """Build pixel candidates from the requested source-to-background contrast."""
-    threshold = max(1.0, min(255.0, float(min_contrast)))
-    mask = ensure_binary_mask(raw_mask)
-    foreground = mask > 0
-    background_values = gray[~foreground]
-    if background_values.size == 0:
-        return np.zeros_like(mask)
-    background = float(np.median(background_values))
-    levels = np.arange(256, dtype=np.float32)
-    # A small blur stabilizes weak, textured conductors.  Keep the stronger of
-    # the source and smoothed responses so thin high-contrast traces are not
-    # weakened by smoothing.
-    smoothed = cv2.GaussianBlur(gray, (9, 9), 0)
-    if polarity == SemPolarity.DARK_FOREGROUND:
-        response = cv2.min(gray, smoothed)
-        contrast = background - levels
-    else:
-        response = cv2.max(gray, smoothed)
-        contrast = levels - background
-    return cv2.LUT(response, (contrast >= threshold).astype(np.uint8) * 255)
+    return backend.minimum_contrast(
+        gray, ensure_binary_mask(raw_mask), polarity == SemPolarity.DARK_FOREGROUND, min_contrast
+    )
 
 
 def _retain_seeded_contrast_components(
@@ -345,20 +272,9 @@ def _retain_seeded_contrast_components(
     min_seed_pixels: int = 3,
 ) -> np.ndarray:
     """Keep weak-contrast regions connected to a reliable segmentation seed."""
-    candidate = ensure_binary_mask(contrast_mask)
-    component_count, labels = cv2.connectedComponents(
-        candidate,
-        connectivity=8,
+    return backend.seeded_components(
+        ensure_binary_mask(contrast_mask), ensure_binary_mask(raw_mask), max(1, int(min_seed_pixels))
     )
-    if component_count <= 1:
-        return candidate
-    seed_counts = np.bincount(
-        labels[ensure_binary_mask(raw_mask) != 0],
-        minlength=component_count,
-    )
-    keep = seed_counts >= max(1, int(min_seed_pixels))
-    keep[0] = False
-    return (keep.astype(np.uint8) * 255)[labels]
 
 
 def build_metal_segmentation_mask_staged(
@@ -441,15 +357,16 @@ def build_metal_segmentation_mask_staged(
 
     sig = image_signature(g0)
     cache_key = (sig, requested_strategy)
-    entry = _SEGMENTATION_CACHE.get(cache_key)
-    if entry is None or entry.image_sig != sig:
-        shared_gray = _cached_gray_for_signature(sig)
-        entry = _SegmentationStageCache(
-            image_sig=sig,
-            gray=shared_gray if shared_gray is not None else g0.copy(),
+    # Copy only the lightweight stage record. Calculations run outside
+    # the lock and share immutable arrays until a stage is replaced.
+    with _CACHE_LOCK:
+        cached = _SEGMENTATION_CACHE.get(cache_key)
+        entry = (
+            replace(cached)
+            if cached is not None
+            else _SegmentationStageCache(image_sig=sig, gray=_cached_gray_for_signature(sig))
         )
-        _store_cache_entry(cache_key, entry)
-    elif entry.gray is None:
+    if entry.gray is None:
         entry.gray = g0.copy()
 
     watershed_config = gradient_watershed_config_from_object(config)
@@ -503,6 +420,7 @@ def build_metal_segmentation_mask_staged(
         entry.strategy = selected_strategy
         entry.raw_segmentation = raw
         entry.extra_debug = extra_debug
+        entry.raw_instance_labels = instance_labels
         entry.instance_labels = instance_labels
         _invalidate_contrast(entry)
 
@@ -541,10 +459,10 @@ def build_metal_segmentation_mask_staged(
         if (
             requested_strategy == "structural_watershed"
             and structural_variant in INSTANCE_IDENTITY_VARIANTS
-            and entry.instance_labels is not None
+            and entry.raw_instance_labels is not None
         ):
             filtered_labels, after_topo = _filter_instance_labels_by_area(
-                entry.instance_labels,
+                entry.raw_instance_labels,
                 int(config.min_component_area),
             )
             entry.instance_labels = filtered_labels
@@ -568,6 +486,8 @@ def build_metal_segmentation_mask_staged(
     assert entry.after_topology is not None
     assert entry.mask is not None
     assert entry.polarity is not None
+
+    _store_cache_entry(cache_key, entry)
 
     # Capture the stage arrays now: a later call may replace them on the entry.
     stage_gray = entry.gray

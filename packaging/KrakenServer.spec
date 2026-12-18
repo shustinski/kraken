@@ -15,10 +15,11 @@ common_hidden = (
     + collect_submodules("sqlalchemy.dialects.postgresql")
     + collect_submodules("psycopg")
     + collect_submodules("alembic")
-    + ["contour.resources"]
+    + ["contour.resources", "contour._native.backend"]
 )
 common_datas = copy_metadata("kraken") + [("../migrations", "migrations")] + collect_data_files("kraken_core") + collect_data_files("kraken_manager") + collect_data_files("kraken_admin")
 common_datas += collect_data_files("contour", includes=["resources/ui_texts_*.json"])
+common_datas += [("../plugins/contour/THIRD_PARTY_NOTICES.md", "contour")]
 # Keep the reachable headless Contour CIF codec for native vector stitching.
 worker_packages = ["torch", "torchvision", "timm", "tensorflow", "jax", "jaxlib",
                    "cv2", "matplotlib", "pandas", "sklearn",

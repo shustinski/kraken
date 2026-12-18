@@ -1,7 +1,12 @@
 """test_widget_interactions: test auto tune preserves."""
+
 from __future__ import annotations
+
 from unittest.mock import MagicMock, patch
+
 import numpy as np
+from test_widget_interactions_parts.oversampled_rectangle_polygon import _rectangle_polygon
+
 import contour.widget_parts.processing_mixin as processing_mixin_module
 from contour.application.processing import (
     BatchImageResult,
@@ -9,14 +14,14 @@ from contour.application.processing import (
 )
 from contour.domain import PolygonData
 
-from test_widget_interactions_parts.oversampled_rectangle_polygon import _rectangle_polygon
-
 
 class AutoTunePreservesMixin:
     def test_image_recognition_profile_finishes_after_result_is_applied(self) -> None:
-        self.widget.recognition_mode_combo.setCurrentIndex(
-            self.widget.recognition_mode_combo.findData("conductors")
-        )
+        self.widget.recognition_mode_combo.setCurrentIndex(self.widget.recognition_mode_combo.findData("conductors"))
+        # Apply the mode change before starting the explicitly driven request.
+        # A late 120 ms debounce must not queue a second profile during this test.
+        self.widget._extraction_settings_debounce.stop()
+        self.widget._flush_extraction_settings_changed()
         request = self.widget._build_preview_request()
         assert request is not None
         polygon = _rectangle_polygon(4, 4, 20, 20)
@@ -43,15 +48,44 @@ class AutoTunePreservesMixin:
             self._app.processEvents()
 
         self.assertIsNone(self.widget._image_recognition_profile)
-        output = "\n".join(
-            str(message)
-            for call in console_output.call_args_list
-            for message in call.args
-        )
+        output = "\n".join(str(message) for call in console_output.call_args_list for message in call.args)
         self.assertIn("[contour image recognition profiling] started", output)
         self.assertIn("status=displayed", output)
         self.assertIn("polygons=1", output)
         self.assertIn("[contour image recognition profiling stats]", output)
+
+    def test_display_callback_cannot_finish_a_newer_profile(self) -> None:
+        self.widget.recognition_mode_combo.setCurrentIndex(self.widget.recognition_mode_combo.findData("conductors"))
+        self.widget._extraction_settings_debounce.stop()
+        self.widget._flush_extraction_settings_changed()
+        request = self.widget._build_preview_request()
+        assert request is not None
+        with (
+            patch.object(processing_mixin_module, "image_recognition_profiling_enabled", return_value=True),
+            patch.object(processing_mixin_module, "write_profile_report"),
+        ):
+            self.widget._start_image_recognition_profile(request)
+            self.widget._image_recognition_profile.preview_request_id = 7
+            self.widget._preview_running_request_id = 7
+            self.widget._on_preview_processing_result(
+                7,
+                BatchImageResult(
+                    image_path="sample.png",
+                    source_image=np.zeros((32, 32), dtype=np.uint8),
+                    preprocessed_image=np.zeros((32, 32), dtype=np.uint8),
+                    pipeline_config=self.widget.get_pipeline(),
+                    mask_image=np.zeros((32, 32), dtype=np.uint8),
+                    polygons=[_rectangle_polygon(4, 4, 20, 20)],
+                ),
+            )
+            self.widget._start_image_recognition_profile(request)
+            newer = self.widget._image_recognition_profile
+            try:
+                self._app.processEvents()
+                self.assertIsNotNone(newer)
+                self.assertIs(self.widget._image_recognition_profile, newer)
+            finally:
+                self.widget._finish_image_recognition_profile("cancelled")
 
     def test_via_search_range_and_output_size_have_separate_controls(self) -> None:
         self.assertFalse(hasattr(self.widget, "via_fixed_diameters_edit"))

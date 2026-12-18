@@ -239,6 +239,8 @@ try {
         }
 
         if (-not $InstallerOnly) {
+            Write-Step "Building locked Contour Rust backend"
+            Invoke-ContourUvRun -Uv $Uv -ProjectPath $ProjectPath -Command @("python", (Join-Path $PluginRoot "scripts/build_rust.py"))
             if (-not $SkipTests) {
                 Write-Step "Running full test suite"
                 Invoke-ContourUvRun -Uv $Uv -ProjectPath $ProjectPath -Command @(

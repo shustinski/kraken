@@ -8,14 +8,10 @@ geometry as polygons or boxes through the shared ``vision.schemas`` dataclasses.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
-import cv2
-import numpy as np
-
-from ...contour_extractor import estimate_effective_polygon_width_px
-from ...domain import integer_points
+from ..._native import backend
 from ..io_normalize import make_image_ref, to_gray_u8
 from ..preprocessing import NoiseLevel, PreprocessConfig
 from ..schemas import (
@@ -149,106 +145,19 @@ class SemContourExtractor:
         image_shape: tuple[int, ...],
         seg: FilledMaskResult,
     ) -> list[HierarchicalComponent]:
-        del seg
-        image_height, image_width = int(image_shape[0]), int(image_shape[1])
-        area_by_id = {component.id: float(component.area) for component in components}
-        kept: list[HierarchicalComponent] = []
-        for component in components:
-            if not self.config.preserve_hierarchy and component.is_hole:
-                continue
-            if component.area < self.config.min_area:
-                continue
-            if self.config.max_area is not None and component.area > self.config.max_area:
-                continue
-            perimeter = _perimeter(component.points)
-            if perimeter < self.config.min_perimeter:
-                continue
-            if self.config.max_perimeter is not None and perimeter > self.config.max_perimeter:
-                continue
-            x_coord, y_coord, width, height = component.bbox_xywh
-            if width < self.config.min_bbox_width or height < self.config.min_bbox_height:
-                continue
-            if self.config.max_bbox_width is not None and width > self.config.max_bbox_width:
-                continue
-            if self.config.max_bbox_height is not None and height > self.config.max_bbox_height:
-                continue
-            aspect = float(width) / float(max(1, height))
-            if aspect < self.config.min_aspect_ratio:
-                continue
-            if self.config.max_aspect_ratio is not None and aspect > self.config.max_aspect_ratio:
-                continue
-            if self.config.exclude_border_touching and (
-                x_coord <= 0 or y_coord <= 0 or x_coord + width >= image_width or y_coord + height >= image_height
-            ):
-                continue
-            if component.depth < self.config.min_hierarchy_depth:
-                continue
-            if self.config.max_hierarchy_depth is not None and component.depth > self.config.max_hierarchy_depth:
-                continue
-            if component.is_hole and component.area < self.config.min_inner_hole_area:
-                continue
-            if self.config.max_hole_area_ratio is not None and component.is_hole and component.parent_id is not None:
-                parent_area = area_by_id.get(component.parent_id, 0.0)
-                if parent_area > 0.0 and component.area / parent_area > self.config.max_hole_area_ratio:
-                    continue
-            if self.config.min_polygon_width_px > 0.0 and len(component.points) >= 3:
-                zero = np.zeros((image_height, image_width), dtype=np.uint8)
-                ctr = np.array(
-                    [[round(p[0]), round(p[1])] for p in component.points],
-                    dtype=np.int32,
-                ).reshape(-1, 1, 2)
-                cv2.fillPoly(zero, [ctr], 255)
-                w_est, _ = estimate_effective_polygon_width_px(zero, ctr)
-                if w_est < float(self.config.min_polygon_width_px):
-                    continue
-            kept.append(replace(component, score=1.0, source_strategy="sem_filled_mask"))
-        return kept
+        return backend.sem_select(components, image_shape[:2], self.config, seg.mask)
 
     @staticmethod
     def _component_as_box(component: HierarchicalComponent) -> HierarchicalComponent:
-        x_coord, y_coord, width, height = component.bbox_xywh
-        points = _box_points(x_coord, y_coord, width, height)
-        return replace(
-            component,
-            is_hole=False,
-            parent_id=None,
-            depth=0,
-            points=points,
-            area=float(width * height),
-            source_strategy=f"{component.source_strategy}:box",
-        )
+        return backend.sem_box(component, False, RotatedBox)
 
     @staticmethod
     def _component_as_rotated_box(component: HierarchicalComponent) -> HierarchicalComponent:
-        if len(component.points) < 3:
-            return SemContourExtractor._component_as_box(component)
-        arr = np.array(component.points, dtype=np.float32).reshape(-1, 1, 2)
-        (cx, cy), (width, height), angle = cv2.minAreaRect(arr)
-        box = cv2.boxPoints(((cx, cy), (width, height), angle))
-        points = integer_points([(float(x), float(y)) for x, y in box])
-        left, top, bbox_width, bbox_height = cv2.boundingRect(box.astype(np.float32))
-        return replace(
-            component,
-            is_hole=False,
-            parent_id=None,
-            depth=0,
-            points=points,
-            area=float(max(1.0, width) * max(1.0, height)),
-            bbox_xywh=(left, top, bbox_width, bbox_height),
-            rotated_box=RotatedBox(float(cx), float(cy), float(width), float(height), float(angle)),
-            source_strategy=f"{component.source_strategy}:rbox",
-        )
+        return backend.sem_box(component, True, RotatedBox)
 
     @staticmethod
     def _remap_parent_ids(components: list[HierarchicalComponent]) -> list[HierarchicalComponent]:
-        old_to_new: dict[int, int] = {}
-        remapped: list[HierarchicalComponent] = []
-        for new_id, component in enumerate(components, start=1):
-            old_to_new[component.id] = new_id
-        for new_id, component in enumerate(components, start=1):
-            parent_id = old_to_new.get(component.parent_id) if component.parent_id is not None else None
-            remapped.append(replace(component, id=new_id, parent_id=parent_id))
-        return remapped
+        return backend.sem_remap(components)
 
 
 def _output_kind_from_text(value: Any) -> OutputShapeKind:
@@ -284,13 +193,7 @@ def _none_if_zero(value: Any, caster: type[float] | type[int]) -> Any | None:
 
 
 def _perimeter(points: list[tuple[float, float]]) -> float:
-    if len(points) < 2:
-        return 0.0
-    accum = 0.0
-    for index, point in enumerate(points):
-        next_point = points[(index + 1) % len(points)]
-        accum += float(np.hypot(next_point[0] - point[0], next_point[1] - point[1]))
-    return accum
+    return backend.sem_perimeter(points)
 
 
 def _box_points(x_coord: int, y_coord: int, width: int, height: int) -> list[tuple[float, float]]:

@@ -276,7 +276,7 @@ try {
     # Состав исходников = содержимое коммита для перечисленных путей,
     # без артефактов прогонов тестов и компиляции (они не являются исходниками).
     $keepRootFiles = @("pyproject.toml", "uv.lock", ".python-version", "README.md")
-    $keepDirectories = @("src/", "plugins/contour/", "plugins/neuralimage/")
+    $keepDirectories = @("src/", "plugins/contour/", "plugins/neuralimage/", "packaging/plugins/")
     $excludePattern = '(/|^)\.test_runtime(/|$)|(/|^)\.tmp-tests(/|$)|\.pyc$|\.pyd$'
     $excludedDirectories = @(".test_runtime", ".tmp-tests", "*.pyc", "*.pyd")
 
@@ -449,6 +449,20 @@ try {
         Write-Host ("  {0,-7} {1,-28} {2}" -f $definition.Role, $file.Name, $version)
     }
 
+    . (Join-Path $PSScriptRoot "ContourRust.ps1")
+    $rustRoot = Get-KrakenRustRoot $ToolchainSource
+    if (-not $rustRoot) {
+        $rustRoot = (& rustc --print sysroot).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "Cannot locate the Rust compiler sysroot." }
+    }
+    Copy-KrakenRustCompiler $rustRoot (Join-Path $toolchainDirectory "rust")
+    $rustVersion = (& (Join-Path $rustRoot "bin/rustc.exe") --version).Trim()
+    $toolchainManifestEntries += [ordered]@{ role = "rust"; path = "rust"; version = $rustVersion }
+    $cargoVendor = Join-Path $dependencyDirectory "cargo/vendor"
+    New-Item -ItemType Directory -Force -Path $cargoVendor | Out-Null
+    $manifest = Join-Path $sourceDirectory "plugins/contour/rust/Cargo.toml"
+    Invoke-Checked "cargo" @("vendor", "--locked", "--manifest-path", $manifest, $cargoVendor) "Contour Cargo vendor" | Out-Null
+
     Write-Utf8Text -Path $toolchainManifestPath -Content ([ordered]@{
         formatVersion = 1
         productCode = $ProductCode
@@ -474,7 +488,7 @@ try {
 
     Write-Step "7/8 Средства сборки и документы"
     foreach ($helper in @("Install-BuildEnvironment.ps1", "Build-Products.ps1",
-            "check_build_environment.py")) {
+            "check_build_environment.py", "ContourRust.ps1")) {
         $helperSource = Join-Path $PSScriptRoot $helper
         if (-not (Test-Path -LiteralPath $helperSource -PathType Leaf)) {
             throw "Средство сборки не найдено: $helperSource"

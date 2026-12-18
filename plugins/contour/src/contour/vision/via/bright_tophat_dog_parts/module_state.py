@@ -1,4 +1,5 @@
 """bright_tophat_dog: module state."""
+
 from __future__ import annotations
 
 # BGR for overlay: green = accepted, yellow = soft, red = hard

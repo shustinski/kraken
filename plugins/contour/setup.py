@@ -1,14 +1,26 @@
 """Native extension build for Contour's pinned third-party backends."""
 
 from pathlib import Path
+from runpy import run_path
 
 from pybind11.setup_helpers import Pybind11Extension, build_ext
-from setuptools import setup
+from setuptools import Extension, setup
 
 ROOT = Path(__file__).resolve().parent
 LIBOPENCIF_DIR = ROOT / "third_party" / "libopencif"
 
+
+class ContourBuildExt(build_ext):
+    def build_extension(self, ext: Extension) -> None:
+        if ext.name == "contour._native.backend":
+            build_backend = run_path(str(ROOT / "scripts" / "build_rust.py"))["build_backend"]
+            build_backend(Path(self.get_ext_fullpath(ext.name)).resolve())
+        else:
+            super().build_extension(ext)
+
+
 ext_modules = [
+    Extension("contour._native.backend", sources=[]),
     Pybind11Extension(
         "contour._native.multi_separator",
         ["third_party/multi_separator/src/multi_separator.cxx"],
@@ -33,5 +45,5 @@ if (LIBOPENCIF_DIR / "libopencif.cc").exists():
 
 setup(
     ext_modules=ext_modules,
-    cmdclass={"build_ext": build_ext},
+    cmdclass={"build_ext": ContourBuildExt},
 )

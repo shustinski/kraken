@@ -290,6 +290,9 @@ if (Test-Path -LiteralPath $environment) {
     Remove-Item -LiteralPath $environment -Recurse -Force
 }
 
+. (Join-Path $PSScriptRoot "ContourRust.ps1")
+Install-KrakenRust -Kit $BuildRoot -SourceRoot $SourceRoot
+
 $env:UV_PYTHON_DOWNLOADS = "never"
 $env:UV_OFFLINE = "1"
 Invoke-Checked $uv @("venv", $environment, "--python", "3.14") "Создание окружения"

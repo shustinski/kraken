@@ -35,9 +35,9 @@ def integer_point(point: Point) -> tuple[int, int]:
 
 def integer_points(points: Sequence[Point]) -> list[Point]:
     """Return fresh integer coordinates in the mutable domain point-list format."""
-    if _points_are_integer(points):
-        return [(int(x_coord), int(y_coord)) for x_coord, y_coord in points]
-    return [integer_point(point) for point in points]
+    from contour._native.backend import integer_points as native_integer_points
+
+    return native_integer_points(points)
 
 
 _REASON_UNSET = object()
@@ -144,9 +144,7 @@ class PolygonData:
             area=float(self.area),
             perimeter=float(self.perimeter),
             bbox=(int(self.bbox[0]), int(self.bbox[1]), int(self.bbox[2]), int(self.bbox[3])),
-            recognition_score=(
-                None if self.recognition_score is None else float(self.recognition_score)
-            ),
+            recognition_score=(None if self.recognition_score is None else float(self.recognition_score)),
             reject_reason=str(self.reject_reason),
             cif_paint_ring=list(self.cif_paint_ring),
             _points_normalized=True,
@@ -166,13 +164,17 @@ class PolygonData:
             "area": float(self.area),
             "perimeter": float(self.perimeter),
             "bbox": [int(value) for value in self.bbox],
+            **({"recognition_score": float(self.recognition_score)} if self.recognition_score is not None else {}),
+            **({"reject_reason": self.reject_reason} if str(self.reject_reason).strip() else {}),
             **(
-                {"recognition_score": float(self.recognition_score)}
-                if self.recognition_score is not None
+                {
+                    "cif_paint_ring": [
+                        [integer_coord(x_coord), integer_coord(y_coord)] for x_coord, y_coord in self.cif_paint_ring
+                    ]
+                }
+                if self.cif_paint_ring
                 else {}
             ),
-            **({"reject_reason": self.reject_reason} if str(self.reject_reason).strip() else {}),
-            **({"cif_paint_ring": [[integer_coord(x_coord), integer_coord(y_coord)] for x_coord, y_coord in self.cif_paint_ring]} if self.cif_paint_ring else {}),
         }
 
     @classmethod
@@ -193,9 +195,7 @@ class PolygonData:
             perimeter=float(payload.get("perimeter", 0.0)),
             bbox=bbox,
             recognition_score=(
-                float(payload["recognition_score"])
-                if payload.get("recognition_score") is not None
-                else None
+                float(payload["recognition_score"]) if payload.get("recognition_score") is not None else None
             ),
             reject_reason=str(payload.get("reject_reason", "") or ""),
             cif_paint_ring=integer_points(

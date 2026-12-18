@@ -1,32 +1,21 @@
 """serializers: cif paint mask ring."""
-from __future__ import annotations
-import os
-import numpy as np
-from contour.domain import PolygonData, integer_points
-from ..domain.polygon_ring import collapse_redundant_polyline_vertices
 
+from __future__ import annotations
+
+import os
+
+import numpy as np
+
+from contour._native import backend
+from contour.domain import PolygonData, integer_points
 from contour.serializers_parts.boundary_vertices_by_distance import _dedupe_closed_points
 
-def _remove_out_and_back_spikes(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """Drop zero-area spikes ``A -> B -> A`` that leftover CIF bridges often leave behind."""
+from ..domain.polygon_ring import collapse_redundant_polyline_vertices
 
-    if len(points) < 3:
-        return list(points)
-    open_points = _dedupe_closed_points(points)
-    stack: list[tuple[float, float]] = []
-    for point in open_points:
-        if len(stack) >= 2 and stack[-2] == point:
-            stack.pop()
-            continue
-        stack.append(point)
-    # Closing the ring can also leave a wrap-around spike: last -> first -> second.
-    while len(stack) >= 3 and stack[-1] == stack[1]:
-        stack.pop(0)
-        stack.pop()
-    while len(stack) >= 3 and stack[0] == stack[-2]:
-        stack.pop()
-        stack.pop(0)
-    return stack if len(stack) >= 3 else list(points)
+
+def _remove_out_and_back_spikes(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    return backend.cif_spikes(points)
+
 
 def _collapse_recovered_outline(ring: list[tuple[float, float]]) -> list[tuple[float, float]]:
     """Drop leftover keyhole bridges, out-and-back spikes, and collinear stubs."""
@@ -34,6 +23,7 @@ def _collapse_recovered_outline(ring: list[tuple[float, float]]) -> list[tuple[f
     cleaned = _remove_out_and_back_spikes(ring)
     collapsed = collapse_redundant_polyline_vertices(cleaned, closed=True, min_vertices=3)
     return collapsed if len(collapsed) >= 3 else cleaned if len(cleaned) >= 3 else ring
+
 
 def _cif_paint_mask_from_ring(
     ring: list[tuple[float, float]],
@@ -66,11 +56,16 @@ def _cif_paint_mask_from_ring(
         painter.fillPath(path, QBrush(QColor(255, 255, 255)))
     finally:
         painter.end()
-    mask = np.frombuffer(
-        bytes(image.constBits().asarray(image.sizeInBytes())),
-        dtype=np.uint8,
-    ).reshape((height, image.bytesPerLine()))[:, :width].copy()
+    mask = (
+        np.frombuffer(
+            bytes(image.constBits().asarray(image.sizeInBytes())),
+            dtype=np.uint8,
+        )
+        .reshape((height, image.bytesPerLine()))[:, :width]
+        .copy()
+    )
     return mask, left, top
+
 
 def _stamp_cif_paint_ring_on_mask(
     mask: np.ndarray,
@@ -105,6 +100,7 @@ def _stamp_cif_paint_ring_on_mask(
         return
     target[painted] = int(value)
 
+
 def _polygon_uses_authored_cif_paint_ring(polygon: PolygonData) -> bool:
     """True when display must use the authored CIF ring with WindingFill (keyhole split)."""
 
@@ -112,10 +108,12 @@ def _polygon_uses_authored_cif_paint_ring(polygon: PolygonData) -> bool:
         return False
     return integer_points(polygon.cif_paint_ring) != integer_points(polygon.points)
 
+
 def _ensure_cif_paint_rings(polygons: list[PolygonData]) -> None:
     """No-op; authored rings are attached during keyhole recovery only."""
 
     del polygons
+
 
 def _render_cif_klayout_layer_mask(
     image_size: tuple[int, int],
@@ -132,6 +130,7 @@ def _render_cif_klayout_layer_mask(
         _stamp_cif_paint_ring_on_mask(mask, ring, (0, 0), value=255)
     return mask
 
+
 def _legacy_cut_hole_recovery_enabled() -> bool:
     return str(os.environ.get("CONTOUR_CIF_RECOVER_LEGACY_CUT_HOLES", "")).strip().lower() in {
         "1",
@@ -139,6 +138,7 @@ def _legacy_cut_hole_recovery_enabled() -> bool:
         "yes",
         "on",
     }
+
 
 def _nested_outer_punch_on_load_enabled() -> bool:
     """Opt-in only: punch nested outers after CIF load.
@@ -155,6 +155,7 @@ def _nested_outer_punch_on_load_enabled() -> bool:
         "yes",
         "on",
     }
+
 
 def _ring_coords_from_shapely(coords) -> list[tuple[float, float]]:
     points = [(float(x_coord), float(y_coord)) for x_coord, y_coord in list(coords)[:-1]]

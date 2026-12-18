@@ -28,15 +28,21 @@ $cache = Join-Path $TransferPath 'uv-cache'
 function Invoke-Uv {
     param([string[]]$UvArgs, [string]$Venv, [switch]$Offline)
     $savedCache = $env:UV_CACHE_DIR
+    $savedCargoHome = $env:CARGO_HOME
+    $savedCargoOffline = $env:CARGO_NET_OFFLINE
     $savedVenv = $env:UV_PROJECT_ENVIRONMENT
     $savedOffline = $env:UV_OFFLINE
     try {
         $env:UV_CACHE_DIR = $cache
+        $env:CARGO_HOME = Join-Path $TransferPath 'cargo-cache'
+        $env:CARGO_NET_OFFLINE = if ($Offline) { 'true' } else { 'false' }
         $env:UV_PROJECT_ENVIRONMENT = $Venv
         if ($Offline) { $env:UV_OFFLINE = '1' } else { Remove-Item Env:UV_OFFLINE -ErrorAction SilentlyContinue }
         & uv @UvArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } finally {
+        $env:CARGO_HOME = $savedCargoHome
+        $env:CARGO_NET_OFFLINE = $savedCargoOffline
         if ($null -eq $savedCache) { Remove-Item Env:UV_CACHE_DIR -ErrorAction SilentlyContinue } else { $env:UV_CACHE_DIR = $savedCache }
         if ($null -eq $savedVenv) { Remove-Item Env:UV_PROJECT_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:UV_PROJECT_ENVIRONMENT = $savedVenv }
         if ($null -eq $savedOffline) { Remove-Item Env:UV_OFFLINE -ErrorAction SilentlyContinue } else { $env:UV_OFFLINE = $savedOffline }

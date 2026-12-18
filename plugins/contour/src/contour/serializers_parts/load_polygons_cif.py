@@ -1,4 +1,5 @@
 """serializers: load polygons cif."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -20,7 +21,8 @@ from contour.serializers_parts.recover_cut_hole_topology import _recover_cut_hol
 
 def _load_polygons_cif_via_klayout(
     cif_path: Path,
-    *, text: str | None = None,
+    *,
+    text: str | None = None,
 ) -> tuple[str | None, tuple[int, int] | None, list[PolygonData]] | None:
     from ..infrastructure.cif_klayout_reader import klayout_cif_reader_enabled, load_cif_primitives_klayout
 
@@ -29,6 +31,7 @@ def _load_polygons_cif_via_klayout(
 
     parsed = load_cif_primitives_klayout(cif_path, text=text)
     return _cif_primitives_to_polygons(cif_path, parsed.primitives)
+
 
 def _load_polygons_cif_via_opencif(
     cif_path: Path,
@@ -50,11 +53,13 @@ def _load_polygons_cif_via_opencif(
 
     return _cif_primitives_to_polygons(cif_path, parsed.primitives)
 
+
 def load_polygons_cif(path: str | Path) -> tuple[str | None, tuple[int, int] | None, list[PolygonData]]:
     from contour.serializers_parts.cif_box_polygon import (
         _cif_cutout_display_requested,
         _read_cif_text,
     )
+
     cif_path = Path(path)
     cache_key = _cif_parse_cache_key(cif_path)
     if cache_key is not None:
@@ -93,7 +98,9 @@ def load_polygons_cif(path: str | Path) -> tuple[str | None, tuple[int, int] | N
     return image_name, image_size, polygons
 
 
-def load_polygons_cif_text(text: str, *, name: str = "vector.cif") -> tuple[str | None, tuple[int, int] | None, list[PolygonData]]:
+def load_polygons_cif_text(
+    text: str, *, name: str = "vector.cif"
+) -> tuple[str | None, tuple[int, int] | None, list[PolygonData]]:
     """Parse CIF from text without reading the file system.
 
     Used when CIF labels are streamed over HTTP and parsed straight into the
@@ -119,65 +126,10 @@ def load_polygons_cif_text(text: str, *, name: str = "vector.cif") -> tuple[str 
     return image_name, image_size, polygons
 
 
-def _polygons_from_cif_text(text: str, *, cif_path: Path) -> tuple[str | None, tuple[int, int] | None, list[PolygonData]]:
-    """Parse the simple CIF text commands (``R``/``S``/``B``/``P``) without backends."""
+def _polygons_from_cif_text(
+    text: str, *, cif_path: Path
+) -> tuple[str | None, tuple[int, int] | None, list[PolygonData]]:
+    """Read the legacy line-based CIF dialect with the native decoder."""
+    from contour._native import backend
 
-    from contour.serializers_parts.cif_box_polygon import (
-        _cif_box_to_polygon,
-        _cif_polygon_points_to_polygon,
-        _extract_parenthesized_tokens,
-        _parse_cif_int,
-    )
-
-    image_name = None
-    image_size = None
-    polygons: list[PolygonData] = []
-
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith("( R "):
-            tokens = _extract_parenthesized_tokens(stripped)
-            if len(tokens) >= 2 and tokens[0] == "R":
-                image_name = tokens[1]
-            continue
-        if stripped.startswith("( S "):
-            tokens = _extract_parenthesized_tokens(stripped)
-            if len(tokens) >= 3 and tokens[0] == "S":
-                image_size = (_parse_cif_int(tokens[1]), _parse_cif_int(tokens[2]))
-            continue
-        if stripped.startswith("B "):
-            if image_size is None:
-                raise ValueError(tr("cif_size_header_missing", path=cif_path))
-            payload = stripped[2:].rstrip(";").split()
-            if len(payload) != 4:
-                continue
-            polygons.append(
-                _cif_box_to_polygon(
-                    _parse_cif_int(payload[0]),
-                    _parse_cif_int(payload[1]),
-                    _parse_cif_int(payload[2]),
-                    _parse_cif_int(payload[3]),
-                    image_size,
-                    len(polygons) + 1,
-                )
-            )
-            continue
-        if not stripped.startswith("P "):
-            continue
-        if image_size is None:
-            raise ValueError(tr("cif_size_header_missing", path=cif_path))
-
-        payload = stripped[2:].rstrip(";").split()
-        if len(payload) < 6 or len(payload) % 2 != 0:
-            continue
-
-        raw_points = [
-            (_parse_cif_int(payload[index]), _parse_cif_int(payload[index + 1])) for index in range(0, len(payload), 2)
-        ]
-        polygon = _cif_polygon_points_to_polygon(raw_points, image_size, len(polygons) + 1)
-        if polygon is not None:
-            polygons.append(polygon)
-
-    return image_name, image_size, polygons
+    return backend.cif_simple_records(text, PolygonData, tr("cif_size_header_missing", path=cif_path))

@@ -4,9 +4,8 @@ import contextlib
 import logging
 import multiprocessing as mp
 import os
-from collections import deque
 from collections.abc import Callable, Iterable
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from queue import Empty
 from time import perf_counter
@@ -17,6 +16,7 @@ import numpy as np
 from kraken_core.asset_source import AssetDownloadProfile
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
+from ._native.backend import chunk_ranges, schedule
 from .application.processing import (
     BatchFrameTiming,
     BatchImageMetadata,
@@ -63,6 +63,8 @@ def limit_worker_native_threads() -> None:
     """
     for name in _WORKER_NATIVE_THREAD_VARS:
         os.environ.setdefault(name, "1")
+
+
 # Headroom left for the UI process, the multiprocessing manager and the OS.
 _DEFAULT_MEMORY_RESERVE_MB = 2048
 
@@ -200,6 +202,7 @@ class BatchRecognitionProfile:
             lines.append(f"{int(calls):7d} {own * 1000:9.1f} {cumulative * 1000:13.1f} {filename}:{line}({name})")
         if self.asset_profiles:
             transfers = self.asset_profiles
+
             def server_average(name: str) -> str:
                 values = [value for item in transfers if (value := getattr(item, name)) is not None]
                 return f"{sum(values) / len(values):.1f}" if values else "n/a"
@@ -377,7 +380,7 @@ class BatchQueueRunnable(QRunnable):
             self._stop_forwarded = True
             try:
                 self._cancel_event.set()
-            except (OSError, EOFError):
+            except OSError, EOFError:
                 _LOGGER.warning("Batch workers could not be told to stop; waiting for their chunks", exc_info=True)
         return self._stop_requested
 
@@ -395,8 +398,10 @@ class BatchQueueRunnable(QRunnable):
             if profile_functions
             else None
         )
-        futures: dict[Any, int] = {}
-        chunks = self._build_chunk_requests(profile_functions=profile_functions)
+        chunks = chunk_ranges(total, self.max_workers, self.chunk_size)
+        settings_payload = self.contour_settings.to_dict()
+        save_payload = self.save_options.to_dict()
+        display_payload = self.display_settings.to_dict()
 
         manager = None
         try:
@@ -427,97 +432,89 @@ class BatchQueueRunnable(QRunnable):
                 mp_context=context,
                 initializer=configure_worker_runtime,
             ) as executor:
-                pending_chunks = deque(chunks)
-                while pending_chunks and len(futures) < worker_count:
-                    request = pending_chunks.popleft()
-                    future = executor.submit(
-                        process_batch_chunk,
-                        request,
-                        self._cancel_event,
-                        progress_counter,
-                        progress_lock,
-                    )
-                    futures[future] = request.chunk_id
 
-                stop_deadline: float | None = None
-                while futures:
-                    done, _pending = wait(tuple(futures), timeout=0.05, return_when=FIRST_COMPLETED)
-                    stopping = self._forward_stop()
-                    if stopping and stop_deadline is None:
-                        stop_deadline = perf_counter() + self.stop_grace_seconds
-                    if stopping and not done and stop_deadline is not None and perf_counter() >= stop_deadline:
-                        # Workers had their grace period; frames they still hold
-                        # have no published CIF and are recomputed on Continue.
-                        self.signals.log.emit(_diagnostic_line("batch_workers_terminated", active_chunks=len(futures)))
-                        _terminate_workers(executor)
-                        futures.clear()
-                        break
+                def submit(index: int) -> Future[BatchChunkResult]:
+                    start, end = chunks[index]
+                    request = BatchChunkRequest(
+                        chunk_id=index + 1,
+                        image_paths=tuple(self.image_paths[start:end]),
+                        pipeline_config=self.pipeline_config,
+                        contour_settings=settings_payload,
+                        output_directory=self.output_directory,
+                        save_options=save_payload,
+                        display_settings=display_payload,
+                        image_loader=self.image_loader,
+                        profile_functions=profile_functions,
+                    )
+                    return executor.submit(
+                        process_batch_chunk, request, self._cancel_event, progress_counter, progress_lock
+                    )
+
+                def pulse(active: int, pending: int) -> None:
+                    nonlocal last_emitted_completed, last_progress_emit
                     live_completed = max(completed, int(progress_counter.value))
-                    if live_completed != last_emitted_completed:
+                    now = perf_counter()
+                    changed = live_completed != last_emitted_completed
+                    if changed or now - last_progress_emit >= self.progress_interval_seconds:
                         self.signals.progress.emit(live_completed, total)
                         last_emitted_completed = live_completed
-                        last_progress_emit = perf_counter()
-                    if not done:
-                        now = perf_counter()
-                        if now - last_progress_emit >= self.progress_interval_seconds:
-                            self.signals.progress.emit(live_completed, total)
+                        last_progress_emit = now
+                        if not changed:
                             self.signals.diagnostics.emit(
                                 {
                                     "type": "runtime",
                                     "completed": live_completed,
                                     "total": total,
-                                    "active_chunks": len(futures),
-                                    "queued_chunks": len(pending_chunks),
+                                    "active_chunks": active,
+                                    "queued_chunks": pending,
                                     "throughput_fps": live_completed / max(1e-6, now - started_at),
                                 }
                             )
-                            last_progress_emit = now
-                        if stopping:
-                            for future in futures:
-                                future.cancel()
-                            pending_chunks.clear()
-                        continue
 
-                    for future in done:
-                        chunk_id = futures.pop(future)
-                        try:
-                            chunk_result = future.result()
-                        except Exception as exc:
-                            _LOGGER.exception("Batch chunk %s failed", chunk_id)
-                            self.signals.error.emit("", f"Chunk {chunk_id} failed: {exc}")
-                            chunk_result = BatchChunkResult(chunk_id=chunk_id)
-                        summary.add(chunk_result)
-                        if recognition_profile is not None:
-                            report = recognition_profile.add_chunk(chunk_result)
-                            if report is not None:
-                                self.signals.log.emit(report)
-                                write_profile_report(report)
-                        for item in chunk_result.metadata:
-                            completed += 1
-                            if item.error:
-                                _LOGGER.error("Batch item failed for %s: %s", item.image_path, item.error)
-                                self.signals.error.emit(item.image_path, item.error)
-                            else:
-                                self.signals.result.emit(item)
-                            live_completed = max(completed, int(progress_counter.value))
-                            if live_completed != last_emitted_completed:
-                                self.signals.progress.emit(live_completed, total)
-                                last_emitted_completed = live_completed
-                                last_progress_emit = perf_counter()
-                        if chunk_result.diagnostics is not None:
-                            self.signals.diagnostics.emit(chunk_result.diagnostics)
-                            self.signals.log.emit(_format_chunk_diagnostics(chunk_result.diagnostics))
-                        if not stopping and pending_chunks:
-                            request = pending_chunks.popleft()
-                            next_future = executor.submit(
-                                process_batch_chunk,
-                                request,
-                                self._cancel_event,
-                                progress_counter,
-                                progress_lock,
-                            )
-                            futures[next_future] = request.chunk_id
+                def consume(index: int, future: Future[BatchChunkResult]) -> None:
+                    nonlocal completed, last_emitted_completed, last_progress_emit
+                    try:
+                        chunk_result = future.result()
+                    except Exception as exc:
+                        _LOGGER.exception("Batch chunk %s failed", index + 1)
+                        self.signals.error.emit("", f"Chunk {index + 1} failed: {exc}")
+                        chunk_result = BatchChunkResult(chunk_id=index + 1)
+                    summary.add(chunk_result)
+                    if recognition_profile is not None:
+                        report = recognition_profile.add_chunk(chunk_result)
+                        if report is not None:
+                            self.signals.log.emit(report)
+                            write_profile_report(report)
+                    for item in chunk_result.metadata:
+                        completed += 1
+                        if item.error:
+                            _LOGGER.error("Batch item failed for %s: %s", item.image_path, item.error)
+                            self.signals.error.emit(item.image_path, item.error)
+                        else:
+                            self.signals.result.emit(item)
+                    live_completed = max(completed, int(progress_counter.value))
+                    if live_completed != last_emitted_completed:
+                        self.signals.progress.emit(live_completed, total)
+                        last_emitted_completed = live_completed
+                        last_progress_emit = perf_counter()
+                    if chunk_result.diagnostics is not None:
+                        self.signals.diagnostics.emit(chunk_result.diagnostics)
+                        self.signals.log.emit(_format_chunk_diagnostics(chunk_result.diagnostics))
 
+                def terminate(active: int) -> None:
+                    self.signals.log.emit(_diagnostic_line("batch_workers_terminated", active_chunks=active))
+                    _terminate_workers(executor)
+
+                schedule(
+                    range(len(chunks)),
+                    worker_count,
+                    submit,
+                    consume,
+                    self._forward_stop,
+                    pulse,
+                    terminate,
+                    self.stop_grace_seconds,
+                )
                 executor.shutdown(wait=True, cancel_futures=True)
             self._emit_summary(summary, completed, total, started_at)
         except Exception as exc:
@@ -534,33 +531,6 @@ class BatchQueueRunnable(QRunnable):
                 with contextlib.suppress(Exception):
                     manager.shutdown()
             self.signals.finished.emit()
-
-    def _build_chunk_requests(self, *, profile_functions: bool = False) -> list[BatchChunkRequest]:
-        requests: list[BatchChunkRequest] = []
-        settings_payload = self.contour_settings.to_dict()
-        save_payload = self.save_options.to_dict()
-        display_payload = self.display_settings.to_dict()
-        start = 0
-        while start < len(self.image_paths):
-            # Give the final frames to individual workers. A fixed final chunk
-            # otherwise leaves most processes idle behind one expensive frame.
-            remaining = len(self.image_paths) - start
-            size = 1 if remaining <= self.max_workers * self.chunk_size else self.chunk_size
-            requests.append(
-                BatchChunkRequest(
-                    chunk_id=len(requests) + 1,
-                    image_paths=tuple(self.image_paths[start : start + size]),
-                    pipeline_config=dict(self.pipeline_config),
-                    contour_settings=dict(settings_payload),
-                    output_directory=self.output_directory,
-                    save_options=dict(save_payload),
-                    display_settings=dict(display_payload),
-                    image_loader=self.image_loader,
-                    profile_functions=profile_functions,
-                )
-            )
-            start += size
-        return requests
 
     def _emit_summary(
         self,

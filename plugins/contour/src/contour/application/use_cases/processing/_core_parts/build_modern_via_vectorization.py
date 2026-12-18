@@ -1,9 +1,12 @@
 """_core: build modern via vectorization."""
+
 from __future__ import annotations
+
 import json
-import cv2
+
 import numpy as np
-from contour.utils import ensure_binary_mask
+
+from contour._native import backend
 from contour.application.processing import (
     VIA_SEARCH_MODE_BRIGHT_TOPHAT_DOG,
     VIA_SEARCH_MODE_HYBRID,
@@ -12,13 +15,17 @@ from contour.application.processing import (
     ContourExtractionSettings,
     normalize_via_search_mode,
 )
-
 from contour.application.use_cases.processing._core_parts.module_state import _VIA_DETECTION_CACHE
+
 
 def _build_modern_via_vectorization_mask(
     gray: np.ndarray, settings: ContourExtractionSettings
 ) -> tuple[np.ndarray, list[ContourDebugCandidate]]:
-    from contour.application.use_cases.processing._core_parts.build_via_vectorization_mask import _bounded_cache_set, _make_image_signature
+    from contour.application.use_cases.processing._core_parts.build_via_vectorization_mask import (
+        _bounded_cache_set,
+        _make_image_signature,
+    )
+
     from .....vision.via.bright_tophat_dog import (
         BrightViaDetectorConfig,
         prepare_bright_via_candidates,
@@ -55,7 +62,7 @@ def _build_modern_via_vectorization_mask(
                 image_sig,
                 json.dumps(
                     {
-                        "via_template_images": len(tcfg.templates),
+                        "via_template_images": [_make_image_signature(template) for template in tcfg.templates],
                         "via_template_scale_min": float(tcfg.scale_min),
                         "via_template_scale_max": float(tcfg.scale_max),
                         "via_template_scale_step": float(tcfg.scale_step),
@@ -73,21 +80,7 @@ def _build_modern_via_vectorization_mask(
             template_result = DetectionResult(method=VIA_SEARCH_MODE_TEMPLATE, accepted=[])
         if mode == VIA_SEARCH_MODE_HYBRID:
             heuristic_result = detect_vias_heuristic(gray, heuristic_config_from_settings(settings))
-            combined = sorted(
-                [*template_result.accepted, *heuristic_result.accepted],
-                key=lambda detection: float(detection.score),
-                reverse=True,
-            )
-            accepted: list[ViaDetection] = []
-            for detection in combined:
-                distance = max(detection.bbox[2], detection.bbox[3]) + 2
-                if any(
-                    (detection.x - other.x) ** 2 + (detection.y - other.y) ** 2
-                    <= max(distance, max(other.bbox[2], other.bbox[3]) + 2) ** 2
-                    for other in accepted
-                ):
-                    continue
-                accepted.append(detection)
+            accepted = backend.merge_detections([*template_result.accepted, *heuristic_result.accepted])
             result = DetectionResult(
                 method=VIA_SEARCH_MODE_HYBRID,
                 accepted=accepted,
@@ -167,17 +160,7 @@ def _build_modern_via_vectorization_mask(
         )
     else:
         result = detect_vias_heuristic(gray, heuristic_config_from_settings(settings))
-    mask = np.zeros(gray.shape[:2], dtype=np.uint8)
-    for det in result.accepted:
-        center = (round(det.x), round(det.y))
-        r = det.diameter_estimate * 0.5 if getattr(det, "diameter_estimate", 0) else 0.0
-        if r <= 0.0:
-            _x, _y, bw, bh = det.bbox
-            ax = max(1, int(bw * 0.5))
-            ay = max(1, int(bh * 0.5))
-        else:
-            ax = ay = max(1, round(r))
-        cv2.ellipse(mask, center, (ax, ay), 0.0, 0.0, 360.0, 255, thickness=-1, lineType=cv2.LINE_8)
+    mask = backend.raster_detections(gray.shape[:2], result.accepted)
     debug_candidates = []
     idx = 0
     for det in result.accepted:
@@ -224,4 +207,4 @@ def _build_modern_via_vectorization_mask(
             )
         )
         idx += 1
-    return ensure_binary_mask(mask), debug_candidates
+    return mask, debug_candidates

@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 
+from .._native import backend
 from .schemas import ImageRef
 
 ensure_uint8: Callable[[np.ndarray], np.ndarray] | None
@@ -32,14 +33,7 @@ def load_bgr(path: str | Path) -> np.ndarray:
 
 
 def to_gray_u8(image: Any) -> np.ndarray:
-    import cv2
-
-    data = ensure_uint8(np.asarray(image)) if ensure_uint8 is not None else ensure_uint8_local(image)
-    if data.ndim == 2:
-        return data
-    if data.ndim == 3 and data.shape[2] >= 3:
-        return cv2.cvtColor(data, cv2.COLOR_BGR2GRAY)
-    return data[:, :, 0]
+    return backend.gray_u8(image)
 
 
 def ensure_uint8_local(image: Any) -> np.ndarray:

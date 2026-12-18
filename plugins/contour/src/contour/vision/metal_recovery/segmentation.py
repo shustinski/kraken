@@ -6,10 +6,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-import cv2
 import numpy as np
 
-from ...utils import ensure_binary_mask, ensure_uint8
+from contour._native import backend
+
+from ...utils import ensure_uint8
 from ..schemas import SemPolarity
 
 SEEDED_SEGMENTATION_STRATEGIES = frozenset(
@@ -226,62 +227,23 @@ class MetalSegmentationResult:
 
 
 def otsu_segmentation_mask(gray: np.ndarray, *, otsu_offset: float, dark_foreground: bool) -> np.ndarray:
-    mode = cv2.THRESH_BINARY_INV if dark_foreground else cv2.THRESH_BINARY
-    otsu_t, mask = cv2.threshold(gray, 0, 255, mode + cv2.THRESH_OTSU)
-    if abs(otsu_offset) > 0.05:
-        t = int(max(1, min(254, round(float(otsu_t) + otsu_offset))))
-        _, mask = cv2.threshold(gray, t, 255, mode)
-    return ensure_binary_mask(mask)
+    return backend.otsu_mask(gray, otsu_offset, dark_foreground)
 
 
 def _fill_small_holes(mask: np.ndarray, *, max_area: int) -> np.ndarray:
-    m = (mask > 0).astype(np.uint8) * 255
-    if cv2.countNonZero(m) == 0 or cv2.countNonZero(m) == m.size:
-        return m
-    inv = cv2.bitwise_not(m)
-    h, s = m.shape
-    border = np.zeros((h + 2, s + 2), dtype=np.uint8)
-    inv_copy = inv.copy()
-    cv2.floodFill(inv_copy, border, (0, 0), 255)
-    holes = cv2.subtract(inv, inv_copy)
-    if cv2.countNonZero(holes) == 0:
-        return m
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(holes, connectivity=8)
-    for i in range(1, n):
-        if int(stats[i, cv2.CC_STAT_AREA]) <= max_area:
-            holes[labels == i] = 0
-    return cv2.subtract(m, holes)
+    return backend.repair_mask(mask, 0, max_area, 0)
 
 
 def apply_topology_repair(raw_mask: np.ndarray, config: MetalSegmentationConfig) -> np.ndarray:
-    """Gap bridge (close) → fill small holes → speckle removal (open).
-
-    Gap bridging repairs thresholding artefacts, so it is skipped for the
-    edge-accurate strategies: there the border already sits on the intensity
-    edge and closing would weld back the thin seams that keep neighbouring
-    traces apart.
-    """
-    m = ensure_uint8(raw_mask)
-    borders_are_final = is_seeded_segmentation_strategy(config.segmentation_strategy)
-    close_r = 0 if borders_are_final else max(0, int(config.gap_bridge_px))
-    if close_r > 0:
-        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * close_r + 1, 2 * close_r + 1))
-        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=1)
-    m = _fill_small_holes(m, max_area=int(config.max_hole_fill_area))
-    open_r = max(0, int(config.speckle_removal_px))
-    if open_r > 0:
-        ko = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * open_r + 1, 2 * open_r + 1))
-        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, ko, iterations=1)
-    return ensure_binary_mask(m)
+    """Keep seeded boundaries intact. Closing them would weld adjacent traces."""
+    close = 0 if is_seeded_segmentation_strategy(config.segmentation_strategy) else int(config.gap_bridge_px)
+    return backend.repair_mask(
+        ensure_uint8(raw_mask), close, int(config.max_hole_fill_area), int(config.speckle_removal_px)
+    )
 
 
 def filter_mask_components(mask: np.ndarray, min_area: int) -> np.ndarray:
-    m = (ensure_uint8(mask) > 0).astype(np.uint8) * 255
-    _n, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
-    # One lookup over the label image instead of a full-frame ``labels == i`` pass per component.
-    keep = stats[:, cv2.CC_STAT_AREA] >= min_area
-    keep[0] = False
-    return np.where(keep[labels], 255, 0).astype(np.uint8)
+    return backend.component_area(ensure_uint8(mask), min_area, 0)
 
 
 def build_metal_segmentation_mask(gray: np.ndarray, config: MetalSegmentationConfig) -> MetalSegmentationResult:

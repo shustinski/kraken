@@ -145,7 +145,10 @@ function Write-Utf8NoBom {
 function Copy-ToolchainTree {
     param([string]$Source, [string]$Destination)
 
-    Get-ChildItem -LiteralPath $Source -Force | ForEach-Object {
+    Get-ChildItem -LiteralPath $Source -Force | Where-Object {
+        # Copy the compiler below, never a Cargo home or rustup credentials.
+        $_.Name -ne "rust"
+    } | ForEach-Object {
         $target = Join-Path $Destination $_.Name
         Copy-Item -LiteralPath $_.FullName -Destination $target -Recurse -Force
     }
@@ -279,7 +282,9 @@ try {
     $cacheCargoConfig = Join-Path $cacheCargo "config.toml"
     $cacheCargoLockStamp = Join-Path $cacheCargo "Cargo.lock.sha256"
     $cargoLockPath = Join-Path $repositoryRoot "blob_gateway\\Cargo.lock"
-    $cargoLockHash = (Get-FileHash -LiteralPath $cargoLockPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $contourManifest = Join-Path $repositoryRoot "plugins/contour/rust/Cargo.toml"
+    $contourLock = Join-Path $repositoryRoot "plugins/contour/rust/Cargo.lock"
+    $cargoLockHash = ((Get-FileHash -LiteralPath @($cargoLockPath, $contourLock) -Algorithm SHA256).Hash -join "-").ToLowerInvariant()
     $cargoConfigDirectory = Join-Path $dependencyDirectory "cargo"
     New-Item -ItemType Directory -Path $cacheCargo, $cargoConfigDirectory -Force | Out-Null
     $cargoCacheFresh = (
@@ -295,7 +300,7 @@ try {
             Remove-Item -LiteralPath $cacheCargoVendor -Recurse -Force
         }
         Write-Host "Vendoring Cargo dependencies into cache..."
-        $null = & $cargo.Source vendor --locked --manifest-path (Join-Path $repositoryRoot "blob_gateway\\Cargo.toml") $cacheCargoVendor
+        $null = & $cargo.Source vendor --locked --manifest-path (Join-Path $repositoryRoot "blob_gateway\\Cargo.toml") --sync $contourManifest $cacheCargoVendor
         if ($LASTEXITCODE -ne 0) {
             throw "cargo vendor failed with exit code $LASTEXITCODE"
         }
@@ -339,6 +344,13 @@ try {
     }
     Write-Host "Copying toolchain installers into the kit..."
     Copy-ToolchainTree -Source $toolchainSource -Destination $toolDirectory
+    . (Join-Path $PSScriptRoot "ContourRust.ps1")
+    $sysroot = Get-KrakenRustRoot $toolchainSource
+    if (-not $sysroot) {
+        $sysroot = (& rustc --print sysroot).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "Cannot locate the Rust compiler sysroot." }
+    }
+    Copy-KrakenRustCompiler $sysroot (Join-Path $toolDirectory "rust")
 
     $layoutCerts = Join-Path $toolDirectory "vs-build-tools-layout\\certificates"
     $extraCerts = Join-Path $PSScriptRoot "vs-build-tools-extra-certs"
@@ -353,6 +365,7 @@ try {
     $kitRootScripts = @(
         "README.md",
         "Install-OfflineKit.ps1",
+        "ContourRust.ps1",
         "_lib.ps1",
         "03-Install-Toolchains.ps1",
         "04-Install-Repo.ps1"

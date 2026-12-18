@@ -1,16 +1,11 @@
 """pipeline: register builtin operations."""
+
 from __future__ import annotations
-import cv2
-from ..application.processing import OperationParameterSpec
+
+from contour._native.backend import ImageOperation
 from contour.edge_detection import (
     EDGE_METHOD_CHOICES,
 )
-
-from contour.pipeline_parts.module_state import (
-    _COMBINED_PRESETS,
-    _OPERATIONS,
-)
-
 from contour.pipeline_parts.edge_contour_refined_mask import (
     _adaptive_threshold,
     _brightness,
@@ -22,7 +17,6 @@ from contour.pipeline_parts.edge_contour_refined_mask import (
     _otsu_threshold,
     _threshold,
 )
-
 from contour.pipeline_parts.edge_guided_threshold import (
     _auto_canny,
     _canny,
@@ -35,7 +29,6 @@ from contour.pipeline_parts.edge_guided_threshold import (
     _erode,
     _invert,
     _log_edges,
-    _morph_op,
     _phase_congruency_edges,
     _resize,
     _ridge_edges,
@@ -44,12 +37,14 @@ from contour.pipeline_parts.edge_guided_threshold import (
     _sharpen,
     _structured_edge_operation,
 )
-
+from contour.pipeline_parts.module_state import (
+    _COMBINED_PRESETS,
+    _OPERATIONS,
+)
 from contour.pipeline_parts.operation_descriptor import (
     OperationDescriptor,
     register_operation,
 )
-
 from contour.pipeline_parts.watershed_split import (
     _bilateral,
     _binary_fill_holes,
@@ -60,6 +55,9 @@ from contour.pipeline_parts.watershed_split import (
     _median_blur,
     _watershed_split,
 )
+
+from ..application.processing import OperationParameterSpec
+
 
 def _register_builtin_operations() -> None:
     if _OPERATIONS:
@@ -282,13 +280,13 @@ def _register_builtin_operations() -> None:
             "morph_open",
             "Morphological Open",
             common_kernel_specs,
-            lambda image, params: _morph_op(image, cv2.MORPH_OPEN, params),
+            ImageOperation("morph_open"),
         ),
         OperationDescriptor(
             "morph_close",
             "Morphological Close",
             common_kernel_specs,
-            lambda image, params: _morph_op(image, cv2.MORPH_CLOSE, params),
+            ImageOperation("morph_close"),
         ),
         OperationDescriptor("erode", "Erode", common_kernel_specs, _erode),
         OperationDescriptor("dilate", "Dilate", common_kernel_specs, _dilate),
@@ -296,16 +294,14 @@ def _register_builtin_operations() -> None:
             "gradient",
             "Gradient",
             common_kernel_specs,
-            lambda image, params: _morph_op(image, cv2.MORPH_GRADIENT, params),
+            ImageOperation("gradient"),
         ),
-        OperationDescriptor(
-            "tophat", "TopHat", common_kernel_specs, lambda image, params: _morph_op(image, cv2.MORPH_TOPHAT, params)
-        ),
+        OperationDescriptor("tophat", "TopHat", common_kernel_specs, ImageOperation("tophat")),
         OperationDescriptor(
             "blackhat",
             "BlackHat",
             common_kernel_specs,
-            lambda image, params: _morph_op(image, cv2.MORPH_BLACKHAT, params),
+            ImageOperation("blackhat"),
         ),
         OperationDescriptor(
             "canny",

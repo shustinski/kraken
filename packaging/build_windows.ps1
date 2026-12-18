@@ -22,6 +22,12 @@ if ($LASTEXITCODE -ne 0 -or $ProductVersion -notmatch '^\d+\.\d+\.\d+$') {
 if (-not $SkipInstallers -and -not $InnoCompilerExecutable) {
     $InnoCompilerExecutable = (Get-Command ISCC.exe -ErrorAction Stop).Source
 }
+$LocalRust = Join-Path $RepositoryRoot '.cargo/kraken-rust/bin'
+if (Test-Path -LiteralPath (Join-Path $LocalRust 'cargo.exe')) {
+    $env:Path = "$LocalRust;$env:Path"
+}
+& $PythonExecutable (Join-Path $RepositoryRoot 'plugins/contour/scripts/build_rust.py')
+if ($LASTEXITCODE -ne 0) { throw 'Contour Rust backend build failed' }
 if ('Server' -in $Targets) {
     if (-not $CargoExecutable) {
         $Cargo = Get-Command cargo.exe -ErrorAction SilentlyContinue

@@ -1,6 +1,9 @@
 """processing_mixin: preview processing result."""
+
 from __future__ import annotations
+
 from typing import Any
+
 from contour.widget_parts._imports import (
     Path,
     QTimer,
@@ -15,11 +18,7 @@ class PreviewProcessingResultMixin:
         if is_current:
             self._resume_preview_main_profiles(request_id)
         recognition_session = getattr(self, "_image_recognition_profile", None)
-        if (
-            is_current
-            and recognition_session is not None
-            and recognition_session.preview_request_id == request_id
-        ):
+        if is_current and recognition_session is not None and recognition_session.preview_request_id == request_id:
             recognition_session.note("result_received")
 
         if (
@@ -53,16 +52,15 @@ class PreviewProcessingResultMixin:
         if self._preview_running_save_result:
             self.save_current_result(polygons=list(result.polygons))
         self.imageProcessed.emit(result.image_path, result.polygons)
-        if (
-            recognition_session is not None
-            and recognition_session.preview_request_id == request_id
-        ):
+        if recognition_session is not None and recognition_session.preview_request_id == request_id:
             recognition_session.polygon_count = len(result.polygons)
             recognition_session.note("result_applied_to_ui")
-            QTimer.singleShot(
-                0,
-                lambda: self._finish_image_recognition_profile("displayed"),
-            )
+
+            def finish_displayed_profile() -> None:
+                if self._image_recognition_profile is recognition_session:
+                    self._finish_image_recognition_profile("displayed")
+
+            QTimer.singleShot(0, finish_displayed_profile)
         for attribute, finish in (
             ("_contact_deletion_profile", self._finish_contact_deletion_profile),
             ("_contact_placement_profile", self._finish_contact_placement_profile),
@@ -82,10 +80,7 @@ class PreviewProcessingResultMixin:
             self._set_recognition_status("error", message)
         self._append_log(self._tr("processing_failed_log", error=message))
         recognition_session = getattr(self, "_image_recognition_profile", None)
-        if (
-            recognition_session is not None
-            and recognition_session.preview_request_id == request_id
-        ):
+        if recognition_session is not None and recognition_session.preview_request_id == request_id:
             recognition_session.note("processing_error")
             self._finish_image_recognition_profile("processing_error")
         for attribute, finish in (

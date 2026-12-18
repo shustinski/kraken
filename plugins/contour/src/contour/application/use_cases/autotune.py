@@ -4,13 +4,12 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-import cv2
 import numpy as np
 
-from ...contour_extractor import extract_polygons
+from ..._native import backend
 from ...domain import PolygonData, integer_points
 from ...pipeline import PreprocessingPipeline
-from ...utils import ensure_binary_mask, ensure_uint8
+from ...utils import ensure_uint8
 from ..processing import ContourExtractionSettings
 
 
@@ -48,84 +47,22 @@ def auto_tune_pipeline(
     best_mask_candidates, mask_evaluations = _rank_mask_candidates(crop, target_mask, pipeline_candidates)
     contour_candidates = _build_contour_candidates(local_reference_polygons, crop.shape)
 
-    reference_topology = _mask_topology(target_mask)
-    reference_count = max(1, sum(1 for polygon in local_reference_polygons if not polygon.is_hole))
-
-    best_result: AutoTuneResult | None = None
-    evaluations = 0
-
-    for mask_candidate in best_mask_candidates:
-        mask = mask_candidate["mask"]
-        mask_score = float(mask_candidate["score"])
-        for contour_settings in contour_candidates:
-            polygons = extract_polygons(mask, contour_settings)
-            polygon_mask = _render_polygon_mask(crop.shape, polygons)
-            polygon_score = _mask_quality_score(target_mask, polygon_mask, reference_topology)
-            predicted_count = max(1, sum(1 for polygon in polygons if not polygon.is_hole))
-            count_penalty = 1.0 / (1.0 + abs(predicted_count - reference_count) * 0.25)
-            final_score = (polygon_score * 0.85 + mask_score * 0.15) * count_penalty
-            evaluations += 1
-            if best_result is None or final_score > best_result.score:
-                best_result = AutoTuneResult(
-                    pipeline_config=dict(mask_candidate["config"]),
-                    contour_settings=ContourExtractionSettings.from_dict(contour_settings.to_dict()),
-                    score=float(final_score),
-                    mask_score=mask_score,
-                    roi_bbox=roi_bbox,
-                    evaluations=mask_evaluations + evaluations,
-                )
-
-    if best_result is None:
-        raise RuntimeError("Auto tune could not find a matching configuration.")
+    reference_count = sum(not polygon.is_hole for polygon in local_reference_polygons)
+    pipeline, settings, score, mask_score, evaluations = backend.tune_contours(
+        target_mask, best_mask_candidates, contour_candidates, reference_count
+    )
     return AutoTuneResult(
-        pipeline_config=best_result.pipeline_config,
-        contour_settings=best_result.contour_settings,
-        score=best_result.score,
-        mask_score=best_result.mask_score,
-        roi_bbox=best_result.roi_bbox,
+        pipeline_config=dict(pipeline),
+        contour_settings=ContourExtractionSettings.from_dict(settings.to_dict()),
+        score=score,
+        mask_score=mask_score,
+        roi_bbox=roi_bbox,
         evaluations=mask_evaluations + evaluations,
     )
 
 
 def _build_reference_stats(image: np.ndarray, target_mask: np.ndarray) -> dict[str, Any]:
-    gray = _to_gray(image)
-    target_pixels = gray[target_mask > 0]
-    background_pixels = gray[target_mask == 0]
-    if target_pixels.size == 0:
-        raise ValueError("Reference mask is empty.")
-    if background_pixels.size == 0:
-        background_pixels = gray.reshape(-1)
-
-    inside_mean = float(np.mean(target_pixels))
-    outside_mean = float(np.mean(background_pixels))
-    object_is_brighter = inside_mean >= outside_mean
-
-    threshold_values = {
-        _clamp_uint8(round((inside_mean + outside_mean) / 2.0)),
-        _clamp_uint8(round(np.percentile(target_pixels, 35))),
-        _clamp_uint8(round(np.percentile(target_pixels, 65))),
-        _clamp_uint8(round(np.percentile(background_pixels, 35))),
-        _clamp_uint8(round(np.percentile(background_pixels, 65))),
-        _clamp_uint8(round((np.percentile(target_pixels, 25) + np.percentile(background_pixels, 75)) / 2.0)),
-        _clamp_uint8(round((np.percentile(target_pixels, 75) + np.percentile(background_pixels, 25)) / 2.0)),
-    }
-
-    component_count, component_areas, component_perimeters = _component_stats(target_mask)
-    topology = _mask_topology(target_mask)
-
-    selected_colors, color_deltas, color_distance = _color_candidates(image, target_mask)
-
-    return {
-        "object_is_brighter": object_is_brighter,
-        "threshold_values": _select_threshold_values(sorted(threshold_values)),
-        "component_count": component_count,
-        "component_areas": component_areas,
-        "component_perimeters": component_perimeters,
-        "has_holes": topology["holes"] > 0,
-        "selected_colors": selected_colors,
-        "color_deltas": color_deltas,
-        "color_distance": color_distance,
-    }
+    return backend.reference_stats(image, target_mask)
 
 
 def _build_pipeline_candidates(image_shape: tuple[int, ...], stats: dict[str, Any]) -> list[dict[str, Any]]:
@@ -333,20 +270,7 @@ def _rank_mask_candidates(
     target_mask: np.ndarray,
     pipeline_candidates: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], int]:
-    reference_topology = _mask_topology(target_mask)
-    ranked: list[dict[str, Any]] = []
-    for config in pipeline_candidates:
-        mask = ensure_binary_mask(PreprocessingPipeline.from_dict(config).apply(crop))
-        mask = _ensure_mask_shape(mask, target_mask.shape)
-        score = _mask_quality_score(target_mask, mask, reference_topology)
-        operations = {str(step.get("operation", "")) for step in config.get("steps", [])}
-        if crop.ndim == 3 and "color_binarize" in operations:
-            score += 0.02
-        if reference_topology["components"] > 1 and "watershed_split" in operations:
-            score += 0.02
-        ranked.append({"config": config, "mask": mask, "score": score})
-    ranked.sort(key=lambda item: item["score"], reverse=True)
-    return ranked[:12], len(ranked)
+    return backend.rank_masks(crop, target_mask, pipeline_candidates, PreprocessingPipeline)
 
 
 def _build_contour_candidates(
@@ -405,142 +329,6 @@ def _build_contour_candidates(
                         signature = json.dumps(candidate.to_dict(), ensure_ascii=False, sort_keys=True)
                         unique_candidates.setdefault(signature, candidate)
     return list(unique_candidates.values())
-
-
-def _mask_quality_score(
-    target_mask: np.ndarray,
-    candidate_mask: np.ndarray,
-    reference_topology: dict[str, int] | None = None,
-) -> float:
-    reference_topology = reference_topology or _mask_topology(target_mask)
-    iou = _mask_iou(target_mask, candidate_mask)
-    boundary = _boundary_f1(target_mask, candidate_mask)
-    topology = _topology_score(reference_topology, _mask_topology(candidate_mask))
-    return float(iou * 0.55 + boundary * 0.30 + topology * 0.15)
-
-
-def _boundary_f1(first_mask: np.ndarray, second_mask: np.ndarray, tolerance: int = 2) -> float:
-    first_boundary = _boundary_map(first_mask)
-    second_boundary = _boundary_map(second_mask)
-    first_count = int(cv2.countNonZero(first_boundary))
-    second_count = int(cv2.countNonZero(second_boundary))
-    if first_count == 0 and second_count == 0:
-        return 1.0
-    if first_count == 0 or second_count == 0:
-        return 0.0
-
-    kernel_size = max(1, tolerance * 2 + 1)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
-    first_dilated = cv2.dilate(first_boundary, kernel, iterations=1)
-    second_dilated = cv2.dilate(second_boundary, kernel, iterations=1)
-
-    precision = float(cv2.countNonZero(cv2.bitwise_and(second_boundary, first_dilated)) / second_count)
-    recall = float(cv2.countNonZero(cv2.bitwise_and(first_boundary, second_dilated)) / first_count)
-    if precision + recall == 0.0:
-        return 0.0
-    return float((2.0 * precision * recall) / (precision + recall))
-
-
-def _boundary_map(mask: np.ndarray) -> np.ndarray:
-    mask = ensure_binary_mask(mask)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    return cv2.morphologyEx(mask, cv2.MORPH_GRADIENT, kernel)
-
-
-def _mask_topology(mask: np.ndarray) -> dict[str, int]:
-    binary = ensure_binary_mask(mask)
-    contours, hierarchy = cv2.findContours(binary.copy(), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return {"components": 0, "holes": 0}
-    hierarchy_array = hierarchy[0] if hierarchy is not None else np.full((len(contours), 4), -1, dtype=np.int32)
-    components = 0
-    holes = 0
-    for index, contour in enumerate(contours):
-        if contour is None or len(contour) < 3:
-            continue
-        area = abs(float(cv2.contourArea(contour)))
-        if area <= 0.0:
-            continue
-        if int(hierarchy_array[index][3]) == -1:
-            components += 1
-        else:
-            holes += 1
-    return {"components": components, "holes": holes}
-
-
-def _topology_score(reference: dict[str, int], predicted: dict[str, int]) -> float:
-    component_gap = abs(int(reference["components"]) - int(predicted["components"]))
-    hole_gap = abs(int(reference["holes"]) - int(predicted["holes"]))
-    return float(1.0 / (1.0 + component_gap * 0.6 + hole_gap * 0.8))
-
-
-def _component_stats(mask: np.ndarray) -> tuple[int, list[float], list[float]]:
-    binary = ensure_binary_mask(mask)
-    count, labels, stats, _centroids = cv2.connectedComponentsWithStats((binary > 0).astype(np.uint8), connectivity=8)
-    areas: list[float] = []
-    perimeters: list[float] = []
-    for label_index in range(1, count):
-        area = float(stats[label_index, cv2.CC_STAT_AREA])
-        if area <= 0.0:
-            continue
-        component_mask = np.where(labels == label_index, 255, 0).astype(np.uint8)
-        contours, _hierarchy = cv2.findContours(component_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        perimeter = float(sum(cv2.arcLength(contour, True) for contour in contours))
-        areas.append(area)
-        perimeters.append(perimeter)
-    return len(areas), areas, perimeters
-
-
-def _color_candidates(image: np.ndarray, target_mask: np.ndarray) -> tuple[list[dict[str, Any]], list[int], float]:
-    if image.ndim != 3:
-        return [], [], 0.0
-
-    rgb = _to_rgb(image)
-    target_pixels = rgb[target_mask > 0].reshape((-1, 3))
-    background_pixels = rgb[target_mask == 0].reshape((-1, 3))
-    if target_pixels.size == 0:
-        return [], [], 0.0
-    if background_pixels.size == 0:
-        background_pixels = rgb.reshape((-1, 3))
-
-    foreground = _sample_rows(target_pixels.astype(np.float32), 4096)
-    background = _sample_rows(background_pixels.astype(np.float32), 4096)
-    color_distance = float(np.linalg.norm(np.mean(foreground, axis=0) - np.mean(background, axis=0)))
-
-    channel_std = float(np.mean(np.std(foreground, axis=0)))
-    cluster_count = 1 if channel_std < 10.0 or len(foreground) < 32 else 2 if channel_std < 22.0 else 3
-
-    if cluster_count == 1:
-        centers = np.mean(foreground, axis=0, keepdims=True)
-        labels = np.zeros((len(foreground), 1), dtype=np.int32)
-    else:
-        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 12, 1.0)
-        _compactness, labels, centers = cv2.kmeans(
-            foreground.astype(np.float32),
-            cluster_count,
-            None,
-            criteria,
-            4,
-            cv2.KMEANS_PP_CENTERS,
-        )
-
-    centers = np.clip(np.round(centers), 0, 255).astype(np.uint8)
-    label_ids, counts = np.unique(labels.reshape(-1), return_counts=True)
-    ordered_centers = [centers[int(label_id)] for label_id in label_ids[np.argsort(counts)[::-1]]]
-    selected_colors = [
-        {"rgb": [int(channel) for channel in center.tolist()], "enabled": True} for center in ordered_centers
-    ]
-
-    distances = []
-    foreground_centers = np.asarray(ordered_centers, dtype=np.float32)
-    for pixel in foreground.astype(np.float32):
-        deltas = foreground_centers - pixel
-        distances.append(float(np.min(np.linalg.norm(deltas, axis=1))))
-    if not distances:
-        return selected_colors, [12], color_distance
-    base_delta = int(max(8, min(48, round(np.percentile(distances, 75)))))
-    deltas = sorted({base_delta, min(56, base_delta + 8), min(64, base_delta + 16)})
-    return selected_colors, deltas, color_distance
 
 
 def _scaled_steps(scale: float, steps: list) -> list:
@@ -607,18 +395,7 @@ def _shift_polygons(polygons: list[PolygonData], dx: int, dy: int) -> list[Polyg
 
 
 def _render_polygon_mask(image_shape: tuple[int, ...], polygons: list[PolygonData]) -> np.ndarray:
-    height, width = image_shape[:2]
-    mask = np.zeros((height, width), dtype=np.uint8)
-    for polygon in sorted(polygons, key=lambda item: item.is_hole):
-        if len(polygon.points) < 3:
-            continue
-        points = np.asarray(
-            [[round(x_coord), round(y_coord)] for x_coord, y_coord in polygon.points],
-            dtype=np.int32,
-        )
-        fill_value = 0 if polygon.is_hole else 255
-        cv2.fillPoly(mask, [points.reshape((-1, 1, 2))], fill_value)
-    return mask
+    return backend.tune_render(image_shape[:2], polygons)
 
 
 def _candidate_block_sizes(image_shape: tuple[int, ...]) -> list[int]:
@@ -627,57 +404,6 @@ def _candidate_block_sizes(image_shape: tuple[int, ...]) -> list[int]:
     preferred = [11, 21, 31]
     valid = [size for size in preferred if 3 <= size <= max_block_size]
     return valid or [max(3, max_block_size)]
-
-
-def _select_threshold_values(values: list[int], limit: int = 3) -> list[int]:
-    if len(values) <= limit:
-        return values
-    indices = np.linspace(0, len(values) - 1, num=limit, dtype=int)
-    return [int(values[index]) for index in indices]
-
-
-def _ensure_mask_shape(mask: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
-    height, width = shape[:2]
-    if mask.shape[:2] == (height, width):
-        return mask
-    return cv2.resize(mask, (width, height), interpolation=cv2.INTER_NEAREST)
-
-
-def _mask_iou(first_mask: np.ndarray, second_mask: np.ndarray) -> float:
-    first_binary = first_mask > 0
-    second_binary = second_mask > 0
-    union = np.logical_or(first_binary, second_binary).sum()
-    if union == 0:
-        return 1.0
-    intersection = np.logical_and(first_binary, second_binary).sum()
-    return float(intersection / union)
-
-
-def _to_gray(image: np.ndarray) -> np.ndarray:
-    if image.ndim == 2:
-        return image
-    if image.shape[2] == 4:
-        return cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
-    return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-
-
-def _to_rgb(image: np.ndarray) -> np.ndarray:
-    if image.ndim != 3:
-        raise ValueError("RGB conversion expects a color image.")
-    if image.shape[2] == 4:
-        return cv2.cvtColor(image, cv2.COLOR_BGRA2RGB)
-    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-
-def _sample_rows(values: np.ndarray, limit: int) -> np.ndarray:
-    if len(values) <= limit:
-        return values
-    indices = np.linspace(0, len(values) - 1, num=limit, dtype=int)
-    return values[indices]
-
-
-def _clamp_uint8(value: int) -> int:
-    return int(max(0, min(255, value)))
 
 
 def _step(operation_name: str, **parameters: Any):

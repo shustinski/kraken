@@ -46,6 +46,14 @@ except ImportError as error:
 else:
     check(True, "contour._native.multi_separator импортируется")
 
+try:
+    from contour._native import backend
+except ImportError as error:
+    check(False, f"contour._native.backend: {error}")
+else:
+    check(backend.chunk_ranges(1, 1, 1) == [(0, 1)], "Contour Rust backend")
+
+
 def tool_path(command: str) -> str:
     """Путь к исполняемому файлу инструмента сборки.
 

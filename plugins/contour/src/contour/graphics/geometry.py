@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-import itertools
 import math
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from math import atan2, cos, hypot, pi, sin
 
-import cv2
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF
 from PyQt6.QtGui import QColor, QPainterPath
 
-from ..domain import PolygonData, compute_polygon_metrics
+from contour._native import backend as _native
+
+from ..domain import PolygonData
 from ..domain.polygon_ring import (
     is_valid_closed_polygon_ring as is_valid_closed_polygon_ring,
 )
@@ -203,9 +203,7 @@ def _contrasting_object_colors(
     coloring_order = sorted(conductors, key=lambda polygon_id: (-len(neighbors[polygon_id]), polygon_id))
     for polygon_id in coloring_order:
         neighbor_colors = [
-            root_colors[neighbor_id]
-            for neighbor_id in neighbors[polygon_id]
-            if neighbor_id in root_colors
+            root_colors[neighbor_id] for neighbor_id in neighbors[polygon_id] if neighbor_id in root_colors
         ]
         preferred_index = (int(polygon_id) * 7) % len(_CONTRAST_OBJECT_PALETTE)
         if not neighbor_colors:
@@ -271,29 +269,15 @@ def _measurement_label_position(start: QPointF, end: QPointF) -> QPointF:
 
 
 def _bbox_from_points(points: list[tuple[float, float]], padding: int = 0) -> tuple[int, int, int, int]:
-    array = np.asarray(points, dtype=np.float32)
-    x_min = int(np.floor(array[:, 0].min())) - padding
-    y_min = int(np.floor(array[:, 1].min())) - padding
-    x_max = int(np.ceil(array[:, 0].max())) + padding
-    y_max = int(np.ceil(array[:, 1].max())) + padding
-    return x_min, y_min, max(1, x_max - x_min + 1), max(1, y_max - y_min + 1)
+    return _native.vector_bbox_points(points, padding)
 
 
 def _union_bbox(boxes: list[tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
-    x_min = min(box[0] for box in boxes)
-    y_min = min(box[1] for box in boxes)
-    x_max = max(box[0] + box[2] for box in boxes)
-    y_max = max(box[1] + box[3] for box in boxes)
-    return x_min, y_min, max(1, x_max - x_min), max(1, y_max - y_min)
+    return _native.vector_union_boxes(boxes)
 
 
 def _bboxes_intersect(first: tuple[int, int, int, int], second: tuple[int, int, int, int]) -> bool:
-    return not (
-        first[0] + first[2] <= second[0]
-        or second[0] + second[2] <= first[0]
-        or first[1] + first[3] <= second[1]
-        or second[1] + second[3] <= first[1]
-    )
+    return _native.vector_overlap(first, second)
 
 
 def _polygon_reference_point(polygon: PolygonData) -> tuple[float, float]:
@@ -302,13 +286,7 @@ def _polygon_reference_point(polygon: PolygonData) -> tuple[float, float]:
 
 
 def _polygon_contains_point(polygon: PolygonData, point: tuple[float, float]) -> bool:
-    contour = np.asarray(
-        [[float(x_coord), float(y_coord)] for x_coord, y_coord in polygon.points],
-        dtype=np.float32,
-    )
-    if contour.shape[0] < 3:
-        return False
-    return cv2.pointPolygonTest(contour.reshape((-1, 1, 2)), point, False) >= 0.0
+    return _native.pp_contains(polygon, point)
 
 
 def _smallest_containing_polygon(polygon: PolygonData, candidates: list[PolygonData]) -> PolygonData | None:
@@ -332,32 +310,9 @@ def resolve_hover_polygon_id(
     contours_by_id: dict[int, np.ndarray] | None = None,
 ) -> int | None:
     """Pick the smallest polygon under the pointer, preferring holes over outer metal."""
-    point = (float(scene_x), float(scene_y))
+    from contour._native.backend import resolve_hover
 
-    def contains(polygon: PolygonData) -> bool:
-        contour = None if contours_by_id is None else contours_by_id.get(polygon.id)
-        if contour is None:
-            return _polygon_contains_point(polygon, point)
-        if contour.shape[0] < 3:
-            return False
-        return cv2.pointPolygonTest(contour, point, False) >= 0.0
-
-    candidates: list[int] = []
-    hole_ids_at_point: list[int] = []
-    for polygon_id, polygon in polygons_by_id.items():
-        if not contains(polygon):
-            continue
-        if polygon.is_hole:
-            hole_ids_at_point.append(polygon_id)
-            continue
-        hole_children = hole_children_by_parent.get(polygon_id, [])
-        if any(contains(hole) for hole in hole_children):
-            continue
-        candidates.append(polygon_id)
-    candidates.extend(hole_ids_at_point)
-    if not candidates:
-        return None
-    return min(candidates, key=lambda polygon_id: float(polygons_by_id[polygon_id].area))
+    return resolve_hover(polygons_by_id, hole_children_by_parent, float(scene_x), float(scene_y), contours_by_id)
 
 
 def resolve_conductor_hover_target_id(
@@ -386,35 +341,19 @@ def _clip_bbox_to_scene(bbox: tuple[int, int, int, int], scene_rect: QRectF) -> 
 def _fill_polygon_on_mask(
     mask: np.ndarray, points: list[tuple[float, float]], origin: tuple[int, int], value: int = 255
 ) -> None:
-    shifted = np.asarray(
-        [[round(x_coord - origin[0]), round(y_coord - origin[1])] for x_coord, y_coord in points],
-        dtype=np.int32,
-    )
-    if shifted.shape[0] >= 3:
-        cv2.fillPoly(mask, [shifted.reshape((-1, 1, 2))], int(value))
+    return _native.vector_fill(mask, points, origin, value)
 
 
 def _draw_polygon_outline_on_mask(
     mask: np.ndarray, points: list[tuple[float, float]], origin: tuple[int, int], value: int = 255
 ) -> None:
-    shifted = np.asarray(
-        [[round(x_coord - origin[0]), round(y_coord - origin[1])] for x_coord, y_coord in points],
-        dtype=np.int32,
-    )
-    if shifted.shape[0] >= 3:
-        cv2.polylines(mask, [shifted.reshape((-1, 1, 2))], True, int(value), thickness=1, lineType=cv2.LINE_8)
+    return _native.vector_outline(mask, points, origin, value)
 
 
 def _draw_stroke_on_mask(
     mask: np.ndarray, points: list[tuple[float, float]], origin: tuple[int, int], thickness: float
 ) -> None:
-    shifted = [(round(x_coord - origin[0]), round(y_coord - origin[1])) for x_coord, y_coord in points]
-    line_width = max(1, round(thickness))
-    radius = max(1, line_width // 2)
-    for start, end in itertools.pairwise(shifted):
-        cv2.line(mask, start, end, 255, thickness=line_width, lineType=cv2.LINE_8)
-    cv2.circle(mask, shifted[0], radius, 255, thickness=-1, lineType=cv2.LINE_8)
-    cv2.circle(mask, shifted[-1], radius, 255, thickness=-1, lineType=cv2.LINE_8)
+    return _native.vector_stroke_mask(mask, points, origin, thickness)
 
 
 def _polygon_depth_for_render(
@@ -422,102 +361,20 @@ def _polygon_depth_for_render(
     polygons_by_id: dict[int, PolygonData],
     cache: dict[int, int],
 ) -> int:
-    cached = cache.get(polygon.id)
-    if cached is not None:
-        return cached
-    if polygon.parent_id is None or polygon.parent_id not in polygons_by_id:
-        cache[polygon.id] = 0
-        return 0
-    depth = _polygon_depth_for_render(polygons_by_id[polygon.parent_id], polygons_by_id, cache) + 1
-    cache[polygon.id] = depth
-    return depth
+    return _native.vector_render_depth(polygon, polygons_by_id, cache)
 
 
 def _render_polygon_collection_on_mask(mask: np.ndarray, polygons: list[PolygonData], origin: tuple[int, int]) -> None:
-    from ..serializers import _stamp_cif_paint_ring_on_mask
-
-    cif_paint_parent_ids = {
-        polygon.id for polygon in polygons if _uses_cif_paint_parent(polygon)
-    }
-    polygons_by_id = {polygon.id: polygon for polygon in polygons}
-    depth_cache: dict[int, int] = {}
-    ordered_polygons = sorted(
-        polygons,
-        key=lambda polygon: (_polygon_depth_for_render(polygon, polygons_by_id, depth_cache), polygon.id),
-    )
-    for polygon in ordered_polygons:
-        if _uses_cif_paint_parent(polygon):
-            _stamp_cif_paint_ring_on_mask(mask, polygon.cif_paint_ring, origin, value=255)
-            continue
-        depth = _polygon_depth_for_render(polygon, polygons_by_id, depth_cache)
-        if polygon.is_hole and polygon.parent_id in cif_paint_parent_ids:
-            continue
-        if depth % 2:
-            _fill_polygon_on_mask(mask, polygon.points, origin, value=0)
-            _draw_polygon_outline_on_mask(mask, polygon.points, origin, value=255)
-        else:
-            _fill_polygon_on_mask(mask, polygon.points, origin, value=255)
+    return _native.vector_render(mask, polygons, origin)
 
 
 def _uses_cif_paint_parent(polygon: PolygonData) -> bool:
-    from ..serializers import _polygon_uses_authored_cif_paint_ring
-
-    return _polygon_uses_authored_cif_paint_ring(polygon)
+    return _native.vector_uses_paint(polygon)
 
 
 def _contour_depth(contour_index: int, hierarchy: np.ndarray, cache: dict[int, int]) -> int:
-    if contour_index in cache:
-        return cache[contour_index]
-    parent_index = int(hierarchy[contour_index][3])
-    if parent_index < 0:
-        cache[contour_index] = 0
-        return 0
-    depth = _contour_depth(parent_index, hierarchy, cache) + 1
-    cache[contour_index] = depth
-    return depth
+    return _native.vector_depth(contour_index, hierarchy, cache)
 
 
 def _polygons_from_mask(mask: np.ndarray, origin: tuple[int, int]) -> list[PolygonData]:
-    contours, hierarchy = cv2.findContours(mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-    if hierarchy is None:
-        return []
-    hierarchy_array = hierarchy[0]
-    depth_cache: dict[int, int] = {}
-    intermediates: list[tuple[int, int, int, list[tuple[float, float]], float, float, tuple[int, int, int, int]]] = []
-    for contour_index, contour in enumerate(contours):
-        if contour is None or len(contour) < 3:
-            continue
-        approx = cv2.approxPolyDP(contour, 1.0, True)
-        points = [(float(point[0][0] + origin[0]), float(point[0][1] + origin[1])) for point in approx]
-        if len(points) < 3:
-            continue
-        area, perimeter, bbox = compute_polygon_metrics(points)
-        if area <= 0.0 or perimeter <= 0.0:
-            continue
-        parent_index = int(hierarchy_array[contour_index][3])
-        depth = _contour_depth(contour_index, hierarchy_array, depth_cache)
-        intermediates.append((contour_index, parent_index, depth, points, area, perimeter, bbox))
-
-    contour_id_to_polygon_id = {
-        contour_index: polygon_id
-        for polygon_id, (contour_index, _parent_index, _depth, _points, _area, _perimeter, _bbox) in enumerate(
-            intermediates, start=1
-        )
-    }
-    polygons: list[PolygonData] = []
-    for polygon_id, (contour_index, parent_index, depth, points, area, perimeter, bbox) in enumerate(
-        intermediates, start=1
-    ):
-        del contour_index
-        polygons.append(
-            PolygonData(
-                id=polygon_id,
-                points=points,
-                is_hole=bool(depth % 2),
-                parent_id=None if parent_index < 0 else contour_id_to_polygon_id.get(parent_index),
-                area=area,
-                perimeter=perimeter,
-                bbox=bbox,
-            )
-        )
-    return polygons
+    return _native.vector_mask_polygons(mask, origin)

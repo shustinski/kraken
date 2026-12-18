@@ -1,9 +1,12 @@
 """test_widget_interactions: test ingest dropped paths."""
+
 from __future__ import annotations
+
 import os
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+
 import cv2
 import numpy as np
 from PyQt6.QtTest import QTest
@@ -185,5 +188,5 @@ class IngestDroppedPathsMixin:
 
             self.assertEqual(self.widget.thumbnail_grid.count(), len(image_paths))
             self.assertEqual(index_requests, [str(Path(directory))])
-            # Windows cannot remove the temporary images while thumbnails are reading them.
-            self.assertTrue(self.widget._thumbnail_thread_pool.waitForDone(3000))
+            # Loading the current frame can also start neighbor and prefetch readers.
+            self._wait_for_grid_readers()

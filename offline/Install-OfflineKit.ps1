@@ -129,6 +129,8 @@ try {
     $env:UV_CACHE_DIR = Join-Path $kit "dependencies\\uv-cache"
     $env:UV_OFFLINE = "1"
     $env:UV_PYTHON_DOWNLOADS = "never"
+    . (Join-Path $PSScriptRoot "ContourRust.ps1")
+    Install-KrakenRust -Kit $kit -SourceRoot $destination
     Invoke-External $resolvedUv @(
         "sync", "--offline", "--frozen", "--all-packages", "--all-extras", "--all-groups", "--link-mode=copy",
         "--find-links", (Join-Path $kit "dependencies\\wheelhouse"),

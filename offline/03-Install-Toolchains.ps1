@@ -86,9 +86,9 @@ if ($null -ne $vs.ExitCode -and $vs.ExitCode -ne 0) {
 }
 
 Write-Host "=== 6/7 Rust ==="
-$rustup = Join-Path $tc "rustup-init.exe"
-if (-not (Test-Path -LiteralPath $rustup)) { throw "Нет rustup-init.exe" }
-Start-Process -FilePath $rustup -ArgumentList "-y","--default-toolchain","stable","--default-host","x86_64-pc-windows-msvc" -Wait
+# Install-OfflineKit copies this compiler into the restored checkout.
+. (Join-Path $PSScriptRoot "ContourRust.ps1")
+if (-not (Get-KrakenRustRoot $tc)) { throw "The offline Rust compiler is missing." }
 
 Write-Host "=== 7/7 Inno Setup ==="
 $inno = Get-ChildItem -LiteralPath $tc -File -Filter "innosetup-*.exe" -EA SilentlyContinue | Select-Object -First 1

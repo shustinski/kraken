@@ -187,8 +187,12 @@ class FinishFrameLoadUiMixin:
         if getattr(self, "_loading_image_path", None) == image_result.image_path:
             self._loading_image_path = None
         # Возвращаем вид в мировую точку, запомненную до автосмены: переключение кадра
-        # следованием не сдвигает картинку под вьюпортом.
-        self._apply_follow_view_anchor(image_result.image_path)
+        # следованием не сдвигает картинку под вьюпортом. Если финализация follow отложена на
+        # приземление main (асинхронная подмена кадра), якорь применит
+        # ``_finalize_follow_after_main_ready`` ровно когда main встанет в (0,0) — здесь НЕ
+        # трогаем, чтобы не было преждевременного скачка к ещё не подменённому кадру.
+        if getattr(self, "_follow_pending_finalize", None) is None:
+            self._apply_follow_view_anchor(image_result.image_path)
         step_start = perf_counter()
         self._resume_frame_matrix_thumbnail_loading()
         if profile_enabled:

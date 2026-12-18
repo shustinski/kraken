@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker
-from PyQt6.QtGui import QPolygonF
+from PyQt6.QtGui import QImage, QPolygonF
 from PyQt6.QtTest import QTest
 
 from contour.application.processing import ImageProcessingState
@@ -171,37 +171,116 @@ class FrameMatrixNavigationMixin:
         # Чужой кадр не должен съедать якорь своего кадра.
         self.assertIsNotNone(self.widget._follow_view_anchor)
 
-    def test_follow_commit_visual_is_atomic(self):
+    def _seed_follow_field(self, paths: list[str], current: str) -> None:
+        """Реально разложить поле соседей относительно ``current`` (sync, не in-place).
+
+        После этого ``_neighbor_sync_image_path == current`` и specs посчитаны от него.
+        Нужен как исходное состояние перед follow-коммитом, чтобы засвидетельствовать, что
+        коммит ПЕРЕПРИВЯЗЫВАЕТ поле на новое место, а не оставляет его от старого кадра.
+        """
         widget = self.widget
-        target = QPointF(-50.0, 40.0)
-        path = r"d:\frames\right.png"
-        widget._follow_commit_in_flight = str(Path(path))
-        widget._follow_view_anchor = (str(Path(path)), target)
+        widget._workspace._image_paths = list(paths)
+        widget._image_path_to_index = {path: index for index, path in enumerate(paths)}
+        widget._image_paths_ordered = None
+        widget._neighbor_queued_paths = set()
+        widget._neighbor_sync_image_path = None
+        widget._workspace._current_image_path = current
+        widget._workspace._current_state = ImageProcessingState(
+            image_path=current, source_image=np.zeros((32, 32), dtype=np.uint8)
+        )
+        image = QImage(32, 32, QImage.Format.Format_RGB32)
+        image.fill(0)
+        with patch.object(widget, "_ensure_neighbor_pyramid_or_prompt", return_value=True), \
+             patch.object(widget, "_try_load_neighbor_preview_image", return_value=image):
+            widget._sync_neighbor_frames()
+
+    def test_follow_commit_visual_reanchors_field_in_place_sync(self) -> None:
+        # А1 (главный инвариант MF-1): sync-подмена main -> НАСТОЯЩИЙ in-place ре-анкер поля.
+        # Проверяем РЕАЛЬНЫЙ _sync_neighbor_frames/_apply_cached_neighbor_frames (не мокаем их):
+        # после коммита поле перепривязано относительно нового current (кандидат B больше НЕ
+        # сосед, предыдущий current A ПРИСУТСТВУЕТ как сосед), sync-путь продвинут, поле НЕ
+        # чистилось (in-place), якорь применён ровно один.
+        widget = self.widget
         editor = widget.polygon_editor
-        with patch.object(widget, "_apply_frame_to_editor") as apply_frame, \
-             patch.object(widget, "_apply_cached_neighbor_frames") as sync, \
-             patch.object(editor, "centerOn") as center_on, \
-             patch.object(widget, "_center_editor_on_current_main_image") as recenter, \
-             patch.object(widget, "_suspend_editor_viewport_updates", side_effect=lambda cb: cb()) as susp:
-            applied = widget._apply_follow_commit_visual(path)
-        assert applied is True
-        susp.assert_called_once()
+        scene = editor._editor_scene
+        with QSignalBlocker(widget.show_neighbor_frames_checkbox):
+            widget.show_neighbor_frames_checkbox.setChecked(True)
+        with QSignalBlocker(widget.show_neighbor_vectors_checkbox):
+            widget.show_neighbor_vectors_checkbox.setChecked(False)
+        a = str(Path(r"d:\frames\a.png"))
+        b = str(Path(r"d:\frames\b.png"))
+        # Исходное состояние: поле разложено относительно A (B — сосед справа, смещение +1).
+        self._seed_follow_field([a, b], a)
+        self.assertEqual(str(Path(widget._neighbor_sync_image_path)), a)
+        seed_paths = {p for _c, _r, p in widget._neighbor_frame_specs}
+        self.assertEqual(seed_paths, {b})
+        # Смоделировать follow-коммит A→B: workspace уже на B (как после активации следования).
+        widget._workspace._current_image_path = b
+        widget._workspace._current_state = ImageProcessingState(
+            image_path=b, source_image=np.zeros((32, 32), dtype=np.uint8)
+        )
+        widget._pending_editor_frame_apply = None
+        target = QPointF(-50.0, 40.0)
+        widget._follow_commit_in_flight = b
+        widget._follow_view_anchor = (b, target)
+        # Спай очистки поля + leaf-рендера; счётчик очистки сбрасываем ПОСЛЕ засева.
+        clear_calls: list[bool] = []
+        real_clear = scene.clear_neighbor_frames
+
+        def _spy_clear():
+            clear_calls.append(True)
+            real_clear()
+
+        scene.clear_neighbor_frames = _spy_clear  # type: ignore[method-assign]
+        image = QImage(32, 32, QImage.Format.Format_RGB32)
+        image.fill(0)
+        applied_frames: list = []
+        try:
+            with patch.object(widget, "_apply_frame_to_editor") as apply_frame, \
+                 patch.object(widget, "_ensure_neighbor_pyramid_or_prompt", return_value=True), \
+                 patch.object(widget, "_try_load_neighbor_preview_image", return_value=image), \
+                 patch.object(editor, "set_neighbor_frames",
+                              side_effect=lambda frames, *_a, **_k: applied_frames.append(frames)), \
+                 patch.object(editor, "centerOn") as center_on:
+                clear_calls.clear()  # засева не считаем — измеряем только время коммита
+                applied = widget._apply_follow_commit_visual(b)
+        finally:
+            scene.clear_neighbor_frames = real_clear  # type: ignore[method-assign]
+
+        self.assertIs(applied, True)
+        # sync-ветка: _apply_frame_to_editor не оставил pending → финализация прямо сейчас.
         apply_frame.assert_called_once()
-        sync.assert_called_once()
+        self.assertIsNone(getattr(widget, "_pending_editor_frame_apply", None))
+        # РЕАЛЬНЫЙ re-anchor: sync-путь продвинут на нового current, поле не чистилось.
+        self.assertEqual(str(Path(widget._neighbor_sync_image_path)), b)
+        self.assertEqual(clear_calls, [])
+        # Specs пересчитаны относительно B: кандидат B — не сосед, предыдущий current A — сосед.
+        spec_paths = {p for _c, _r, p in widget._neighbor_frame_specs}
+        self.assertNotIn(b, spec_paths)
+        self.assertIn(a, spec_paths)
+        # Leaf-рендер получил соседа A на смещении -1 (вправо от текущего кадра был B — теперь A слева).
+        self.assertTrue(applied_frames)
+        rendered = {(col, path) for col, _row, _img, path, _poly, _size in applied_frames[-1]}
+        self.assertIn((-1, a), rendered)
+        self.assertFalse(any(p == b for _c, p in rendered))
+        # Якорь применён ровно один раз и к цели; коммит-флаг погашен, in-place-флаг сброшен.
         center_on.assert_called_once_with(target)
-        recenter.assert_not_called()
-        assert widget._follow_commit_in_flight is None
-        assert widget._follow_reanchor_in_place is False
+        self.assertIsNone(widget._follow_commit_in_flight)
+        self.assertIs(getattr(widget, "_follow_pending_finalize", None), None)
+        self.assertIs(widget._follow_reanchor_in_place, False)
 
     def test_follow_commit_visual_orders_main_then_field_then_viewport(self):
         # Инвариант load-bearing: главный кадр кандидата подменяется ВНУТРИ одной no-paint
-        # транзакции и ДО ре-анкера поля и якоря вьюпорта; поле перестраивается на месте
-        # (без очист/синка); флаг in-place сброшен. Иначе в (0,0) останется старый кадр.
+        # транзакции и ДО ре-анкера поля и якоря вьюпорта; ре-анкер идёт НАСТОЯЩИМ
+        # ``_sync_neighbor_frames`` при взведённом in-place флаге; флаг сброшен. Иначе в (0,0)
+        # останется старый кадр. ``_sync_neighbor_frames`` здесь заглушён только чтобы зафиксировать
+        # ПОРЯДОК оркестрации; корректность re-anchor проверяет отдельный test_..._in_place_sync.
         widget = self.widget
         target = QPointF(-50.0, 40.0)
         path = r"d:\frames\right.png"
         widget._follow_commit_in_flight = str(Path(path))
         widget._follow_view_anchor = (str(Path(path)), target)
+        widget._pending_editor_frame_apply = None
         editor = widget.polygon_editor
         events: list[str] = []
 
@@ -227,7 +306,7 @@ class FrameMatrixNavigationMixin:
         apply_calls: list[dict] = []
         flag_during_field: list[bool] = []
         with patch.object(widget, "_apply_frame_to_editor", side_effect=_record_apply), \
-             patch.object(widget, "_apply_cached_neighbor_frames", side_effect=_record_field), \
+             patch.object(widget, "_sync_neighbor_frames", side_effect=_record_field), \
              patch.object(editor, "centerOn", side_effect=_record_center), \
              patch.object(widget, "_center_editor_on_current_main_image") as recenter, \
              patch.object(widget, "_suspend_editor_viewport_updates", side_effect=_record_suspend):
@@ -253,6 +332,168 @@ class FrameMatrixNavigationMixin:
         # Якорь применён к цели; штатное центрирование не дёргается.
         recenter.assert_not_called()
         self.assertIsNone(widget._follow_commit_in_flight)
+
+    def test_follow_commit_visual_defers_finalize_when_main_async(self) -> None:
+        # А2 (первая половина, MF-2): async-подмена main (пиксмы кандидата нет) НЕ должна
+        # преждевременно двигать вьюпорт или трогать якорь/поле — финализация откладывается.
+        widget = self.widget
+        editor = widget.polygon_editor
+        b = str(Path(r"d:\frames\b.png"))
+        target = QPointF(-50.0, 40.0)
+        widget._follow_commit_in_flight = b
+        widget._follow_view_anchor = (b, target)
+
+        def _async_apply(*_a, **_k):
+            # main отложен: реальный _apply_frame_to_editor оставил бы ровно такой pending.
+            widget._pending_editor_frame_apply = (b, [], True)
+
+        with patch.object(widget, "_apply_frame_to_editor", side_effect=_async_apply), \
+             patch.object(widget, "_sync_neighbor_frames") as sync_field, \
+             patch.object(editor, "centerOn") as center_on:
+            applied = widget._apply_follow_commit_visual(b)
+
+        self.assertIs(applied, True)
+        self.assertEqual(widget._follow_pending_finalize, b)
+        # Ни якорь, ни поле не тронуты преждевременно: якорь ещё выставлен, centerOn не дёрган.
+        center_on.assert_not_called()
+        sync_field.assert_not_called()
+        self.assertIsNotNone(widget._follow_view_anchor)
+        self.assertEqual(widget._follow_view_anchor, (b, target))
+
+    def _run_async_follow_flush(self) -> dict[str, object]:
+        """А2 (вторая половина): real ``_flush_pending_editor_frame_apply`` finalizes follow.
+
+        Поле засеяно относительно A, коммит отложил финализацию на B (async). Возвращает запись
+        вызовов, чтобы проверить in-place ре-анкер (без очист) и единственный якорь.
+        """
+        widget = self.widget
+        editor = widget.polygon_editor
+        scene = editor._editor_scene
+        with QSignalBlocker(widget.show_neighbor_frames_checkbox):
+            widget.show_neighbor_frames_checkbox.setChecked(True)
+        with QSignalBlocker(widget.show_neighbor_vectors_checkbox):
+            widget.show_neighbor_vectors_checkbox.setChecked(False)
+        a = str(Path(r"d:\frames\a.png"))
+        b = str(Path(r"d:\frames\b.png"))
+        self._seed_follow_field([a, b], a)
+        # Коммит уже отложил финализацию: workspace на B, pending-подмена main и finalize на B.
+        widget._workspace._current_image_path = b
+        widget._workspace._current_state = ImageProcessingState(
+            image_path=b, source_image=np.zeros((32, 32), dtype=np.uint8)
+        )
+        widget._pending_editor_frame_apply = (b, [], True)
+        widget._follow_pending_finalize = b
+        target = QPointF(-50.0, 40.0)
+        widget._follow_view_anchor = (b, target)
+
+        clear_calls: list[bool] = []
+        real_clear = scene.clear_neighbor_frames
+
+        def _spy_clear():
+            clear_calls.append(True)
+            real_clear()
+
+        scene.clear_neighbor_frames = _spy_clear  # type: ignore[method-assign]
+        image = QImage(32, 32, QImage.Format.Format_RGB32)
+        image.fill(0)
+        record: dict[str, object] = {"center_on": [], "clear": None}
+        try:
+            with patch.object(widget, "_apply_editor_vectors_for_frame") as _vec, \
+                 patch.object(widget, "_schedule_deferred_frame_overlays"), \
+                 patch.object(widget, "_update_vector_edit_status_label"), \
+                 patch.object(widget, "_schedule_deferred_geometry_validation"), \
+                 patch.object(widget, "_ensure_neighbor_pyramid_or_prompt", return_value=True), \
+                 patch.object(widget, "_try_load_neighbor_preview_image", return_value=image), \
+                 patch.object(widget, "_schedule_neighbor_frames_after_main_image_ready") as sched, \
+                 patch.object(editor, "centerOn",
+                              side_effect=lambda point, *_a: record["center_on"].append(point)):
+                clear_calls.clear()  # измеряем только время финализации
+                widget._flush_pending_editor_frame_apply(b)
+        finally:
+            scene.clear_neighbor_frames = real_clear  # type: ignore[method-assign]
+        record["clear"] = clear_calls
+        record["sched"] = sched
+        record["spec_paths"] = {p for _c, _r, p in widget._neighbor_frame_specs}
+        record["sync_path"] = widget._neighbor_sync_image_path
+        record["pending"] = getattr(widget, "_pending_editor_frame_apply", None)
+        return record
+
+    def test_follow_commit_visual_finalizes_field_and_anchor_on_main_flush(self) -> None:
+        # А2 (вторая половина): на приземлении main финализация выполняет РЕАЛЬНЫЙ in-place
+        # ре-анкер (без очист) и применяет якорь ровно один; штатный пересинк соседей пропущен.
+        record = self._run_async_follow_flush()
+        # Pending main потреблён, finalize снят.
+        self.assertIsNone(record["pending"])
+        self.assertIsNone(self.widget._follow_pending_finalize)
+        # Поле реально перепривязано на B и НЕ чистилось (in-place).
+        self.assertEqual(str(Path(record["sync_path"])), str(Path(self.widget._workspace.current_image_path or "")))
+        self.assertEqual(record["clear"], [])
+        spec_paths = record["spec_paths"]
+        self.assertNotIn(str(Path(r"d:\frames\b.png")), spec_paths)
+        self.assertIn(str(Path(r"d:\frames\a.png")), spec_paths)
+        # Якорь применён ровно один (main теперь в (0,0)); штатный пересинк соседей не дёрган.
+        self.assertEqual(record["center_on"], [QPointF(-50.0, 40.0)])
+        record["sched"].assert_not_called()
+
+    def test_flush_pending_editor_frame_still_resyncs_without_follow(self) -> None:
+        # Регресс: при отсутствии отложенной follow-финализации flush по-прежнему зовёт
+        # штатный пересинк соседей (защита от регресса в non-follow пути).
+        widget = self.widget
+        path = str(Path(r"d:\frames\plain.png"))
+        widget._follow_pending_finalize = None
+        widget._workspace._current_image_path = path
+        widget._workspace._current_state = ImageProcessingState(
+            image_path=path, source_image=np.zeros((32, 32), dtype=np.uint8)
+        )
+        widget._pending_editor_frame_apply = (path, [], True)
+        with patch.object(widget, "_apply_editor_vectors_for_frame"), \
+             patch.object(widget, "_schedule_deferred_frame_overlays"), \
+             patch.object(widget, "_update_vector_edit_status_label"), \
+             patch.object(widget, "_schedule_deferred_geometry_validation"), \
+             patch.object(widget, "_schedule_neighbor_frames_after_main_image_ready") as sched:
+            widget._flush_pending_editor_frame_apply(path)
+        sched.assert_called_once()
+
+    def test_finish_frame_load_ui_defers_anchor_while_finalize_pending(self) -> None:
+        # А3: хвост finish не дёргает якорь, когда финализация follow отложена на приземление
+        # main (иначе преждевременный скачок к ещё не подменённому кадру); без finalize — как раньше.
+        widget = self.widget
+        path = str(Path(r"d:\frames\right.png"))
+        state = ImageProcessingState(image_path=path, source_image=np.zeros((8, 8), dtype=np.uint8))
+        widget._workspace._current_image_path = path
+        widget._workspace._current_state = state
+        anchor_calls: list[object] = []
+
+        def _noop(*_a, **_k):
+            return None
+
+        def _run(finalize_pending: bool) -> list[object]:
+            widget._follow_pending_finalize = path if finalize_pending else None
+            anchor_calls.clear()
+            with patch.object(widget, "_apply_follow_commit_visual", return_value=True), \
+                 patch.object(widget, "_show_produced_recognition_for_current_file", side_effect=_noop), \
+                 patch.object(widget, "_save_persisted_current_image_path", side_effect=_noop), \
+                 patch.object(widget, "_is_extraction_mode_enabled", return_value=False), \
+                 patch.object(widget, "_handle_gamification_ui_event", side_effect=_noop), \
+                 patch.object(widget, "_find_matching_cif_path", return_value=None), \
+                 patch.object(widget, "_clear_stale_preprocessed_image_for_current_pipeline", side_effect=_noop), \
+                 patch.object(widget, "_defer_frame_chrome_updates", side_effect=_noop), \
+                 patch.object(widget, "_apply_follow_view_anchor",
+                              side_effect=lambda p, *_a, **_k: anchor_calls.append(p)), \
+                 patch.object(widget, "_resume_frame_matrix_thumbnail_loading", side_effect=_noop), \
+                 patch.object(widget, "_prepared_image_update_required", return_value=False), \
+                 patch.object(widget, "_append_log", side_effect=_noop), \
+                 patch.object(widget, "_schedule_frame_prefetch", side_effect=_noop):
+                widget._finish_frame_load_ui(
+                    WorkspaceLoadResult(image_path=path, state=state, cache_hit=True),
+                    load_vectors=False,
+                )
+            return list(anchor_calls)
+
+        # Финализация отложена → якорь НЕ применяется на хвосте finish.
+        self.assertEqual(_run(True), [])
+        # Нет отложенной финализации → якорь применяется как раньше.
+        self.assertEqual(_run(False), [path])
 
     def _run_finish_frame_load_with_follow(self, handled: bool) -> dict[str, int]:
         """Прогоняет _finish_frame_load_ui с подставленным результатом follow-коммита.
@@ -356,7 +597,7 @@ class FrameMatrixNavigationMixin:
              patch.object(widget, "_clear_stale_preprocessed_image_for_current_pipeline", side_effect=_noop), \
              patch.object(widget, "_apply_frame_to_editor",
                           side_effect=lambda *_a, **kw: record["apply_calls"].append(kw)), \
-             patch.object(widget, "_apply_cached_neighbor_frames",
+             patch.object(widget, "_sync_neighbor_frames",
                           side_effect=lambda *_a, **_k: record.__setitem__("field", int(record["field"]) + 1)), \
              patch.object(widget, "_center_editor_on_current_main_image",
                           side_effect=lambda *_a, **_k: record.__setitem__("center", int(record["center"]) + 1)), \

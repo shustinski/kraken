@@ -93,14 +93,34 @@ class QueuePreviewProcessingMixin:
 
         Вызывается из ``_finish_frame_load_ui``: если для этого кадра идёт follow-коммит
         (``_follow_commit_in_flight``), в одной no-paint транзакции подменяем ГЛАВНОЕ
-        изображение кандидата и редактируемый слой, перестраиваем видимое поле соседей на
-        месте и возвращаем вьюпорт в запомненную мировую точку — без штатных очист/центрирование,
-        чтобы не было пустоты и скачка позиции. Возвращает True, когда визуал применён
-        (вызывающий должен пропустить штатный путь поля), иначе False.
+        изображение кандидата и редактируемый слой. Дальше два варианта, чтобы поле и
+        вьюпорт перестроились ровно КОГДА главный кадр реально встал в (0,0):
+        - СИНХРОННО (пиксма кандидата уже в кэше → main подменён сразу): прямо здесь, внутри
+          этой же внешней транзакции, делаем НАСТОЯЩИЙ in-place ре-анкер поля
+          (``_sync_neighbor_frames`` при ``_follow_reanchor_in_place``: без очист, продвигает
+          ``_neighbor_sync_image_path`` и пересчитывает specs относительно нового current)
+          и возвращаем вьюпорт в запомненную мировую точку;
+        - АСИНХРОННО (main отложен на display-ready): откладываем финализацию
+          (``_follow_pending_finalize``) — её выполнит ``_flush_pending_editor_frame_apply``
+          внутри suspend-транзакции приземления main, в той же отрисовке, что и подмена кадра.
+        Так не было ни пустоты, ни преждевременного скачка вьюпорта. Возвращает True, когда
+        визуал применён (вызывающий должен пропустить штатный путь поля), иначе False.
         """
         pending = getattr(self, "_follow_commit_in_flight", None)
         if pending is None or str(Path(pending)) != str(Path(image_path)):
             return False
+
+        def _reanchor_in_place_and_anchor() -> None:
+            # 2) НАСТОЯЩИЙ in-place ре-анкер поля на новом current: ``_sync_neighbor_frames``
+            #    при этом флаге НЕ чистит поле, продвигает ``_neighbor_sync_image_path`` и
+            #    пересчитывает specs относительно нового кадра (вызывая apply_cached на месте).
+            self._follow_reanchor_in_place = True
+            self._sync_neighbor_frames()
+            # ``_sync_neighbor_frames`` может выйти рано (до сброса) — гарантированно снимаем,
+            # чтобы не оставить «залипший» режим in-place.
+            self._follow_reanchor_in_place = False
+            # 3) Вьюпорт в запомненную мировую точку: кандидат теперь в (0,0).
+            self._apply_follow_view_anchor(image_path)
 
         def _commit() -> None:
             # 1) Подменяем ГЛАВНОЕ изображение кандидата и ре-таргетим редактируемый слой,
@@ -113,14 +133,15 @@ class QueuePreviewProcessingMixin:
                 clear_neighbors=False,
                 sync_neighbors=False,
             )
-            # 2) Ре-анкер поля на месте: ``_sync_neighbor_frames`` при этом флаге не чистит поле.
-            self._follow_reanchor_in_place = True
-            self._apply_cached_neighbor_frames()
-            # ``_sync_neighbor_frames`` может выйти рано (до apply) и не сбросить флаг —
-            # гарантированно снимаем его, чтобы не оставить «залипший» режим in-place.
-            self._follow_reanchor_in_place = False
-            # 3) Вьюпорт в запомненную мировую точку: кандидат теперь в (0,0).
-            self._apply_follow_view_anchor(image_path)
+            # Развилка sync/async по факту: остался ли главный кадр в подвешенном состоянии.
+            pending_apply = getattr(self, "_pending_editor_frame_apply", None)
+            if pending_apply is not None and str(Path(pending_apply[0])) == str(Path(image_path)):
+                # main отложен на display-ready → финализируй (поле+якорь) там, в одной
+                # отрисовке с приземлением main, чтобы не было преждевременного скачка.
+                self._follow_pending_finalize = str(Path(image_path))
+            else:
+                # main уже в (0,0) → финализируй сейчас, внутри этой же внешней транзакции.
+                _reanchor_in_place_and_anchor()
 
         self._suspend_editor_viewport_updates(_commit)
         self._follow_commit_in_flight = None

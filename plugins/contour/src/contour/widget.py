@@ -378,6 +378,11 @@ class PolygonExtractionWidget(
         # Путь кадра follow-переключения для которого идёт атомарный коммит визуала; выставляется
         # в активации следования (preserve_view) до load_image и читается в _finish_frame_load_ui.
         self._follow_commit_in_flight: str | None = None
+        # Путь кадра follow-переключения, у которого подмена main асинхронна и финализация
+        # (in-place ре-анкер поля + якорь вьюпорта) отложена на display-ready main
+        # (_flush_pending_editor_frame_apply). Ставится в _apply_follow_commit_visual, снимается
+        # там же при финализации или любым не-follow load.
+        self._follow_pending_finalize: str | None = None
         self._image_selection_request_serial = 0
         self._deferred_image_load_timers: list[QTimer] = []
         self._defer_vector_load_until_cif_index = False

@@ -22,6 +22,7 @@ param(
     [string]$Command = 'status',
 
     # Plugin id passed to `kraken_agent --daemon` (contour, neuralimage, ...).
+    [ValidateSet('contour', 'neuralimage')]
     [string]$Plugin = 'contour',
 
     # Profile JSON: {"server_url", "resources", "token_file", "plugins_config"}.
@@ -122,6 +123,8 @@ function Get-SupervisedPid {
     if (-not [int]::TryParse(($raw | ForEach-Object { $_.Trim() }), [ref]$value)) { return $null }
     $proc = Get-Process -Id $value -ErrorAction SilentlyContinue
     if ($null -eq $proc) { return $null }
+    # A PID may have been reassigned since the supervisor wrote the file.
+    if ($proc.StartTime -gt (Get-Item -LiteralPath $PidFile).LastWriteTime) { return $null }
     return $value
 }
 
@@ -160,24 +163,30 @@ function Invoke-RunCommand {
             $startInfo.RedirectStandardError = $true
             $proc = New-Object System.Diagnostics.Process
             $proc.StartInfo = $startInfo
-            [void]$proc.Start()
-            Write-LogLine ("daemon started pid={0}" -f $proc.Id)
-            while (-not $proc.WaitForExit(1000)) {
-                if (Test-Path -LiteralPath $StopFlag) {
-                    Write-LogLine ("stop requested, terminating daemon pid={0}" -f $proc.Id)
-                    try {
+            # Drain both pipes concurrently. Waiting before reading can deadlock a verbose daemon.
+            $prefix = Join-Path $LogDir ("worker-{0}.{1}" -f $Plugin, (Get-Date -Format 'yyyy-MM-dd'))
+            $stdout = $stderr = $null
+            try {
+                $stdout = [IO.File]::Open("$prefix.out.log", 'Append', 'Write', 'Read')
+                $stderr = [IO.File]::Open("$prefix.err.log", 'Append', 'Write', 'Read')
+                [void]$proc.Start()
+                $outTask = $proc.StandardOutput.BaseStream.CopyToAsync($stdout)
+                $errTask = $proc.StandardError.BaseStream.CopyToAsync($stderr)
+                Write-LogLine ("daemon started pid={0}" -f $proc.Id)
+                while (-not $proc.WaitForExit(1000)) {
+                    if ((Test-Path -LiteralPath $StopFlag) -or $outTask.IsFaulted -or $errTask.IsFaulted) {
                         if (-not $proc.HasExited) { $proc.Kill() }
-                    } catch {
-                        Invoke-QuietNative { & taskkill.exe /PID $proc.Id /T /F } | Out-Null
+                        $proc.WaitForExit()
+                        break
                     }
-                    return
                 }
+                [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask))
+                $code = $proc.ExitCode
+            } finally {
+                if ($stdout) { $stdout.Dispose() }
+                if ($stderr) { $stderr.Dispose() }
+                $proc.Dispose()
             }
-            $out = $proc.StandardOutput.ReadToEnd()
-            $err = $proc.StandardError.ReadToEnd()
-            if ($out) { Add-Content -LiteralPath $LogFile -Value $out -Encoding UTF8 -ErrorAction SilentlyContinue }
-            if ($err) { Add-Content -LiteralPath $LogFile -Value ("STDERR`n{0}" -f $err) -Encoding UTF8 -ErrorAction SilentlyContinue }
-            $code = $proc.ExitCode
             Write-LogLine ("daemon exited code={0}" -f $code)
             if (Test-Path -LiteralPath $StopFlag) { return }
             Write-LogLine ("restarting in {0}s" -f $backoff)
@@ -203,7 +212,9 @@ function Invoke-InstallCommand {
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argument
     $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal -Force -ErrorAction Stop | Out-Null
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero)
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null
     Write-Output ("task registered: {0}" -f $TaskName)
 }
 

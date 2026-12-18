@@ -198,7 +198,8 @@ class RemoteSyncClient:
             else:
                 LOGGER.warning("Kraken remote WebSocket error: %s", exc)
 
-        failures = 0
+        initial_delay = min(self._retry_base_seconds, self._retry_max_seconds)
+        delay = initial_delay
         while not self._stop.is_set() and not self._auth_expired.is_set():
             opened = threading.Event()
             app = WebSocketApp(
@@ -221,8 +222,7 @@ class RemoteSyncClient:
             if self._auth_expired.is_set():
                 break
             if opened.is_set():
-                failures = 0
-            delay = min(self._retry_base_seconds * (2 ** failures), self._retry_max_seconds)
-            failures += 1
+                delay = initial_delay
             if self._stop.wait(delay):
                 break
+            delay = min(delay * 2, self._retry_max_seconds)

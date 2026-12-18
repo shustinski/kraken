@@ -128,6 +128,13 @@ pytest.importorskip("PyQt6")
 # Imported so existing callers and tests can patch or import these names
 # from this module after the implementation moved into focused units.
 _FACADE_EXPORTS = (
+    test_delete_project_confirmation_accepts_invisible_name_variant,
+    test_delete_project_confirmation_blocks_wrong_name_and_shows_expected,
+    test_layer_delete_confirmation_accepts_invisible_name_variant,
+    test_layer_delete_confirmation_blocks_wrong_name_and_shows_expected,
+    test_archive_layer_prompts_reason_and_passes_it,
+    test_archive_layer_accepts_empty_reason,
+    test_archive_layer_cancel_skips_service,
     test_review_return_preview_is_resizable,
     test_review_return_without_changed_files_refreshes_current_matrix,
     test_non_running_agent_jobs_do_not_block_close,

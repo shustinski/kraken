@@ -9,6 +9,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
+    [ValidateSet('contour', 'neuralimage')]
     [string]$Plugin,
     [string]$ServerUrl,
     [string]$Token,
@@ -20,20 +21,6 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-
-function Invoke-QuietNative {
-    # PS 5.1 raises NativeCommandError for native stderr when EAP=Stop;
-    # run the tool with EAP=Continue and let $LASTEXITCODE speak.
-    param([scriptblock]$Block)
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $output = & $Block 2>$null
-        return $output
-    } finally {
-        $ErrorActionPreference = $previous
-    }
-}
 
 if (-not $KrakenHome) {
     $KrakenHome = Join-Path $env:ProgramData 'Kraken\Agent'
@@ -67,58 +54,44 @@ function Write-ProfileFile {
         server_url = $ServerUrl
         resources = [ordered]@{
             cpu_threads = [Environment]::ProcessorCount
-            workers = 2
+            workers = if ($PluginId -eq 'neuralimage') { 1 } else { [Math]::Min(2, [Environment]::ProcessorCount) }
             memory_mb = 16384
             device = 'cpu'
             vram_mb = 0
         }
-        token_file = (Join-Path $KrakenHome 'compute\worker.token')
-        plugins_config = if ($PluginsConfig) { $PluginsConfig } else { (Join-Path $KrakenHome 'plugin-registry.json') }
     }
-    $profile | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $profilePath -Encoding UTF8
-    Write-Output ("profile written: {0}" -f $profilePath)
+    $registry = Join-Path $KrakenHome 'plugin-registry.json'
+    if ($PluginsConfig) { $profile.plugins_config = (Resolve-Path -LiteralPath $PluginsConfig).Path }
+    elseif (Test-Path -LiteralPath $registry) { $profile.plugins_config = $registry }
 
+    $tokenFile = Join-Path $KrakenHome 'compute\worker.token'
     if ($Token) {
-        $tokenFile = $profile.token_file
-        $encoded = ConvertTo-SecureJsonFallback -Token $Token -TokenPath $tokenFile
-        Write-Output ("token stored: {0} (DPAPI={1})" -f $tokenFile, $encoded)
+        Save-ProtectedToken -Token $Token -TokenPath $tokenFile
     }
-    return $profilePath
+    if (Test-Path -LiteralPath $tokenFile) { $profile.token_file = $tokenFile }
+    elseif (-not $env:KRAKEN_AGENT_TOKEN) { throw 'Supply a token for the new agent profile.' }
+    $profile | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $profilePath -Encoding UTF8
+    Write-Verbose ("profile written: {0}" -f $profilePath)
 }
 
-function ConvertTo-SecureJsonFallback {
+function Save-ProtectedToken {
     param([string]$Token, [string]$TokenPath)
     $pythonSnippet = @'
 import sys
 from pathlib import Path
-try:
-    from kraken_server.configuration import protect_secret
-except Exception:
-    Path(sys.argv[2]).write_text(sys.argv[1], encoding="utf-8-sig")
-    print("plain")
-else:
-    protect_secret(sys.argv[1], Path(sys.argv[2]))
-    print("dpapi")
+from kraken_server.configuration import protect_secret
+protect_secret(sys.stdin.buffer.read().decode('utf-8').strip(), Path(sys.argv[1]))
 '@
-    $snippetFile = Join-Path $env:TEMP ('kraken_token_protect_{0}.py' -f $PID)
-    Set-Content -LiteralPath $snippetFile -Value $pythonSnippet -Encoding UTF8
-    try {
-        $result = Invoke-QuietNative { & $PythonExe $snippetFile $Token $TokenPath }
-        if ($LASTEXITCODE -ne 0) {
-            Set-Content -LiteralPath $TokenPath -Value $Token -Encoding UTF8
-            return 'plain(fallback)'
-        }
-        return ($result | Select-Object -First 1)
-    } finally {
-        Remove-Item -LiteralPath $snippetFile -Force -ErrorAction SilentlyContinue
-    }
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $Token | & $PythonExe -c $pythonSnippet $TokenPath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not protect the agent token.' }
 }
 
 $installed = @()
 if ($Plugin) {
     $profilePath = Join-Path $KrakenHome ("compute\{0}\profile.json" -f $Plugin)
     if (-not (Test-Path -LiteralPath $profilePath)) {
-        $profilePath = Write-ProfileFile -PluginId $Plugin
+        Write-ProfileFile -PluginId $Plugin
     }
     $installed += $Plugin
 } else {
@@ -141,10 +114,6 @@ if ($Plugin) {
 foreach ($pluginId in $installed) {
     $profilePath = Join-Path $KrakenHome ("compute\{0}\profile.json" -f $pluginId)
     & $daemonScript -Command install -Plugin $pluginId -Profile $profilePath -PythonExe $PythonExe -KrakenHome $KrakenHome
-    if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-        Write-Error ("install failed for {0}" -f $pluginId)
-        exit 2
-    }
     if (-not $NoStart) {
         & $daemonScript -Command start -Plugin $pluginId -Profile $profilePath -PythonExe $PythonExe -KrakenHome $KrakenHome
     }

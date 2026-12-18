@@ -12,6 +12,9 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
+if ($PurgeData -and $Plugin) {
+    throw 'PurgeData removes shared agent data and cannot be combined with Plugin.'
+}
 if (-not $KrakenHome) {
     $KrakenHome = Join-Path $env:ProgramData 'Kraken\Agent'
 }
@@ -44,9 +47,9 @@ if ($plugins.Count -eq 0) {
     Write-Output ("tasks removed for: {0}" -f ($plugins -join ', '))
 }
 
-if ($PurgeData) {
-    if (Test-Path -LiteralPath $KrakenHome) {
-        Remove-Item -LiteralPath $KrakenHome -Recurse -Force
-        Write-Output ("data removed: {0}" -f $KrakenHome)
-    }
+if ($PurgeData -and $plugins.Count -gt 0) {
+    $root = (Get-Item -LiteralPath $KrakenHome).FullName
+    if ($root -eq [IO.Path]::GetPathRoot($root)) { throw 'Cannot purge a drive root.' }
+    Remove-Item -LiteralPath $root -Recurse -Force
+    Write-Output ("data removed: {0}" -f $root)
 }

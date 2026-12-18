@@ -89,7 +89,7 @@ def test_neighbor_sync_without_reanchor_clears_neighbor_frames(qtbot):
         clear_calls.append(True)
         real_clear()
 
-    monkey_clear = getattr(scene, "clear_neighbor_frames")
+    monkey_clear = scene.clear_neighbor_frames
     scene.clear_neighbor_frames = _spy_clear  # type: ignore[method-assign]
     try:
         paths = ["current.png", "neighbor.png"]

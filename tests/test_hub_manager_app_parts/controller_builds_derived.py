@@ -126,7 +126,12 @@ def test_controller_builds_derived_job_karakal_and_virtual_properties(tmp_path: 
     controller._pipeline_snapshot = lambda *_args: snapshot
     snapshots = []
     controller._open_properties = snapshots.append
-    controller._open_node_properties = lambda snapshot, _profile: snapshots.append(snapshot)
+
+    def capture_properties(snapshot, profile):
+        snapshots.append(snapshot)
+        profile.finish(ready=True)
+
+    controller._open_node_properties = capture_properties
 
     controller._show_node_properties("layer-1", derived)
     assert dict(snapshots[-1].properties)["Количество файлов"] == 1

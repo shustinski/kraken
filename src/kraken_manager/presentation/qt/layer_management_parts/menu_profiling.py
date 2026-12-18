@@ -8,6 +8,7 @@ import pstats
 import sys
 from time import perf_counter
 
+from kraken_core.frame_matrix.profiling import is_profiler_conflict
 
 # Set to False to disable diagnostics without changing launch arguments.
 PROFILE_LAYER_ACTION_MENU = True
@@ -30,7 +31,14 @@ def profile_menu_open(target: str) -> Iterator[Callable[[str], None]]:
         stages.append((stage, (now - previous) * 1000))
         previous = now
 
-    profiler.enable()
+    try:
+        profiler.enable()
+    except ValueError as exc:
+        if not is_profiler_conflict(exc):
+            raise
+        # A concurrent zoom or properties profile owns the interpreter's profiler.
+        yield lambda _stage: None
+        return
     try:
         yield checkpoint
     finally:

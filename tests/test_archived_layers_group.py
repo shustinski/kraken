@@ -1,10 +1,8 @@
 """Group «Архивированные» in the layer manager: visibility, header count, restore route."""
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 import pytest
-from PyQt6.QtCore import QPoint
 from PyQt6.QtWidgets import QMenu
 
 from kraken_manager.presentation.qt.layer_management_parts.layer_manager_dialog import (

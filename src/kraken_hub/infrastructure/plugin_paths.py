@@ -10,8 +10,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from kraken_core.runtime import workspace_root
-
 
 def registered_plugins_dir() -> Path:
     explicit = os.getenv("KRAKEN_REGISTERED_PLUGINS_DIR", "").strip()

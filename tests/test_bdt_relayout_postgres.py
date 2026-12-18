@@ -13,13 +13,11 @@ the two read paths agree.
 """
 from __future__ import annotations
 
-from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
 
 from kraken_manager.domain.artifacts import (
-    ArtifactScope,
     deterministic_frame_series_id,
 )
 from kraken_manager.domain.project import deterministic_frame_id

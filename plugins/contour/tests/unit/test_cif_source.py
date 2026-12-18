@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 from contextlib import contextmanager
-from pathlib import Path
 
 import pytest
 
@@ -56,7 +55,7 @@ def test_stream_loads_parses_and_caches_parsed_polygons(tmp_path):
     blobs = {"labels/f1.cif": CIF_TEXT.encode("utf-8")}
     loader = _loader(tmp_path, blobs)
 
-    name, size, polygons = loader(_label_path(tmp_path, "f1"))
+    _, _, polygons = loader(_label_path(tmp_path, "f1"))
     assert len(polygons) >= 1
     assert loader.source.opens["labels/f1.cif"] == 1
 
@@ -125,9 +124,10 @@ def test_headless_dataset_prepare_streams_cif_without_staging(tmp_path, monkeypa
     import hashlib
     import io
 
+    from kraken_core.plugin_protocol import PluginFrameInput, PluginJobManifest
+
     from contour import worker
     from contour.kraken_bridge import ContourKrakenSession
-    from kraken_core.plugin_protocol import PluginFrameInput, PluginJobManifest
 
     digest = lambda payload: hashlib.sha256(payload).hexdigest()  # noqa: E731
     image = b"\x89PNG fake image payload"

@@ -1,7 +1,10 @@
 """editor_view: follow the viewport to the dominant frame in the neighbor-frame field."""
 from __future__ import annotations
+
 from time import perf_counter
+
 from PyQt6.QtCore import QRectF
+
 from contour.application.frame_lod import dominant_follow_candidate
 from contour.graphics.editor_view_parts.module_state import _NEIGHBOR_FRAME_FOLLOW_GRACE_MS
 

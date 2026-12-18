@@ -30,4 +30,3 @@ class LayerManagerActivateMixin:
         latest = self.service.get_project(project.id)
         if latest is not None:
             self._load_layers(workspace, latest)
-

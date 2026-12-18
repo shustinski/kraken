@@ -29,7 +29,7 @@ _EXTRA_SPACES = (
 
 def _normalize(value: str) -> str:
     """Fold invisible and case-only differences while keeping the word intact."""
-    result = unicodedata.normalize("NFKC", value)
+    result = unicodedata.normalize("NFC", value)
     for marker in _ZERO_WIDTH:
         result = result.replace(marker, "")
     for space in _EXTRA_SPACES:
@@ -43,4 +43,5 @@ def confirmation_matches(text: str, expected: str) -> bool:
     Only invisible (zero-width, alternate space) and letter-case differences are
     tolerated; the typed value must still be the very same word.
     """
-    return _normalize(text) == _normalize(expected)
+    name = _normalize(expected)
+    return bool(name) and _normalize(text) == name

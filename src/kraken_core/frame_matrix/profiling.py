@@ -239,7 +239,7 @@ def begin_region(kind: str, *, label: str = "") -> ProfileSession | None:
         profiler.enable()
         active = True
     except ValueError as exc:
-        if not _is_profiler_conflict(exc):
+        if not is_profiler_conflict(exc):
             raise
         active = False
     return ProfileSession(
@@ -441,7 +441,7 @@ def begin_matrix_zoom(initial_zoom: float, target_zoom: float) -> MatrixZoomProf
         session.profiler.enable()
         session.active = True
     except ValueError as exc:
-        if not _is_profiler_conflict(exc):
+        if not is_profiler_conflict(exc):
             raise
     _write_report(
         config.log_path,
@@ -459,7 +459,7 @@ def begin_thumbnail_batch() -> ThumbnailBatchProfile | None:
     )
 
 
-def _is_profiler_conflict(exc: ValueError) -> bool:
+def is_profiler_conflict(exc: ValueError) -> bool:
     message = str(exc)
     return (
         "Another profiling tool is already active" in message

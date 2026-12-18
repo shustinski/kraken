@@ -63,6 +63,7 @@ class AssetTabsVennMixin:
             )
 
             self.assertEqual(item.icon().cacheKey(), before)
+            self.assertTrue(self.widget._thumbnail_thread_pool.waitForDone(3000))
 
     def test_thumbnail_grid_uses_graphics_view_scroll_surface(self) -> None:
         self.assertTrue(hasattr(self.widget, "thumbnail_grid_scroll_area"))

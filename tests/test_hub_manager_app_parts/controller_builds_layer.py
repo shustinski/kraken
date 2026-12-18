@@ -137,7 +137,12 @@ def test_controller_builds_layer_and_representation_properties(tmp_path: Path) -
     )
     snapshots = []
     controller._open_properties = snapshots.append
-    controller._open_node_properties = lambda snapshot, _profile: snapshots.append(snapshot)
+
+    def capture_properties(snapshot, profile):
+        snapshots.append(snapshot)
+        profile.finish(ready=True)
+
+    controller._open_node_properties = capture_properties
 
     controller._show_layer_properties("layer-1")
     layer_properties = dict(snapshots[-1].properties)

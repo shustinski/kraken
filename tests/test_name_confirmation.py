@@ -51,6 +51,8 @@ def test_confirmation_matches_tolerates_invisible_differences(
     [
         # Genuinely different names must stay rejected.
         ("Atmega2", "Atmega"),
+        ("Metal 2", "Metal ²"),
+        ("", "\u200b"),
         ("Atmem", "Atmega"),
         ("", "Atmega"),
         ("   ", "Atmega"),

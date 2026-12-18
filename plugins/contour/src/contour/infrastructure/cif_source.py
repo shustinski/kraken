@@ -44,7 +44,7 @@ class AssetCifLoader:
     logical_root: Path
     max_bytes: int = _DEFAULT_MAX_BYTES
     profile_callback: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
-    _cache: "OrderedDict[str, tuple[LoadedCif, int]]" = field(default_factory=OrderedDict, repr=False, compare=False)
+    _cache: OrderedDict[str, tuple[LoadedCif, int]] = field(default_factory=OrderedDict, repr=False, compare=False)
     _cache_bytes: int = field(default=0, repr=False, compare=False)
     _lock: RLock = field(default_factory=RLock, repr=False, compare=False)
 

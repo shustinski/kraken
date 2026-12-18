@@ -82,6 +82,19 @@ def _install_fake_websocket(monkeypatch, behavior) -> list:
     return created
 
 
+def test_long_outage_keeps_retrying_at_the_configured_limit(monkeypatch):
+    client = _make_client([], [])
+
+    def disconnect(app, index):
+        if index == 1100:
+            client._stop.set()
+
+    _install_fake_websocket(monkeypatch, disconnect)
+    client._run()
+    assert client._stop.waits[:3] == [1.0, 2.0, 4.0]
+    assert client._stop.waits[-1] == 4.0
+
+
 def _reject_handshake(app, status_code: int) -> None:
     error = WebSocketBadStatusException(f"Handshake status {status_code}", status_code=status_code)
     app.handlers["on_error"](app, error)

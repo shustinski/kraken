@@ -1,5 +1,6 @@
 """editor_view: follow the viewport to the dominant frame in the frame field."""
 from __future__ import annotations
+
 from PyQt6.QtCore import QRectF
 
 

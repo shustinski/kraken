@@ -185,3 +185,5 @@ class IngestDroppedPathsMixin:
 
             self.assertEqual(self.widget.thumbnail_grid.count(), len(image_paths))
             self.assertEqual(index_requests, [str(Path(directory))])
+            # Windows cannot remove the temporary images while thumbnails are reading them.
+            self.assertTrue(self.widget._thumbnail_thread_pool.waitForDone(3000))

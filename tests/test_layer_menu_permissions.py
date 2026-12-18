@@ -17,6 +17,17 @@ from kraken_manager.presentation.qt.layer_management_parts.layer_manager_dialog 
 from kraken_manager.presentation.qt.models import LayerListItem
 
 
+def test_menu_remains_available_during_another_profile(monkeypatch):
+    from kraken_manager.presentation.qt.layer_management_parts import menu_profiling
+
+    def conflict():
+        raise ValueError("Another profiling tool is already active")
+
+    monkeypatch.setattr(menu_profiling.cProfile, "Profile", lambda: SimpleNamespace(enable=conflict))
+    with menu_profiling.profile_menu_open("layer") as checkpoint:
+        checkpoint("permissions")
+
+
 @pytest.mark.parametrize("target", ["layer", "pipeline"])
 def test_menu_fetches_permissions_once_and_refreshes_after_revocation(qtbot, monkeypatch, target):
     calls = []

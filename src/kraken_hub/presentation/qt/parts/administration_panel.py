@@ -116,7 +116,7 @@ def _administration_panel(
             "RepresentationRenamed": "Переименована репрезентация",
             "RepresentationActivated": "Репрезентация активирована",
             "RepresentationDeactivated": "Репрезентация деактивирована",
-            "RepresentationArchived": "Репрезентация архивирована",
+            "RepresentationArchived": "Блок удалён",
             "ReviewBatchCreated": "Создано задание на проверку",
             "ReviewBatchIssued": "Задание выдано",
             "ReviewBatchReexported": "Пакет выдан повторно",

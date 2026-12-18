@@ -13,8 +13,16 @@ class LoadImageMixin:
         *,
         load_vectors: bool | None = None,
         preserve_editor_view_position: bool = False,
+        follow_commit: bool = False,
     ) -> None:
         normalized_load_path = str(Path(path))
+        # Единый перехватчик залипания follow-состояния: ЛЮБОЙ вызов load_image (проходит
+        # все входы навигации — матрица, двойной клик, prefetch, drain, reload) переназначает
+        # follow-флаг и якорь. follow_commit=True выставляется только автосменой следованием;
+        # иначе флаг гасится, чтобы поздняя ручная навигация не подхватила stale follow-коммит.
+        self._follow_commit_in_flight = normalized_load_path if follow_commit else None
+        if not follow_commit:
+            self._follow_view_anchor = None
         self._preserve_editor_view_position_path = (
             normalized_load_path if preserve_editor_view_position else None
         )

@@ -82,9 +82,10 @@ class FrameMatrixNavigationMixin:
         # re-anchor флаг в активации НЕ выставляем — им владеет транзакция коммита (R1).
         self.assertIsNot(getattr(self.widget, "_follow_reanchor_in_place", False), True)
 
-    def test_follow_commit_supersede_latest_wins(self) -> None:
-        # «Последний отдых побеждает»: новая активация перезаписывает _follow_commit_in_flight,
-        # а устаревшая загрузка не доходит до finish (supersede-guard в _begin_frame_load).
+    def test_follow_commit_supersede_latest_wins_via_reactivation(self) -> None:
+        # «Последний отдых побеждает» на уровне проводки: новая follow-активация перезаписывает
+        # _follow_commit_in_flight путём последнего кадра. (Защиту от позднего finish устаревшей
+        # загрузки обеспечивает отдельный supersede-guard в _begin_frame_load — здесь не проверяется.)
         paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]
         self.widget._workspace._image_paths = paths
         self.widget.load_image = lambda *_a, **_k: None  # type: ignore[method-assign]
@@ -94,6 +95,32 @@ class FrameMatrixNavigationMixin:
         self.widget._on_neighbor_frame_activated(paths[2], True)
 
         self.assertEqual(self.widget._follow_commit_in_flight, str(Path(paths[2])))
+
+    def test_follow_commit_flag_cleared_by_non_follow_load(self) -> None:
+        # Залипание: follow-загрузка прервалась (ошибка/supersede) → флаг остался = путь кандидата.
+        # Поздняя ручная навигация (без follow_commit) НЕ должна подхватить stale follow-коммит.
+        # Проверяем через РЕАЛЬНОЕ тело load_image (мокнут только begin_frame_load), чтобы
+        # присваивание флага в начале тела действительно выполнилось.
+        stale = str(Path(r"d:\frames\stale.png"))
+        other = str(Path(r"d:\frames\manual.png"))
+        self.widget._follow_commit_in_flight = stale
+        self.widget._follow_view_anchor = (stale, QPointF(1, 2))
+        with patch.object(self.widget, "_begin_frame_load"):
+            self.widget.load_image(other)
+        self.assertIsNone(self.widget._follow_commit_in_flight)
+        self.assertIsNone(self.widget._follow_view_anchor)
+
+    def test_follow_commit_flag_set_by_follow_load(self) -> None:
+        # Follow-загрузка (follow_commit=True) через РЕАЛЬНОЕ тело load_image выставляет флаг
+        # и сохраняет якорь (не гасит его).
+        path = str(Path(r"d:\frames\follow.png"))
+        anchor = (path, QPointF(3, 4))
+        self.widget._follow_view_anchor = anchor
+        with patch.object(self.widget, "_begin_frame_load"):
+            self.widget.load_image(path, preserve_editor_view_position=True, follow_commit=True)
+        self.assertEqual(self.widget._follow_commit_in_flight, str(Path(path)))
+        self.assertEqual(self.widget._follow_view_anchor, anchor)
+
 
     def test_follow_activation_without_preserve_view_arms_nothing(self) -> None:
         # Ручной выбор/двойной клик (preserve_view=False) НЕ вооружает атомарный коммит:

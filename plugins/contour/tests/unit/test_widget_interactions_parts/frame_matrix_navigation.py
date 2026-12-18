@@ -318,6 +318,145 @@ class FrameMatrixNavigationMixin:
         self.assertEqual(counts["save"], 1)
         self.assertEqual(counts["prefetch"], 1)
 
+    def _run_finish_frame_load_with_real_visual(self, follow_armed: bool) -> dict[str, object]:
+        """Прогоняет РЕАЛЬНЫЙ ``_finish_frame_load_ui`` с РЕАЛЬНЫМ ``_apply_follow_commit_visual``.
+
+        В отличие от ``_run_finish_frame_load_with_follow`` (который мокает сам коммит и
+        проверяет только диспетчер finish), здесь атомарный коммит не подменён: проверка
+        проходит НАСКОВОЗЬ — дошёл ли finish до реального атома и что именно тот сделал.
+        При ``follow_armed=True`` выставляется ``_follow_commit_in_flight`` + якорь; иначе флаг
+        чист (штатный путь). Возвращает запись вызовов, чтобы отличить атом от штатной укладки.
+        """
+        widget = self.widget
+        path = str(Path(r"d:\frames\right.png"))
+        target = QPointF(-50.0, 40.0)
+        state = ImageProcessingState(image_path=path, source_image=np.zeros((8, 8), dtype=np.uint8))
+        widget._workspace._current_image_path = path
+        widget._workspace._current_state = state
+        if follow_armed:
+            widget._follow_commit_in_flight = path
+            widget._follow_view_anchor = (path, target)
+        else:
+            widget._follow_commit_in_flight = None
+            widget._follow_view_anchor = None
+        record: dict[str, object] = {
+            "apply_calls": [], "field": 0, "center": 0, "sync": 0,
+            "center_on": [], "prefetch": 0, "save": 0,
+        }
+
+        def _noop(*_args, **_kwargs):
+            return None
+
+        with patch.object(widget, "_show_produced_recognition_for_current_file", side_effect=_noop), \
+             patch.object(widget, "_save_persisted_current_image_path",
+                          side_effect=lambda *_a, **_k: record.__setitem__("save", int(record["save"]) + 1)), \
+             patch.object(widget, "_is_extraction_mode_enabled", return_value=False), \
+             patch.object(widget, "_handle_gamification_ui_event", side_effect=_noop), \
+             patch.object(widget, "_find_matching_cif_path", return_value=None), \
+             patch.object(widget, "_clear_stale_preprocessed_image_for_current_pipeline", side_effect=_noop), \
+             patch.object(widget, "_apply_frame_to_editor",
+                          side_effect=lambda *_a, **kw: record["apply_calls"].append(kw)), \
+             patch.object(widget, "_apply_cached_neighbor_frames",
+                          side_effect=lambda *_a, **_k: record.__setitem__("field", int(record["field"]) + 1)), \
+             patch.object(widget, "_center_editor_on_current_main_image",
+                          side_effect=lambda *_a, **_k: record.__setitem__("center", int(record["center"]) + 1)), \
+             patch.object(widget, "_request_neighbor_frame_sync",
+                          side_effect=lambda *_a, **_k: record.__setitem__("sync", int(record["sync"]) + 1)), \
+             patch.object(widget, "_defer_frame_chrome_updates", side_effect=_noop), \
+             patch.object(widget, "_suspend_editor_viewport_updates", side_effect=lambda cb: cb()), \
+             patch.object(widget.polygon_editor, "centerOn",
+                          side_effect=lambda point, *_a: record["center_on"].append(point)), \
+             patch.object(widget, "_resume_frame_matrix_thumbnail_loading", side_effect=_noop), \
+             patch.object(widget, "_prepared_image_update_required", return_value=False), \
+             patch.object(widget, "_append_log", side_effect=_noop), \
+             patch.object(widget, "_schedule_frame_prefetch",
+                          side_effect=lambda *_a, **_k: record.__setitem__("prefetch", int(record["prefetch"]) + 1)):
+            widget._finish_frame_load_ui(
+                WorkspaceLoadResult(image_path=path, state=state, cache_hit=True),
+                load_vectors=False,
+            )
+        return record
+
+    def test_finish_frame_load_runs_follow_commit_when_armed(self) -> None:
+        # ГЛАВНЫЙ сквозной инвариант: вооружённый follow-коммит -> finish выполняет ИМЕННО
+        # атомарную укладку (главный кадр без очист/синка + поле на месте + возврат якоря),
+        # а штатные центрирование и синк соседей НЕ дёргаются. Защита от возврата к затенению/
+        # штатной очистке поля — корневой причине мерцания при автосмене кадра.
+        record = self._run_finish_frame_load_with_real_visual(follow_armed=True)
+        apply_calls = record["apply_calls"]
+        # Ровно одна укладка главного кадра — атомарная: без очистки поля и без отдельного синка.
+        self.assertEqual(len(apply_calls), 1)
+        kwargs = apply_calls[0]
+        self.assertIs(kwargs["clear_neighbors"], False)
+        self.assertIs(kwargs["sync_neighbors"], False)
+        self.assertIs(kwargs["preserve_view"], True)
+        # Поле перестроено на месте один раз.
+        self.assertEqual(record["field"], 1)
+        # Вьюпорт возвращён в запомненную мировую точку (якорь применён именно атомом).
+        self.assertEqual(record["center_on"], [QPointF(-50.0, 40.0)])
+        # Штатный путь поля подавлен полностью.
+        self.assertEqual(record["center"], 0)
+        self.assertEqual(record["sync"], 0)
+        # Флаг коммита погашен (коммит одноразовый).
+        self.assertIsNone(self.widget._follow_commit_in_flight)
+        # Обязательная не-визуальная логика сохранена.
+        self.assertEqual(record["save"], 1)
+        self.assertEqual(record["prefetch"], 1)
+
+    def test_finish_frame_load_uses_normal_path_when_not_armed(self) -> None:
+        # Без вооружения finish идёт штатно: укладка с очисткой поля + центрирование + синк
+        # соседей, без возврата якоря. Это «противоположная половина» главного инварианта.
+        record = self._run_finish_frame_load_with_real_visual(follow_armed=False)
+        apply_calls = record["apply_calls"]
+        self.assertEqual(len(apply_calls), 1)
+        self.assertIs(apply_calls[0]["clear_neighbors"], True)
+        self.assertEqual(record["center"], 1)
+        self.assertEqual(record["sync"], 1)
+        # Атомарный возврат якоря не выполнялся.
+        self.assertEqual(record["center_on"], [])
+
+    def test_matrix_navigation_leaves_normal_finish_not_follow_commit(self) -> None:
+        # Матричная навигация (preserve_view=True, но follow_commit=False) НЕ вооружает
+        # атомарный коммит: единственный обработчик follow не взводится, а finish укладывает
+        # кадр штатно (центрирование + очистка/перестройка поля), а не атомом. Дополняет
+        # покрытие Task 4 (там только двойной клик/не-arm и общий сброс флага) именно матрицей.
+        paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]
+        self.widget._workspace._image_paths = paths
+        loaded: list[dict[str, object]] = []
+        self.widget.load_image = lambda path, **kwargs: loaded.append(  # type: ignore[method-assign]
+            {
+                "path": str(Path(path)),
+                "preserve": bool(kwargs.get("preserve_editor_view_position", False)),
+                "follow_commit": bool(kwargs.get("follow_commit", False)),
+            }
+        )
+
+        self.widget._on_frame_navigation_requested(2)
+
+        # Матрица сохраняет вьюпорт, но НИКОГДА не просит атомарный follow-коммит.
+        self.assertEqual(loaded, [{"path": paths[2], "preserve": True, "follow_commit": False}])
+        # Follow-обработчик не взведён → finish кладёт кадр штатно, а не атомом.
+        self.assertIsNone(self.widget._follow_commit_in_flight)
+        record = self._run_finish_frame_load_with_real_visual(follow_armed=False)
+        self.assertEqual(record["center"], 1)
+        self.assertEqual(record["sync"], 1)
+        self.assertEqual(record["center_on"], [])
+
+    def test_neighbor_follow_inactive_in_pyramid_mode(self) -> None:
+        # В режиме пирамиды автосмена следованием выключена: _neighbor_follow_active()
+        # возвращает False даже при непустом поле соседей (guard проверяется, а не пустота).
+        editor = self.widget.polygon_editor
+        scene = editor._editor_scene
+        scene._neighbor_frame_bounds = [(r"d:\frames\near.png", QRectF(100, 0, 50, 50))]
+        try:
+            # Контрольная: без пирамиды follow активен (значит ниже False даёт именно guard).
+            with patch.object(editor, "pyramid_mode_enabled", return_value=False):
+                self.assertTrue(editor._neighbor_follow_active())
+            with patch.object(editor, "pyramid_mode_enabled", return_value=True):
+                self.assertFalse(editor._neighbor_follow_active())
+        finally:
+            scene._neighbor_frame_bounds = []
+
     def test_frame_matrix_navigation_cancel_keeps_current_frame(self) -> None:
         paths = [str(Path(rf"d:\frames\frame_{index:03d}.png")) for index in range(3)]
         self.widget._workspace._image_paths = paths

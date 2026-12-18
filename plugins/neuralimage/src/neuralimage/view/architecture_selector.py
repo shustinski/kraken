@@ -50,6 +50,7 @@ class ArchitectureSelector(QWidget):
         self.description = QLabel()
         self.description.setWordWrap(True)
         self._groups: dict[str, list[str]] = {}
+        self._auxiliary: tuple[str, ...] = ()
         self._selected = ""
         self._russian = False
         layout = QVBoxLayout(self)
@@ -67,11 +68,13 @@ class ArchitectureSelector(QWidget):
         with QSignalBlocker(self.category):
             self.category.clear()
             labels = (
-                ("Все архитектуры", "Основные", "Экспериментальные", "Устаревшие")
+                ("Все архитектуры", "Основные", "Экспериментальные", "Устаревшие",
+                 "С дополнительными выходами")
                 if russian
-                else ("All architectures", "Stable", "Experimental", "Legacy")
+                else ("All architectures", "Stable", "Experimental", "Legacy", "Auxiliary outputs")
             )
-            for key, label in zip(("all", "stable", "experimental", "deprecated"), labels):
+            keys = ("all", "stable", "experimental", "deprecated", "auxiliary")
+            for key, label in zip(keys, labels):
                 self.category.addItem(label, key)
             self.category.setCurrentIndex(max(0, self.category.findData(previous)))
         self.category.setToolTip(
@@ -81,14 +84,26 @@ class ArchitectureSelector(QWidget):
         )
         self._populate()
 
-    def set_catalog(self, groups: Mapping[str, Sequence[str]], selected: str) -> None:
+    def set_catalog(
+        self,
+        groups: Mapping[str, Sequence[str]],
+        selected: str,
+        *,
+        auxiliary_names: Sequence[str] = (),
+    ) -> None:
         self._groups = {key: list(names) for key, names in groups.items()}
+        self._auxiliary = tuple(dict.fromkeys(str(name) for name in auxiliary_names))
         self._selected = selected
         self._populate()
 
     def _populate(self, *_args: object) -> None:
         category = self.category.currentData() or "all"
-        names = [name for key, group in self._groups.items() if category == "all" or key == category for name in group]
+        if category == "auxiliary":
+            names = list(self._auxiliary)
+        else:
+            names = [
+                name for key, group in self._groups.items() if category == "all" or key == category for name in group
+            ]
         if self._selected and self._selected not in names:
             names.insert(0, self._selected)
         with QSignalBlocker(self.model):
@@ -103,8 +118,10 @@ class ArchitectureSelector(QWidget):
             "deprecated": ("Устаревшая", "Legacy"),
         }
         category_label = labels.get(group, ("Сохранённая модель", "Saved model"))[not self._russian]
+        supports_auxiliary = self._selected in self._auxiliary
+        auxiliary_mark = (" · доп. выходы" if self._russian else " · auxiliary outputs") if supports_auxiliary else ""
         self.description.setText(
-            f"{self._selected} · {category_label}"
+            f"{self._selected} · {category_label}{auxiliary_mark}"
             if self._selected
             else ("Выберите архитектуру" if self._russian else "Select an architecture")
         )

@@ -1,5 +1,5 @@
 //! Shared edge polarity and conservative marker resampling.
-use super::seeds::{axis_lines, ridge_regions};
+use super::seeds::{axis_lines, prepare_regions, ridge_regions, vote, Regions};
 use crate::metal::morphology;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
@@ -9,6 +9,15 @@ type Array<'py> = Bound<'py, PyAny>;
 fn boundary_relief<'py>(py: Python<'py>, image: &Array<'py>, sigma: f64) -> PyResult<Array<'py>> {
     let cv = py.import("cv2")?;
     let background = cv.call_method1("GaussianBlur", (image, (0, 0), sigma.max(0.5)))?;
+    relief(py, image, &background)
+}
+
+fn relief<'py>(
+    py: Python<'py>,
+    image: &Array<'py>,
+    background: &Array<'py>,
+) -> PyResult<Array<'py>> {
+    let cv = py.import("cv2")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("dtype", cv.getattr("CV_32F")?)?;
     cv.call_method("subtract", (image, background), Some(&kwargs))
@@ -31,6 +40,7 @@ fn polarity<'py>(
     image: &Array<'py>,
     config: &Array<'py>,
     minimum: f64,
+    background: Option<&Array<'py>>,
 ) -> PyResult<(Array<'py>, Array<'py>)> {
     let cv = py.import("cv2")?;
     let sigma = config
@@ -38,7 +48,10 @@ fn polarity<'py>(
         .extract::<f64>()?
         .max(minimum);
     let limit = config.getattr("boundary_relief")?.extract::<f64>()?.max(1.);
-    let relief = boundary_relief(py, image, sigma)?;
+    let relief = match background {
+        Some(bg) if sigma == crate::metal::segmentation::PRESENCE_SIGMA => relief(py, image, bg)?,
+        _ => boundary_relief(py, image, sigma)?,
+    };
     let ridge = cv.call_method1("compare", (&relief, limit, cv.getattr("CMP_GE")?))?;
     let trench = cv.call_method1("compare", (&relief, -limit, cv.getattr("CMP_LE")?))?;
     Ok((ridge, trench))
@@ -56,7 +69,7 @@ fn closed_boundary<'py>(
         .extract::<f64>()?
         .max(0.1);
     let image = cv.call_method1("GaussianBlur", (source, (0, 0), sigma))?;
-    let (ridge, trench) = polarity(py, &image, config, 0.5)?;
+    let (ridge, trench) = polarity(py, &image, config, 0.5, None)?;
     if !cv.call_method1("countNonZero", (&ridge,))?.is_truthy()? {
         return Ok(ridge);
     }
@@ -72,30 +85,60 @@ pub(super) fn selective_recovery<'py>(
     seeds: &Array<'py>,
     config: &Array<'py>,
 ) -> PyResult<Array<'py>> {
+    let prepared = prepare_recovery(py, seeds, config, None)?;
+    recover(py, confirmed, &seeds.getattr("groove_seeds")?, prepared)
+}
+
+pub(super) struct Recovery<'py> {
+    probe: i32,
+    regions: Regions<'py>,
+}
+
+/// Only the final region vote needs the watershed result.
+pub(super) fn prepare_recovery<'py>(
+    py: Python<'py>,
+    seeds: &Array<'py>,
+    config: &Array<'py>,
+    background: Option<&Array<'py>>,
+) -> PyResult<Option<Recovery<'py>>> {
     let cv = py.import("cv2")?;
     let probe = config.getattr("rim_probe_px")?.extract::<i32>()?.max(1);
-    let (ridge, trench) = polarity(py, &seeds.getattr("smoothed")?, config, 2.)?;
+    let (ridge, trench) = polarity(py, &seeds.getattr("smoothed")?, config, 2., background)?;
     let length = 4 * i64::from(probe) + 7;
     let ridge = axis_lines(py, &ridge, length)?;
     let trench = axis_lines(py, &trench, length)?;
     for edge in [&ridge, &trench] {
         if !cv.call_method1("countNonZero", (edge,))?.is_truthy()? {
-            return Ok(confirmed.clone());
+            return Ok(None);
         }
     }
     let wall = seal_walls(py, &ridge, &trench, i64::from((probe / 2).max(2)))?;
+    Ok(
+        prepare_regions(py, &wall, &ridge, &trench, (probe - 2).max(2))?
+            .map(|regions| Recovery { probe, regions }),
+    )
+}
+
+pub(super) fn recover<'py>(
+    py: Python<'py>,
+    confirmed: &Array<'py>,
+    groove: &Array<'py>,
+    edges: Option<Recovery<'py>>,
+) -> PyResult<Array<'py>> {
+    let Some(Recovery { probe, regions }) = edges else {
+        return Ok(confirmed.clone());
+    };
+    for mask in [confirmed, groove] {
+        if !mask
+            .getattr("shape")?
+            .eq(regions.labels.getattr("shape")?)?
+        {
+            return Err(PyValueError::new_err("Boundary dimensions differ"));
+        }
+    }
     let fraction = (0.01 * confirmed.getattr("size")?.extract::<f64>()?).round_ties_even() as usize;
     let area = fraction.max(60).max((2 * probe as usize).saturating_pow(2));
-    ridge_regions(
-        py,
-        &wall,
-        &ridge,
-        &trench,
-        (probe - 2).max(2),
-        area,
-        Some(confirmed),
-        Some(&seeds.getattr("groove_seeds")?),
-    )
+    vote(py, regions, area, Some(confirmed), Some(groove))
 }
 
 fn resize<'py>(

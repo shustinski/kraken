@@ -1,6 +1,8 @@
 use super::{
     components::{rim_seeds, thin_components},
-    contiguous, output, pixels, valley_support, weak_core,
+    contiguous, output,
+    overlap::Permit,
+    pixels, valley_support, weak_core,
 };
 use crate::metal::morphology;
 use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*, types::PyDict};
@@ -62,7 +64,11 @@ pub(super) fn axis_lines<'py>(
         let kernel = cv.call_method1("getStructuringElement", (cv.getattr("MORPH_RECT")?, dims))?;
         cv.call_method1("morphologyEx", (image, cv.getattr("MORPH_OPEN")?, kernel))
     };
-    cv.call_method1("bitwise_or", (opened((size, 3))?, opened((3, size))?))
+    let horizontal = opened((size, 3))?;
+    if size == 3 {
+        return Ok(horizontal);
+    }
+    cv.call_method1("bitwise_or", (horizontal, opened((3, size))?))
 }
 
 #[pyfunction]
@@ -76,36 +82,46 @@ fn core_seeds<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let cv = py.import("cv2")?;
     let np = py.import("numpy")?;
-    let original = image.call_method1("astype", (np.getattr("float32")?,))?;
-    let noise = noise_sigma(py, &original)?;
     let margin = config.getattr("core_margin")?.extract::<f64>()?;
     let probe = config.getattr("rim_probe_px")?.extract::<i32>()?.max(1);
     let speckle = config.getattr("seed_speckle_px")?.extract::<i32>()? as i64;
-    let contrast = np.call_method1("zeros_like", (&original,))?;
-    let bg = np.call_method1("empty_like", (&original,))?;
-    let output = PyDict::new(py);
-    output.set_item("out", &contrast)?;
-    for scale in [1., 2., 4.] {
-        cv.call_method1(
-            "GaussianBlur",
-            (&original, (0, 0), scale * probe as f64, &bg),
-        )?;
-        np.call_method1("subtract", (&original, &bg, &bg))?;
-        np.call_method("maximum", (&contrast, &bg), Some(&output))?;
-    }
-    let strong = np.call_method1("greater_equal", (&contrast, (2. * margin).max(5. * noise)))?;
-    let elevated = np.call_method1("greater_equal", (image, metal))?;
-    let both = np.call_method1("logical_and", (strong, elevated))?;
-    let as_mask = |v: Bound<'py, PyAny>| {
-        v.call_method1("astype", (np.getattr("uint8")?,))?
-            .call_method1("__mul__", (255,))
+    let (broad, noise) = {
+        let original = np.call_method1("ascontiguousarray", (image, np.getattr("float32")?))?;
+        let noise = noise_sigma(py, &original)?;
+        let limit = (2. * margin).max(5. * noise) as f32;
+        let bg = np.call_method1("empty_like", (&original,))?;
+        let selected = output(&np, image.getattr("shape")?.extract()?)?;
+        let src = PyBuffer::<f32>::get(&original)?;
+        let src = pixels(py, &src)?;
+        let dst = PyBuffer::<u8>::get(&selected)?;
+        let dst = dst
+            .as_mut_slice(py)
+            .ok_or_else(|| PyValueError::new_err("Expected writable core mask"))?;
+        // max(0, c1, c2, c4) >= limit iff at least one term reaches
+        // limit. Keep the original float32 differences and accumulate
+        // only the threshold decisions. Release both planes before weak_core.
+        for scale in [1., 2., 4.] {
+            cv.call_method1(
+                "GaussianBlur",
+                (&original, (0, 0), scale * probe as f64, &bg),
+            )?;
+            let plane = PyBuffer::<f32>::get(&bg)?;
+            for ((cell, x), b) in dst.iter().zip(src).zip(pixels(py, &plane)?) {
+                let strong = limit <= 0. || x.get() - b.get() >= limit;
+                let keep = strong && f64::from(x.get()) >= metal;
+                cell.set(cell.get() | (u8::from(keep) * 255));
+            }
+        }
+        (
+            morphology(
+                &cv,
+                &selected,
+                speckle.max(i64::from(probe / 2)),
+                "MORPH_OPEN",
+            )?,
+            noise,
+        )
     };
-    let broad = morphology(
-        &cv,
-        &as_mask(both)?,
-        speckle.max(i64::from(probe / 2)),
-        "MORPH_OPEN",
-    )?;
     let level = substrate + config.getattr("groove_margin")?.extract::<f64>()?;
     let weak = weak_core(
         py,
@@ -116,7 +132,10 @@ fn core_seeds<'py>(
         probe as usize,
     )?;
     let isolated = morphology(&cv, &weak, speckle, "MORPH_OPEN")?;
-    let bright = as_mask(np.call_method1("greater_equal", (image, metal.max(rim)))?)?;
+    let bright = np
+        .call_method1("greater_equal", (image, metal.max(rim)))?
+        .call_method1("astype", (np.getattr("uint8")?,))?
+        .call_method1("__imul__", (255,))?;
     let lines = axis_lines(py, &bright, 2 * speckle + 1)?;
     let opened = morphology(&cv, &bright, speckle, "MORPH_OPEN")?;
     cv.call_method1(
@@ -171,6 +190,24 @@ fn conductor_seeds<'py>(
     config: &Bound<'py, PyAny>,
     check_presence: bool,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
+    Ok(build_seeds(py, source, config, check_presence, None)?.map(|frame| frame.seeds))
+}
+
+// The presence gate and boundary recovery can use exactly the same
+// background. Only keep it for the lifetime of this frame.
+struct SeedFrame<'py> {
+    seeds: Bound<'py, PyAny>,
+    background: Option<Bound<'py, PyAny>>,
+}
+
+fn build_seeds<'py>(
+    py: Python<'py>,
+    source: &Bound<'py, PyAny>,
+    config: &Bound<'py, PyAny>,
+    check_presence: bool,
+    permit: Option<&Permit>,
+) -> PyResult<Option<SeedFrame<'py>>> {
+    use crate::metal::segmentation::{presence_from_background, PRESENCE_SIGMA};
     let cv = py.import("cv2")?;
     let np = py.import("numpy")?;
     let adapter = py.import("contour.vision.metal_recovery.gradient_watershed")?;
@@ -179,15 +216,15 @@ fn conductor_seeds<'py>(
         .extract::<f64>()?
         .max(0.1);
     let image = cv.call_method1("GaussianBlur", (source, (0, 0), sigma))?;
+    let mut background = None;
     if check_presence {
         let span = robust_span(py, &image)?;
-        if span < 96.
-            && !adapter
-                .call_method1("_analyze_smoothed_metal_presence", (&image, span))?
-                .getattr("has_metal")?
-                .is_truthy()?
-        {
-            return Ok(None);
+        if span < 96. {
+            let bg = cv.call_method1("GaussianBlur", (&image, (0, 0), PRESENCE_SIGMA))?;
+            if !presence_from_background(py, &image, &bg, span)?.0 {
+                return Ok(None);
+            }
+            background = Some(bg);
         }
     }
     let metal = otsu(&cv, &image)?;
@@ -199,24 +236,69 @@ fn conductor_seeds<'py>(
     } else {
         metal
     };
+    drop(upper);
+    let grooves = || groove_seeds(py, &image, config, substrate, metal, rim);
+    let (core, groove) = if let Some(permit) = permit {
+        let smoothed = image.clone().unbind();
+        let settings = config.clone().unbind();
+        permit.pair(
+            py,
+            move |py| {
+                core_seeds(
+                    py,
+                    smoothed.bind(py),
+                    substrate,
+                    metal,
+                    rim,
+                    settings.bind(py),
+                )
+                .map(Bound::unbind)
+            },
+            grooves,
+        )?
+    } else {
+        let groove = grooves()?;
+        (
+            core_seeds(py, &image, substrate, metal, rim, config)?,
+            groove,
+        )
+    };
+    let separated = cv.call_method1(
+        "bitwise_and",
+        (core, cv.call_method1("bitwise_not", (&groove,))?),
+    )?;
+    let seeds = adapter.call_method1("ConductorSeeds", (image, separated, groove, metal))?;
+    Ok(Some(SeedFrame { seeds, background }))
+}
+
+fn groove_seeds<'py>(
+    py: Python<'py>,
+    image: &Bound<'py, PyAny>,
+    config: &Bound<'py, PyAny>,
+    substrate: f64,
+    metal: f64,
+    rim: f64,
+) -> PyResult<Bound<'py, PyAny>> {
+    let cv = py.import("cv2")?;
+    let np = py.import("numpy")?;
     let support = substrate + 0.5 * config.getattr("groove_margin")?.extract::<f64>()?;
     let level = support.min(metal - 4.);
     let speckle = config.getattr("seed_speckle_px")?.extract::<i32>()?.max(0);
     let probe = config.getattr("rim_probe_px")?.extract::<i32>()?.max(1);
     let dark = np
-        .call_method1("less_equal", (&image, level))?
+        .call_method1("less_equal", (image, level))?
         .call_method1("astype", (np.getattr("uint8")?,))?
         .call_method1("__mul__", (255,))?;
     let opened = morphology(&cv, &dark, i64::from(speckle), "MORPH_OPEN")?;
-    let mut groove = rim_seeds(py, &opened, &image, rim, probe)?;
+    let mut groove = rim_seeds(py, &opened, image, rim, probe)?;
     let span = config.getattr("valley_span_px")?.extract::<i32>()?;
     let depth = config.getattr("valley_depth")?.extract::<f64>()?;
-    let narrow = valley_seeds(py, &image, span, depth)?;
+    let narrow = valley_seeds(py, image, span, depth)?;
     if cv.call_method1("countNonZero", (&narrow,))?.is_truthy()? {
         let supported = valley_support(
             py,
             &narrow,
-            &image,
+            image,
             span as isize,
             (0.25 * depth).max(12.),
             Some(support),
@@ -224,15 +306,7 @@ fn conductor_seeds<'py>(
         let thin = thin_components(py, &supported, (span as f64 - 0.25).max(1.))?;
         groove = cv.call_method1("bitwise_or", (groove, thin))?;
     }
-    let core = core_seeds(py, &image, substrate, metal, rim, config)?;
-    let separated = cv.call_method1(
-        "bitwise_and",
-        (core, cv.call_method1("bitwise_not", (&groove,))?),
-    )?;
-    Ok(Some(adapter.call_method1(
-        "ConductorSeeds",
-        (image, separated, groove, metal),
-    )?))
+    Ok(groove)
 }
 
 #[derive(Default)]
@@ -256,7 +330,6 @@ pub(super) fn ridge_regions<'py>(
     confirmed: Option<&Bound<'py, PyAny>>,
     grooves: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let cv = py.import("cv2")?;
     let np = py.import("numpy")?;
     let shape = wall.getattr("shape")?;
     for other in [Some(ridge), Some(trench), confirmed, grooves]
@@ -267,30 +340,74 @@ pub(super) fn ridge_regions<'py>(
             return Err(PyValueError::new_err("Boundary dimensions differ"));
         }
     }
+    match prepare_regions(py, wall, ridge, trench, band)? {
+        Some(regions) => vote(py, regions, min_area, confirmed, grooves),
+        None => match confirmed {
+            Some(mask) => Ok(mask.clone()),
+            None => output(&np, shape.extract()?),
+        },
+    }
+}
+
+pub(super) struct Regions<'py> {
+    pub(super) labels: Bound<'py, PyAny>,
+    count: usize,
+    near_ridge: PyBuffer<u8>,
+    near_trench: PyBuffer<u8>,
+}
+
+pub(super) fn prepare_regions<'py>(
+    py: Python<'py>,
+    wall: &Bound<'py, PyAny>,
+    ridge: &Bound<'py, PyAny>,
+    trench: &Bound<'py, PyAny>,
+    band: i32,
+) -> PyResult<Option<Regions<'py>>> {
+    let cv = py.import("cv2")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("connectivity", 4)?;
     let inside = cv.call_method1("bitwise_not", (wall,))?;
     let parts = cv.call_method("connectedComponentsWithStats", (inside,), Some(&kwargs))?;
     let count = parts.get_item(0)?.extract::<usize>()?;
     if count <= 1 {
-        return match confirmed {
-            Some(mask) => Ok(mask.clone()),
-            None => output(&np, shape.extract()?),
-        };
+        return Ok(None);
     }
     let labels = parts.get_item(1)?;
-    let ids = PyBuffer::<i32>::get(&labels)?;
-    let ids = pixels(py, &ids)?;
     let d = 2 * i64::from(band) + 1;
     let kernel = cv.call_method1(
         "getStructuringElement",
         (cv.getattr("MORPH_ELLIPSE")?, (d, d)),
     )?;
-    let mut stats: Vec<Support> = (0..count).map(|_| Support::default()).collect();
     let near =
         |v: &Bound<'py, PyAny>| PyBuffer::<u8>::get(&cv.call_method1("dilate", (v, &kernel))?);
     let near_ridge = near(ridge)?;
     let near_trench = near(trench)?;
+    Ok(Some(Regions {
+        labels,
+        count,
+        near_ridge,
+        near_trench,
+    }))
+}
+
+pub(super) fn vote<'py>(
+    py: Python<'py>,
+    regions: Regions<'py>,
+    min_area: usize,
+    confirmed: Option<&Bound<'py, PyAny>>,
+    grooves: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let Regions {
+        labels,
+        count,
+        near_ridge,
+        near_trench,
+    } = regions;
+    let np = py.import("numpy")?;
+    let cv = py.import("cv2")?;
+    let ids = PyBuffer::<i32>::get(&labels)?;
+    let ids = pixels(py, &ids)?;
+    let mut stats: Vec<Support> = (0..count).map(|_| Support::default()).collect();
     let a = pixels(py, &near_ridge)?;
     let b = pixels(py, &near_trench)?;
     let fg = confirmed
@@ -360,23 +477,40 @@ fn gradient_mask<'py>(
     check_presence: bool,
     refine: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let Some(seeds) = conductor_seeds(py, image, config, check_presence)? else {
+    let permit = Permit::acquire(image)?;
+    let Some(SeedFrame { seeds, background }) =
+        build_seeds(py, image, config, check_presence, permit.as_ref())?
+    else {
         return output(&py.import("numpy")?, image.getattr("shape")?.extract()?);
     };
     if !seeds.getattr("has_both_classes")?.is_truthy()? {
         return seeds.call_method0("fallback_mask");
     }
-    let mask = super::watershed_from_seeds(
-        py,
-        image,
-        &seeds.getattr("core_seeds")?,
-        &seeds.getattr("groove_seeds")?,
-    )?;
-    if refine {
-        super::boundary::selective_recovery(py, &mask, &seeds, config)
-    } else {
-        Ok(mask)
+    let core = seeds.getattr("core_seeds")?;
+    let groove = seeds.getattr("groove_seeds")?;
+    if !refine {
+        return super::watershed_from_seeds(py, image, &core, &groove);
     }
+    let prepare = || super::boundary::prepare_recovery(py, &seeds, config, background.as_ref());
+    let (mask, edges) = if let Some(permit) = permit {
+        let source = image.clone().unbind();
+        let core = core.unbind();
+        let gaps = groove.clone().unbind();
+        permit.pair(
+            py,
+            move |py| {
+                super::watershed_from_seeds(py, source.bind(py), core.bind(py), gaps.bind(py))
+                    .map(Bound::unbind)
+            },
+            prepare,
+        )?
+    } else {
+        (
+            super::watershed_from_seeds(py, image, &core, &groove)?,
+            prepare()?,
+        )
+    };
+    super::boundary::recover(py, &mask, &groove, edges)
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

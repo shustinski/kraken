@@ -99,3 +99,43 @@ bindings. It temporarily wraps functions in the profiling process. Aliases
 captured before wrapping and direct native calls are outside the probe.
 Timings overlap and include useful work as well as binding costs. Compare
 CIF hashes and use the uninstrumented layer benchmark for performance claims.
+
+## Gradient recognition masks
+
+The gradient watershed produces the conductor recognition mask. This
+path is separate from the gradient overlay and 3D display. Keep OpenCV
+single-threaded inside the local batch worker. For 1–8 megapixel inputs
+with at least four available logical CPUs, Rust may use one auxiliary
+thread for independent work. There is at most one such helper per process,
+with no task queue. Core and groove seeds are independent. Once both are
+available, watershed and preparation of the boundary regions can proceed
+independently. Region voting waits for both. The serial path handles
+smaller and larger images, a busy helper, multithreaded OpenCV, and jobs
+with `KRAKEN_COMPUTE_WORKERS` set.
+
+Run the structural worker profile in a fresh process per build. Use an
+isolated plugin snapshot on `PYTHONPATH` for each build. The first command
+below captures the baseline, the second compares the optimized build.
+The optional `--capture` flag saves each input as a NumPy file. Without it
+the report contains only hashes, parameters and timings.
+
+```powershell
+.venv/Scripts/python plugins/contour/scripts/profile_gradient.py tests/test_storage/test_big/img/m1 .test_runtime/gradient-before --capture
+.venv/Scripts/python plugins/contour/scripts/profile_gradient.py tests/test_storage/test_big/img/m1 .test_runtime/gradient-after --compare .test_runtime/gradient-before/gradient.json
+```
+
+For a complete layer, use the settings in the baseline profile. The
+direct benchmark checks that the grayscale inputs and output masks agree
+with the profiled worker on all common frames. It hashes each source and
+mask, keeps file order, and avoids retaining full-layer rasters. Run the
+first command on the baseline and the second on the optimized build.
+
+```powershell
+.venv/Scripts/python plugins/contour/scripts/benchmark_gradient_layer.py tests/test_storage/test_big/img/m1 .test_runtime/gradient-before/gradient.json .test_runtime/gradient-layer-before --workers 8
+.venv/Scripts/python plugins/contour/scripts/benchmark_gradient_layer.py tests/test_storage/test_big/img/m1 .test_runtime/gradient-before/gradient.json .test_runtime/gradient-layer-after --workers 8 --compare .test_runtime/gradient-layer-before/report.json
+```
+
+Nested operation timings overlap, so use elapsed time around
+`gradient_mask` or the complete worker when comparing builds. The
+direct layer run includes decoding and hashing, excludes vectorization
+and CIF publication, and complements the full application benchmarks.

@@ -2,6 +2,7 @@
 //! accumulator per OpenCV label instead of full-frame per-pixel temporaries.
 mod boundary;
 mod components;
+mod overlap;
 mod seeds;
 mod solvers;
 use pyo3::{
@@ -204,9 +205,33 @@ fn watershed_from_seeds<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let np = py.import("numpy")?;
     let cv = py.import("cv2")?;
-    let markers = np.call_method1("zeros", (source.getattr("shape")?, np.getattr("int32")?))?;
-    markers.set_item(np.call_method1("greater", (core, 0))?, 2)?;
-    markers.set_item(np.call_method1("greater", (groove, 0))?, 1)?;
+    let shape = source.getattr("shape")?;
+    if !shape.eq(core.getattr("shape")?)? || !shape.eq(groove.getattr("shape")?)? {
+        return Err(PyValueError::new_err("Watershed marker dimensions differ"));
+    }
+    let markers = np.call_method1("empty", (shape, np.getattr("int32")?))?;
+    // Write every marker exactly once. Groove labels take precedence
+    // over core labels where masks overlap.
+    if let (Ok(a), Ok(b)) = (
+        PyBuffer::<u8>::get(&contiguous(&np, core)?),
+        PyBuffer::<u8>::get(&contiguous(&np, groove)?),
+    ) {
+        let out = PyBuffer::<i32>::get(&markers)?;
+        let dst = out
+            .as_mut_slice(py)
+            .ok_or_else(|| PyValueError::new_err("Expected writable markers"))?;
+        for ((v, c), g) in dst.iter().zip(pixels(py, &a)?).zip(pixels(py, &b)?) {
+            v.set(if g.get() != 0 {
+                1
+            } else {
+                2 * i32::from(c.get() != 0)
+            });
+        }
+    } else {
+        markers.call_method1("fill", (0,))?;
+        markers.set_item(np.call_method1("greater", (core, 0))?, 2)?;
+        markers.set_item(np.call_method1("greater", (groove, 0))?, 1)?;
+    }
     let bgr = cv.call_method1("cvtColor", (source, cv.getattr("COLOR_GRAY2BGR")?))?;
     cv.call_method1("watershed", (bgr, &markers))?;
     cv.call_method1("compare", (markers, 2, cv.getattr("CMP_EQ")?))

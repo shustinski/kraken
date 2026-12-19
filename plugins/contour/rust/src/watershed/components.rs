@@ -128,15 +128,31 @@ pub(super) fn rim_seeds<'py>(
     if !found {
         return Ok(seeds.clone());
     }
-    let distances = cv.call_method1("distanceTransform", (seeds, cv.getattr("DIST_L2")?, 3))?;
-    let dist_buf = PyBuffer::<f32>::get(&distances)?;
-    for (i, (id, dist)) in ids.iter().zip(pixels(py, &dist_buf)?).enumerate() {
-        if id.get() == 0 {
-            continue;
+    // The radius exception is only used for border components without
+    // a bright rim. OpenCV already returned their exact bounding boxes.
+    let stats = PyBuffer::<i32>::get(&components.get_item(2)?)?;
+    for (rim, row) in rims
+        .iter_mut()
+        .zip(pixels(py, &stats)?.chunks_exact(5))
+        .skip(1)
+    {
+        rim.border = row[0].get() == 0
+            || row[1].get() == 0
+            || (row[0].get() + row[2].get()) as usize == cols
+            || (row[1].get() + row[3].get()) as usize == rows;
+    }
+    if rims
+        .iter()
+        .any(|rim| rim.border && (rim.intensity as f64) < level)
+    {
+        let distances = cv.call_method1("distanceTransform", (seeds, cv.getattr("DIST_L2")?, 3))?;
+        let dist_buf = PyBuffer::<f32>::get(&distances)?;
+        for (id, dist) in ids.iter().zip(pixels(py, &dist_buf)?) {
+            let rim = &mut rims[id.get() as usize];
+            if rim.border {
+                rim.radius = rim.radius.max(dist.get());
+            }
         }
-        let rim = &mut rims[id.get() as usize];
-        rim.radius = rim.radius.max(dist.get());
-        rim.border |= i < cols || i >= (rows - 1) * cols || i % cols == 0 || (i + 1) % cols == 0;
     }
     let mut keep: Vec<u8> = rims
         .iter()

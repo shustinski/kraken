@@ -51,15 +51,28 @@ fn minimum_contrast<'py>(
     cv.call_method1("LUT", (response, lookup))
 }
 
+pub(crate) const PRESENCE_SIGMA: f64 = 12.;
+
 #[pyfunction]
 pub(crate) fn metal_presence(
     py: Python<'_>,
     image: &Bound<'_, PyAny>,
     span: f64,
 ) -> PyResult<(bool, f64, f64, f64, f64)> {
+    let bg = py
+        .import("cv2")?
+        .call_method1("GaussianBlur", (image, (0, 0), PRESENCE_SIGMA))?;
+    presence_from_background(py, image, &bg, span)
+}
+
+pub(crate) fn presence_from_background(
+    py: Python<'_>,
+    image: &Bound<'_, PyAny>,
+    bg: &Bound<'_, PyAny>,
+    span: f64,
+) -> PyResult<(bool, f64, f64, f64, f64)> {
     let cv = py.import("cv2")?;
     let np = py.import("numpy")?;
-    let bg = cv.call_method1("GaussianBlur", (image, (0, 0), 12.))?;
     let diff = cv.call_method1("absdiff", (image, bg))?;
     let limit = (0.18 * span).max(8.);
     let mask = np

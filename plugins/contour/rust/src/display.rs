@@ -1,5 +1,8 @@
 //! Frame-pyramid conversion. Display arrays clip out-of-range integers;
 //! detector input instead uses min/max normalization.
+mod export;
+mod frames;
+mod overlays;
 use pyo3::{
     prelude::*,
     types::{PyDict, PyEllipsis},
@@ -107,6 +110,9 @@ fn pyramid_sizes(width: i64, height: i64, levels: i32, minimum: i64) -> Vec<(i64
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    export::register(m)?;
+    frames::register(m)?;
+    overlays::register(m)?;
     m.add_function(wrap_pyfunction!(display_array, m)?)?;
     m.add_function(wrap_pyfunction!(display_rgb, m)?)?;
     m.add_function(wrap_pyfunction!(pyramid_resize, m)?)?;

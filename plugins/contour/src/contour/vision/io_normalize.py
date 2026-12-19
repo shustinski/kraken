@@ -38,18 +38,7 @@ def to_gray_u8(image: Any) -> np.ndarray:
 
 def ensure_uint8_local(image: Any) -> np.ndarray:
 
-    data = np.asarray(image)
-    if data.dtype == np.uint8:
-        return data
-    if data.size == 0:
-        return data.astype(np.uint8)
-    data_f = data.astype(np.float32)
-    minimum = float(data_f.min())
-    maximum = float(data_f.max())
-    if maximum <= minimum:
-        return np.zeros_like(data_f, dtype=np.uint8)
-    scaled = (data_f - minimum) * (255.0 / (maximum - minimum))
-    return np.clip(scaled, 0, 255).astype(np.uint8)
+    return backend.local_u8(image)
 
 
 def make_image_ref(path: str | None, gray: np.ndarray) -> ImageRef:

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import math
 import uuid
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any
+
+from contour._native import backend
 
 Point2 = tuple[float, float]
 
@@ -91,9 +92,7 @@ class ViaHit:
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_axis_aligned_box(self) -> tuple[int, int, int, int]:
-        x0 = round(self.center_x - self.width * 0.5)
-        y0 = round(self.center_y - self.height * 0.5)
-        return (x0, y0, max(1, round(self.width)), max(1, round(self.height)))
+        return backend.hit_box(self.center_x, self.center_y, self.width, self.height)
 
 
 @dataclass(slots=True)
@@ -184,27 +183,13 @@ class ViaDetectionOutput:
 
 
 def polygon_area(points: list[Point2]) -> float:
-    if len(points) < 3:
-        return 0.0
-    accum = 0.0
-    for i in range(len(points)):
-        j = (i + 1) % len(points)
-        accum += points[i][0] * points[j][1] - points[j][0] * points[i][1]
-    return abs(accum) * 0.5
+    return abs(backend.cif_signed_area(points)) if len(points) >= 3 else 0.0
 
 
 def min_area_rect_angle_deg(contour: list[Point2]) -> float | None:
     """Optional rotated box: OpenCV minAreaRect on float32 Nx1x2; angle in image coords."""
 
     try:
-        import cv2
-        import numpy as np
+        return backend.box_angle(contour)
     except ImportError:
         return None
-    if len(contour) < 3:
-        return None
-    arr = np.array([[[float(x), float(y)]] for x, y in contour], dtype=np.float32)
-    (_cx, _cy), (_w, _h), angle = cv2.minAreaRect(arr)
-    if not math.isfinite(angle):
-        return None
-    return float(angle)

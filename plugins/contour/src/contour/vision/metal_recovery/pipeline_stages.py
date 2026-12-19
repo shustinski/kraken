@@ -7,7 +7,6 @@ from dataclasses import dataclass, fields, replace
 from threading import Lock
 from time import perf_counter
 
-import cv2
 import numpy as np
 
 from contour._native import backend
@@ -153,21 +152,7 @@ def _adaptive_segmentation_mask(
 
 
 def render_gradient_field_bgr(gradient_x: np.ndarray, gradient_y: np.ndarray) -> np.ndarray:
-    """Encode Sobel direction as hue and magnitude as brightness (no baked arrows)."""
-    height, width = int(gradient_x.shape[0]), int(gradient_x.shape[1])
-    if height <= 0 or width <= 0:
-        return np.zeros((0, 0, 3), dtype=np.uint8)
-    magnitude = cv2.magnitude(gradient_x, gradient_y)
-    angle = cv2.phase(gradient_x, gradient_y, angleInDegrees=True)
-    hsv = np.empty((height, width, 3), dtype=np.uint8)
-    hsv[:, :, 0] = np.clip(angle * 0.5, 0, 179).astype(np.uint8)
-    hsv[:, :, 1] = 255
-    peak = float(np.max(magnitude)) if magnitude.size else 0.0
-    if peak <= 1e-6:
-        hsv[:, :, 2] = 0
-        return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
-    hsv[:, :, 2] = np.clip(magnitude * (255.0 / peak), 0, 255).astype(np.uint8)
-    return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    return backend.metal_gradient_field(gradient_x, gradient_y)
 
 
 def _filter_instance_labels_by_area(
@@ -180,29 +165,7 @@ def _filter_instance_labels_by_area(
 
 
 def axis_gradient_debug_images(gray: np.ndarray) -> dict[str, np.ndarray]:
-    """Sobel ∂I/∂x, ∂I/∂y and vector-field preview for debug overlay."""
-    source = ensure_uint8(gray)
-    if source.ndim != 2 or source.size == 0:
-        height, width = source.shape[:2] if source.ndim >= 2 else (0, 0)
-        empty = np.zeros((height, width), dtype=np.uint8)
-        empty_f32 = np.zeros((height, width), dtype=np.float32)
-        empty_field = np.zeros((height, width, 3), dtype=np.uint8)
-        return {
-            "metal_gradient_x": empty,
-            "metal_gradient_y": empty,
-            "metal_gradient_x_f32": empty_f32,
-            "metal_gradient_y_f32": empty_f32,
-            "metal_gradient_field": empty_field,
-        }
-    gradient_x = cv2.Sobel(source, cv2.CV_32F, 1, 0, ksize=3)
-    gradient_y = cv2.Sobel(source, cv2.CV_32F, 0, 1, ksize=3)
-    return {
-        "metal_gradient_x": cv2.convertScaleAbs(gradient_x),
-        "metal_gradient_y": cv2.convertScaleAbs(gradient_y),
-        "metal_gradient_x_f32": gradient_x,
-        "metal_gradient_y_f32": gradient_y,
-        "metal_gradient_field": render_gradient_field_bgr(gradient_x, gradient_y),
-    }
+    return backend.metal_axis_debug(gray)
 
 
 def _segmentation_quality(gray: np.ndarray, mask: np.ndarray) -> float:

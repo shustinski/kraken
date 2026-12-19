@@ -1,10 +1,12 @@
 """_core: run structural metal recovery."""
+
 from __future__ import annotations
+
 from typing import Any
-import cv2
+
 import numpy as np
-from contour.domain import PolygonData
-from contour.utils import ensure_binary_mask, ensure_uint8
+
+from contour._native import backend
 from contour.application.processing import (
     ALGORITHM_BACKEND_LEGACY,
     RECOGNITION_MODE_CONDUCTORS,
@@ -12,8 +14,10 @@ from contour.application.processing import (
     normalize_algorithm_backend,
     normalize_recognition_mode,
 )
-
 from contour.application.use_cases.processing._core_parts.refine_conductor_mask_by import _via_grayscale
+from contour.domain import PolygonData
+from contour.utils import ensure_binary_mask, ensure_uint8
+
 
 def _use_structural_metal_recovery(settings: ContourExtractionSettings) -> bool:
     if not bool(getattr(settings, "metal_structural_pipeline", False)):
@@ -23,6 +27,7 @@ def _use_structural_metal_recovery(settings: ContourExtractionSettings) -> bool:
     if settings.object_type != "conductor" or str(getattr(settings, "output_mode", "polygon")) == "box":
         return False
     return normalize_recognition_mode(getattr(settings, "recognition_mode", "")) == RECOGNITION_MODE_CONDUCTORS
+
 
 def _run_structural_metal_recovery(
     source: Any,
@@ -41,7 +46,7 @@ def _run_structural_metal_recovery(
     if mask is None:
         mask = mr.debug_images["metal_binary_mask"]
     if mask.ndim == 3:
-        mask = cv2.cvtColor(mask, cv2.COLOR_BGR2GRAY)
+        mask = backend.display_gray(mask)
     mask = ensure_binary_mask(mask)
 
     debug_maps: dict[str, np.ndarray] = dict(mr.debug_images)

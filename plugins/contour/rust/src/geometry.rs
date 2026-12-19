@@ -1,6 +1,10 @@
+mod editor;
+mod gradients;
+mod workspace;
 use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
 type Point = (f64, f64);
+type PolygonMetrics = (f64, f64, (i64, i64, i64, i64));
 type Bbox = (f64, f64, f64, f64);
 const EPS: f64 = 1e-5;
 const SEG: f64 = 1e-7;
@@ -71,7 +75,7 @@ fn key(p: Point) -> (u64, u64) {
     (component(p.0), component(p.1))
 }
 #[pyfunction]
-pub(crate) fn polygon_metrics(points: Vec<Point>) -> PyResult<(f64, f64, (i64, i64, i64, i64))> {
+pub(crate) fn polygon_metrics(points: Vec<Point>) -> PyResult<PolygonMetrics> {
     if points.is_empty() {
         return Ok((0., 0., (0, 0, 0, 0)));
     }
@@ -395,6 +399,8 @@ impl PolygonSpatialIndex {
     }
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    gradients::register(m)?;
+    editor::register(m)?;
     m.add_function(wrap_pyfunction!(polygon_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(ring_repeated, m)?)?;
     m.add_function(wrap_pyfunction!(ring_valid_small, m)?)?;
@@ -406,7 +412,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(buffer_ring, m)?)?;
     m.add_function(wrap_pyfunction!(resolve_hover, m)?)?;
     m.add_function(wrap_pyfunction!(offset_conductors, m)?)?;
-    m.add_function(wrap_pyfunction!(integer_points, m)?)?;
+    workspace::register(m)?;
+    coordinates::register(m)?;
     m.add_class::<PolygonSpatialIndex>()?;
     m.add_class::<ContactSpatialIndex>()?;
     Ok(())
@@ -646,57 +653,8 @@ fn offset_conductors<'py>(
     Ok(result)
 }
 
-#[pyfunction]
-pub(crate) fn integer_points<'py>(
-    py: Python<'py>,
-    points: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, pyo3::types::PyList>> {
-    use pyo3::types::{PyFloat, PyInt, PyList, PyTuple};
-    let builtins = py.import("builtins")?;
-    let round = builtins.getattr("round")?;
-    let int = builtins.getattr("int")?;
-    let float = builtins.getattr("float")?;
-    let pairs: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)> = points
-        .try_iter()?
-        .map(|p| p?.extract())
-        .collect::<PyResult<_>>()?;
-    let mut all_integer = true;
-    for (x, y) in &pairs {
-        for c in [x, y] {
-            if c.is_instance_of::<PyInt>() {
-                continue;
-            }
-            if c.is_instance_of::<PyFloat>() {
-                let rounded = round.call1((c,))?;
-                let value = c.extract::<f64>()?;
-                if rounded.eq(c)? || (value - rounded.extract::<f64>()?).abs() < 1e-9 {
-                    continue;
-                }
-            }
-            all_integer = false;
-            break;
-        }
-        if !all_integer {
-            break;
-        }
-    }
-    let result = PyList::empty(py);
-    for (x, y) in pairs {
-        let both_int = x.is_instance_of::<PyInt>() && y.is_instance_of::<PyInt>();
-        let mut values = Vec::new();
-        for c in [x, y] {
-            values.push(if all_integer {
-                int.call1((c,))?
-            } else if both_int {
-                c
-            } else {
-                round.call1((float.call1((c,))?,))?
-            });
-        }
-        result.append(PyTuple::new(py, values)?)?;
-    }
-    Ok(result)
-}
+mod coordinates;
+pub(crate) use coordinates::{integer_points, normalize_ring};
 
 #[cfg(test)]
 mod tests {

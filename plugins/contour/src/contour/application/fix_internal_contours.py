@@ -6,12 +6,11 @@ import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath
 
-from ..domain import PolygonData, integer_points
+from contour._native import backend
+
+from ..domain import PolygonData
 from ..serializers import (
     _cif_paint_mask_from_ring,
-    _dedupe_closed_points,
-    _has_duplicate_points,
-    _polygon_uses_authored_cif_paint_ring,
 )
 
 
@@ -47,16 +46,11 @@ class InternalContourFixStats:
 
 
 def _hole_center(point_bbox: tuple[int, int, int, int]) -> tuple[int, int]:
-    left, top, width, height = point_bbox
-    return round(left + width / 2.0), round(top + height / 2.0)
+    return backend.hole_center(point_bbox)
 
 
 def _mask_sample(mask: np.ndarray, left: int, top: int, x_coord: int, y_coord: int) -> int:
-    local_x = int(x_coord) - int(left)
-    local_y = int(y_coord) - int(top)
-    if local_y < 0 or local_x < 0 or local_y >= mask.shape[0] or local_x >= mask.shape[1]:
-        return 0
-    return int(mask[local_y, local_x] > 0)
+    return int(backend.mask_sample(mask, (left, top), (x_coord, y_coord)))
 
 
 def _rasterize_winding_path_to_mask(path: QPainterPath, image_size: tuple[int, int]) -> np.ndarray:
@@ -73,7 +67,7 @@ def _rasterize_winding_path_to_mask(path: QPainterPath, image_size: tuple[int, i
         painter.end()
     bytes_per_line = int(image.bytesPerLine())
     return (
-        np.frombuffer(bytes(image.constBits().asarray(image.sizeInBytes())), dtype=np.uint8)
+        np.asarray(image.constBits().asarray(image.sizeInBytes()), dtype=np.uint8)
         .reshape((image_height, bytes_per_line))[:, :image_width]
         .copy()
     )
@@ -110,63 +104,25 @@ def _is_klayout_keyhole_slot(
     *,
     authored_ring: list[tuple[float, float]] | None = None,
 ) -> bool:
-    if len(holes) != 1:
-        return False
     ring = authored_ring if authored_ring is not None else outer.cif_paint_ring
-    if not ring or not _has_duplicate_points(_dedupe_closed_points(ring)):
-        return False
-    paint_mask, left, top = _cif_paint_mask_from_ring(ring)
-    hole = holes[0]
-    center_x, center_y = _hole_center(hole.bbox)
-    return _mask_sample(paint_mask, left, top, center_x, center_y) > 0
+    return backend.keyhole_slot(ring, holes, _cif_paint_mask_from_ring)
 
 
 def analyze_internal_contour_display(
     polygons: list[PolygonData],
     image_size: tuple[int, int],
 ) -> InternalContourAnalysis:
-    holes_by_parent: dict[int, list[PolygonData]] = {}
-    for polygon in polygons:
-        if polygon.is_hole and polygon.parent_id is not None:
-            holes_by_parent.setdefault(int(polygon.parent_id), []).append(polygon)
-
-    issues: list[InternalContourFamilyIssue] = []
-    checked_families = 0
-    skipped_klayout_keyholes = 0
-    for outer in polygons:
-        if outer.is_hole or not _polygon_uses_authored_cif_paint_ring(outer):
-            continue
-        holes = holes_by_parent.get(int(outer.id), [])
-        if not holes:
-            continue
-        checked_families += 1
-        if _is_klayout_keyhole_slot(outer, holes):
-            skipped_klayout_keyholes += 1
-            continue
-
-        cutout_mask = _rasterize_winding_path_to_mask(
-            _legacy_cutout_path_for_family(outer, holes),
-            image_size,
+    def render_family(outer: PolygonData, holes: list[PolygonData]) -> tuple[np.ndarray, np.ndarray]:
+        return (
+            _rasterize_winding_path_to_mask(_legacy_cutout_path_for_family(outer, holes), image_size),
+            _rasterize_winding_path_to_mask(_authored_paint_path_for_outer(outer), image_size),
         )
-        paint_mask = _rasterize_winding_path_to_mask(_authored_paint_path_for_outer(outer), image_size)
 
-        filled_centers = 0
-        for hole in holes:
-            center_x, center_y = _hole_center(hole.bbox)
-            if cutout_mask[center_y, center_x] == 0 and paint_mask[center_y, center_x] > 0:
-                filled_centers += 1
-        if filled_centers > 0:
-            issues.append(
-                InternalContourFamilyIssue(
-                    outer_id=int(outer.id),
-                    hole_ids=tuple(int(hole.id) for hole in holes),
-                    hole_centers_filled=filled_centers,
-                )
-            )
+    issues, checked, skipped = backend.analyze_families(polygons, _cif_paint_mask_from_ring, render_family)
     return InternalContourAnalysis(
-        issues=tuple(issues),
-        checked_families=checked_families,
-        skipped_klayout_keyholes=skipped_klayout_keyholes,
+        issues=tuple(InternalContourFamilyIssue(outer, tuple(holes), count) for outer, holes, count in issues),
+        checked_families=checked,
+        skipped_klayout_keyholes=skipped,
     )
 
 
@@ -177,22 +133,7 @@ def fix_internal_contour_display(
     analysis = analyze_internal_contour_display(polygons, image_size)
     if not analysis.needs_fix:
         return polygons, analysis, False
-
-    issue_outer_ids = {issue.outer_id for issue in analysis.issues}
-    fixed: list[PolygonData] = []
-    changed = False
-    for polygon in polygons:
-        if (
-            polygon.id in issue_outer_ids
-            and not polygon.is_hole
-            and integer_points(polygon.cif_paint_ring) != integer_points(polygon.points)
-        ):
-            clone = polygon.clone()
-            clone.cif_paint_ring = list(polygon.points)
-            fixed.append(clone)
-            changed = True
-            continue
-        fixed.append(polygon.clone())
+    fixed, changed = backend.apply_family_fixes(polygons, [issue.outer_id for issue in analysis.issues])
     return fixed, analysis, changed
 
 

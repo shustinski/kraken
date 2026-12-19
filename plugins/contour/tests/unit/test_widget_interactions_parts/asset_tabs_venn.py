@@ -1,8 +1,11 @@
 """test_widget_interactions: test asset tabs venn."""
+
 from __future__ import annotations
+
 import os
 import tempfile
 from pathlib import Path
+
 import cv2
 import numpy as np
 from PyQt6.QtCore import Qt
@@ -63,7 +66,7 @@ class AssetTabsVennMixin:
             )
 
             self.assertEqual(item.icon().cacheKey(), before)
-            self.assertTrue(self.widget._thumbnail_thread_pool.waitForDone(3000))
+            self._wait_for_grid_readers()
 
     def test_thumbnail_grid_uses_graphics_view_scroll_surface(self) -> None:
         self.assertTrue(hasattr(self.widget, "thumbnail_grid_scroll_area"))

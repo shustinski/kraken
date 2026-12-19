@@ -14,27 +14,11 @@ def _polygon_to_cif_line(polygon: PolygonData, image_width: int, image_height: i
 
 
 def _to_local_int_points(points: list[tuple[float, float]], left: int, top: int) -> np.ndarray:
-    return np.array(
-        [[round(x_coord - left), round(y_coord - top)] for x_coord, y_coord in points],
-        dtype=np.int32,
-    )
+    return backend.local_vertices(points, left, top)
 
 
 def _dedupe_closed_points(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    if not points:
-        return []
-    first_x, first_y = points[0]
-    if isinstance(first_x, int) and isinstance(first_y, int):
-        source: list[tuple[float, float]] = [(int(x_coord), int(y_coord)) for x_coord, y_coord in points]
-    else:
-        source = [(float(x_coord), float(y_coord)) for x_coord, y_coord in points]
-    cleaned: list[tuple[float, float]] = [source[0]]
-    for point in source[1:]:
-        if point != cleaned[-1]:
-            cleaned.append(point)
-    while len(cleaned) >= 2 and cleaned[0] == cleaned[-1]:
-        cleaned = cleaned[:-1]
-    return cleaned
+    return backend.clean_ring(points)
 
 
 def _ring_has_retracing_entry_edge(ring: list[tuple[float, float]]) -> bool:
@@ -45,24 +29,17 @@ def _ring_has_retracing_entry_edge(ring: list[tuple[float, float]]) -> bool:
     into the hole outline as a long spike.
     """
 
-    return len(ring) >= 3 and ring[-1] == ring[1]
+    return backend.cif_retraces(ring)
 
 
 def _is_simple_extracted_hole_ring(ring: list[tuple[float, float]]) -> bool:
     """Reject nested keyholes that still contain their own bridge vertices."""
 
-    return len(ring) >= 3 and not _ring_has_retracing_entry_edge(ring) and not _has_duplicate_points(ring)
+    return backend.cif_simple_hole(ring)
 
 
 def _has_duplicate_points(points: list[tuple[float, float]]) -> bool:
-    if len(points) < 2:
-        return False
-    seen: set[tuple[float, float]] = set()
-    for point in points:
-        if point in seen:
-            return True
-        seen.add(point)
-    return False
+    return backend.repeated_coordinate(points)
 
 
 def _rightmost_point_index(points: list[tuple[float, float]]) -> int:
@@ -73,9 +50,7 @@ def _point_distance_squared(
     left: tuple[float, float],
     right: tuple[float, float],
 ) -> float:
-    delta_x = float(left[0]) - float(right[0])
-    delta_y = float(left[1]) - float(right[1])
-    return delta_x * delta_x + delta_y * delta_y
+    return backend.cif_distance_squared(left, right)
 
 
 def _boundary_vertices_by_distance(

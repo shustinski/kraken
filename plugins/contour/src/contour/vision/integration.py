@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from contour._native.backend import via_bright_metrics
+
 from .._native import backend
 from ..domain import PolygonData
 from .contour_extraction import SemContourConfig, SemContourExtractor
@@ -149,9 +151,9 @@ def _run_sem_via_detection(
                 y=float(det.center[1]),
                 bbox=det.bbox,
                 score=float(det.final_score),
-                diameter_estimate=float((det.bbox[2] + det.bbox[3]) * 0.5),
+                diameter_estimate=via_bright_metrics(det.bbox[2:], (det.tophat_response, det.dog_response))[0],
                 contrast=float(det.brightness_score),
-                prominence=float(det.tophat_response + det.dog_response) * 0.5,
+                prominence=via_bright_metrics(det.bbox[2:], (det.tophat_response, det.dog_response))[1],
                 compactness=float(det.circularity),
                 aspect=float(det.aspect),
                 polarity_hypothesis="bright",

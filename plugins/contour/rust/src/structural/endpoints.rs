@@ -1,3 +1,4 @@
+type FragmentMeasurements = ((f64, f64), f64, f64, f64);
 use super::cast;
 use pyo3::{
     prelude::*,
@@ -115,11 +116,9 @@ fn structural_endpoints<'py>(
     origin: (i64, i64),
     neighbors: &Bound<'py, PyAny>,
     evidence: &Bound<'py, PyAny>,
-    centroid: (f64, f64),
-    width: f64,
-    intensity: f64,
-    ridge: f64,
+    measurements: FragmentMeasurements,
 ) -> PyResult<Bound<'py, PyTuple>> {
+    let (centroid, width, intensity, ridge) = measurements;
     let np = py.import("numpy")?;
     let mut ends = np.call_method1(
         "argwhere",
@@ -225,10 +224,7 @@ pub(super) fn structural_extract_fragments<'py>(
             (y0, x0),
             &neighbors.get_item(&slices)?,
             evidence,
-            (cy, cx),
-            width,
-            intensity,
-            ridge,
+            ((cy, cx), width, intensity, ridge),
         )?;
         out.push(cls.call1((id, area, cy, cx, intensity, ridge, width, ends))?);
     }
@@ -347,7 +343,6 @@ pub(super) fn structural_corridor<'py>(
 }
 #[pyfunction]
 fn structural_continuation<'py>(
-    py: Python<'py>,
     source: &Bound<'py, PyAny>,
     target: &Bound<'py, PyAny>,
     e: &Bound<'py, PyAny>,
@@ -356,6 +351,7 @@ fn structural_continuation<'py>(
     dx: f64,
     orientation_aware: bool,
 ) -> PyResult<Py<PyAny>> {
+    let py = source.py();
     let np = py.import("numpy")?;
     let length = np.call_method1("hypot", (dx, dy))?.extract::<f64>()?;
     if length == 0. {
@@ -571,11 +567,10 @@ pub(super) fn structural_endpoint_pairs<'py>(
                         let dy = (positions[j].0 - row) as f64;
                         let dx = (positions[j].1 - col) as f64;
                         let d2 = dx * dx + dy * dy;
-                        if d2 < 1. || d2 > 256. {
+                        if !d2.is_nan() && !(1. ..=256.).contains(&d2) {
                             continue;
                         }
                         let link = structural_continuation(
-                            py,
                             source,
                             &points[j],
                             evidence,

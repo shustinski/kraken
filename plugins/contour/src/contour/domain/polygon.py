@@ -4,40 +4,22 @@ from collections.abc import Iterable, Sequence
 from dataclasses import InitVar, dataclass, field
 from typing import Any
 
+from contour._native import backend
+
 Point = tuple[float, float]
 
 
 def integer_coord(value: float) -> int:
-    return round(float(value))
-
-
-def _coord_is_integer(value: object) -> bool:
-    if isinstance(value, int):
-        return True
-    if isinstance(value, float):
-        rounded = round(value)
-        return rounded == value or abs(value - rounded) < 1e-9
-    return False
-
-
-def _points_are_integer(points: Sequence[Point]) -> bool:
-    if not points:
-        return True
-    return all(_coord_is_integer(x_coord) and _coord_is_integer(y_coord) for x_coord, y_coord in points)
+    return backend.integer_coord(value)
 
 
 def integer_point(point: Point) -> tuple[int, int]:
-    x_coord, y_coord = point
-    if isinstance(x_coord, int) and isinstance(y_coord, int):
-        return x_coord, y_coord
-    return integer_coord(x_coord), integer_coord(y_coord)
+    return backend.integer_point(point)
 
 
 def integer_points(points: Sequence[Point]) -> list[Point]:
     """Return fresh integer coordinates in the mutable domain point-list format."""
-    from contour._native.backend import integer_points as native_integer_points
-
-    return native_integer_points(points)
+    return backend.integer_points(points)
 
 
 _REASON_UNSET = object()
@@ -156,7 +138,7 @@ class PolygonData:
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
-            "points": [[integer_coord(x_coord), integer_coord(y_coord)] for x_coord, y_coord in self.points],
+            "points": backend.json_points(self.points),
             "is_hole": self.is_hole,
             "parent_id": self.parent_id,
             "category": self.category,
@@ -166,15 +148,7 @@ class PolygonData:
             "bbox": [int(value) for value in self.bbox],
             **({"recognition_score": float(self.recognition_score)} if self.recognition_score is not None else {}),
             **({"reject_reason": self.reject_reason} if str(self.reject_reason).strip() else {}),
-            **(
-                {
-                    "cif_paint_ring": [
-                        [integer_coord(x_coord), integer_coord(y_coord)] for x_coord, y_coord in self.cif_paint_ring
-                    ]
-                }
-                if self.cif_paint_ring
-                else {}
-            ),
+            **({"cif_paint_ring": backend.json_points(self.cif_paint_ring)} if self.cif_paint_ring else {}),
         }
 
     @classmethod

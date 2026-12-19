@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-import cv2
 import numpy as np
 
-from contour.vision.via_detection.config import HeuristicViaDetectorConfig, ViaPolarity
+from contour.vision.via_detection.config import HeuristicViaDetectorConfig
 
 
 def _refine_center_xy(
@@ -39,7 +38,9 @@ def _component_geometry_center(
 
 @lru_cache(maxsize=512)
 def _coordinate_grids(shape: tuple[int, int]) -> np.ndarray:
-    return np.indices(shape, dtype=np.float32)
+    from contour._native.backend import via_coordinate_grids
+
+    return via_coordinate_grids(shape)
 
 
 @lru_cache(maxsize=2048)
@@ -50,54 +51,32 @@ def _annulus_masks(shape: tuple[int, int], cx: int, cy: int, d: float) -> tuple[
 
 
 def _mean_mask(patch: np.ndarray, m: np.ndarray) -> float:
-    mask_u8 = m.view(np.uint8)
-    if cv2.countNonZero(mask_u8) == 0:
-        return float(np.mean(patch))
-    # OpenCV accumulates directly through the mask. NumPy's patch[m] first
-    # allocates a temporary array, which is costly in this per-candidate path.
-    return float(cv2.mean(patch, mask=mask_u8)[0])
+    from contour._native.backend import via_mask_mean
+
+    return via_mask_mean(patch, m)
 
 
 def _center_in_brightness_range(center_grey: float, hyp: str, config: HeuristicViaDetectorConfig) -> bool:
-    if hyp in (str(ViaPolarity.BRIGHT), "bright", str(ViaPolarity.RING_DARK_RING), "ring_dark_ring"):
-        if not config.bright_range_enabled:
-            return True
-        return float(config.bright_range_min) <= center_grey <= float(config.bright_range_max)
-    if hyp in (str(ViaPolarity.DARK), "dark", str(ViaPolarity.RING_LIGHT_RING), "ring_light_ring"):
-        if not config.dark_range_enabled:
-            return True
-        return float(config.dark_range_min) <= center_grey <= float(config.dark_range_max)
-    return True
+    from contour._native.backend import via_center_in_range
+
+    return via_center_in_range(center_grey, hyp, config)
 
 
 def _contrast_for_polarity(
     gray: np.ndarray, cmask: np.ndarray, imask: np.ndarray, omask: np.ndarray, hyp: str
 ) -> float:
-    c = _mean_mask(gray, cmask)
-    i = _mean_mask(gray, imask)
-    o = _mean_mask(gray, omask)
-    if hyp in (str(ViaPolarity.BRIGHT), "bright"):
-        return c - o
-    if hyp in (str(ViaPolarity.DARK), "dark"):
-        return o - c
-    if hyp in (str(ViaPolarity.RING_LIGHT_RING), "ring_light_ring"):
-        return max(0.0, (i - c) + (i - o))
-    if hyp in (str(ViaPolarity.RING_DARK_RING), "ring_dark_ring"):
-        return max(0.0, (c - i) + (o - i))
-    return 0.0
+    from contour._native.backend import via_polarity_contrast
+
+    return via_polarity_contrast((_mean_mask(gray, cmask), _mean_mask(gray, imask), _mean_mask(gray, omask)), hyp)
 
 
 def _local_center_background_contrast(gray: np.ndarray, cx: int, cy: int, d: float, hyp: str) -> float:
-    """Contrast of the via core against a true local background annulus."""
+    from contour._native.backend import via_polarity_contrast
 
     core, background = _local_background_masks(gray.shape[:2], int(cx), int(cy), float(d))
-    core_mean = _mean_mask(gray, core)
-    background_mean = _mean_mask(gray, background)
-    if hyp in (str(ViaPolarity.DARK), "dark"):
-        return background_mean - core_mean
-    if hyp in (str(ViaPolarity.BRIGHT), "bright"):
-        return core_mean - background_mean
-    return 0.0
+    if hyp not in ("bright", "dark"):
+        return 0.0
+    return via_polarity_contrast((_mean_mask(gray, core), 0.0, _mean_mask(gray, background)), hyp)
 
 
 @lru_cache(maxsize=2048)
@@ -120,7 +99,7 @@ def _local_structure_metrics(
     from contour._native.backend import via_local_structure
 
     return via_local_structure(
-        gradient_x, gradient_y, gradient_magnitude, float(cx), float(cy), float(d), float(contrast)
+        (gradient_x, gradient_y, gradient_magnitude), (float(cx), float(cy)), float(d), float(contrast)
     )
 
 
@@ -129,12 +108,6 @@ def _candidate_bbox(
     center_y: float,
     diameter: float,
 ) -> tuple[int, int, int, int]:
-    """Return a visible global bounding box for accepted and rejected candidates."""
+    from contour._native.backend import via_candidate_bbox
 
-    size = max(1, round(float(diameter)))
-    return (
-        round(float(center_x) - size * 0.5),
-        round(float(center_y) - size * 0.5),
-        size,
-        size,
-    )
+    return via_candidate_bbox(center_x, center_y, diameter)

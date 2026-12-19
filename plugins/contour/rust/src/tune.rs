@@ -6,6 +6,7 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyList},
 };
+mod planning;
 mod reference;
 type Shape = (usize, usize);
 type Counts = (usize, usize);
@@ -239,6 +240,7 @@ fn tune_render<'py>(
     Ok(result)
 }
 
+type BestFit<'py> = (Bound<'py, PyAny>, Bound<'py, PyAny>, f64, f64, usize);
 #[pyfunction]
 fn tune_contours<'py>(
     py: Python<'py>,
@@ -246,7 +248,7 @@ fn tune_contours<'py>(
     masks: &Bound<'py, PyList>,
     settings: &Bound<'py, PyList>,
     objects: usize,
-) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, f64, f64, usize)> {
+) -> PyResult<BestFit<'py>> {
     let reference = Reference::new(py, target, 2)?;
     let check = py
         .import("contour.application.preview_cancellation")?
@@ -287,6 +289,7 @@ fn tune_contours<'py>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     reference::register(m)?;
+    planning::register(m)?;
     m.add_function(wrap_pyfunction!(tune_render, m)?)?;
     m.add_function(wrap_pyfunction!(tune_contours, m)?)?;
     m.add_function(wrap_pyfunction!(rank_masks, m)?)?;

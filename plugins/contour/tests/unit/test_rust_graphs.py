@@ -7,15 +7,8 @@ def test_native_graph_agglomeration_and_thinning():
     assert callable(getattr(backend, "graph_agglomerate", None))
     partition, operations, stopped = backend.graph_agglomerate(
         3,
-        np.array([1, 2], np.int32),
-        np.array([2, 3], np.int32),
-        np.array([0.9, 0.8]),
-        np.array([0.1, 0.9]),
-        "average",
-        0.0,
-        None,
-        10,
-        None,
+        (np.array([1, 2], np.int32), np.array([2, 3], np.int32), np.array([0.9, 0.8]), np.array([0.1, 0.9])),
+        ("average", 0.0, None, 10, None),
         None,
     )
     np.testing.assert_array_equal(partition, [0, 1, 1, 2])
@@ -55,15 +48,8 @@ def test_native_graphs_reject_malformed_shapes_and_endpoints():
     with pytest.raises(ValueError, match="endpoint"):
         backend.graph_agglomerate(
             2,
-            np.array([1], np.int32),
-            np.array([3], np.int32),
-            np.array([1.0]),
-            np.array([0.0]),
-            "average",
-            0.0,
-            None,
-            10,
-            None,
+            (np.array([1], np.int32), np.array([3], np.int32), np.array([1.0]), np.array([0.0])),
+            ("average", 0.0, None, 10, None),
             None,
         )
     with pytest.raises(ValueError, match="shapes differ"):
@@ -113,7 +99,7 @@ def test_native_graph_empty_partition_boundaries():
     empty_i = np.empty(0, np.int32)
     empty_f = np.empty(0, np.float32)
     partition, operations, limited = backend.graph_agglomerate(
-        0, empty_i, empty_i, empty_f, empty_f, "average", 0.0, None, 10, None, empty_i
+        0, (empty_i, empty_i, empty_f, empty_f), ("average", 0.0, None, 10, None), empty_i
     )
     np.testing.assert_array_equal(partition, [0])
     assert operations == 0 and not limited

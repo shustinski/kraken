@@ -1,9 +1,11 @@
 """processing_mixin: try leave current frame."""
+
 from __future__ import annotations
 
 import json
 from typing import Any
 
+from contour._native import backend
 from contour.widget_parts._imports import (
     Path,
     QMessageBox,
@@ -117,41 +119,10 @@ class TryLeaveCurrentFrameMixin:
         return (str(Path(image_path)), "source", "")
 
     def _polygons_editor_signature(self: Any, image_path: str, polygons: list) -> tuple[object, ...]:
-        geometry = []
-        for polygon in polygons:
-            points = getattr(polygon, "points", ())
-            first_point = points[0] if points else None
-            last_point = points[-1] if points else None
-            geometry.append(
-                (
-                    getattr(polygon, "id", None),
-                    len(points),
-                    getattr(polygon, "bbox", None),
-                    first_point,
-                    last_point,
-                    getattr(polygon, "category", None),
-                    getattr(polygon, "shape_hint", None),
-                    bool(getattr(polygon, "is_hole", False)),
-                    getattr(polygon, "parent_id", None),
-                )
-            )
-        return (str(Path(image_path)), tuple(geometry))
+        return (str(Path(image_path)), backend.editor_geometry_key(polygons))
 
     def _editor_polygons_match_hole_topology(self: Any, editor_polygons: list, polygons: list) -> bool:
-        if len(editor_polygons) != len(polygons):
-            return False
-        by_id = {getattr(polygon, "id", None): polygon for polygon in editor_polygons}
-        if len(by_id) != len(polygons):
-            return False
-        for polygon in polygons:
-            existing = by_id.get(getattr(polygon, "id", None))
-            if existing is None:
-                return False
-            if bool(getattr(existing, "is_hole", False)) != bool(getattr(polygon, "is_hole", False)):
-                return False
-            if getattr(existing, "parent_id", None) != getattr(polygon, "parent_id", None):
-                return False
-        return True
+        return backend.editor_same_holes(editor_polygons, polygons)
 
     def _sync_polygons_to_editor(self: Any, image_path: str, polygons: list) -> None:
         signature = self._polygons_editor_signature(image_path, polygons)

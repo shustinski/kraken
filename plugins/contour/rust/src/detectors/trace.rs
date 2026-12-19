@@ -210,3 +210,274 @@ pub fn preview_change(
         previous.difference(&current).count()
     ))
 }
+#[pyfunction]
+fn trace_index_init(
+    index: &Bound<'_, PyAny>,
+    objects: &Bound<'_, PyAny>,
+    vias: &Bound<'_, PyDict>,
+) -> PyResult<()> {
+    let py = index.py();
+    let mapping = py.import("types")?.getattr("MappingProxyType")?;
+    let reverse = PyDict::new(py);
+    for (via, pair) in vias.iter() {
+        let (lower, upper): (String, String) = pair.extract()?;
+        if lower == upper || vias.contains(&lower)? || vias.contains(&upper)? {
+            return Err(PyValueError::new_err(format!(
+                "Via layer {:?} must connect two different metal layers",
+                via.extract::<String>()?
+            )));
+        }
+        for metal in [lower, upper] {
+            if !reverse.contains(&metal)? {
+                reverse.set_item(&metal, PyList::empty(py))?;
+            }
+            reverse
+                .get_item(metal)?
+                .unwrap()
+                .call_method1("append", (&via,))?;
+        }
+    }
+    let local = PyDict::new(py);
+    let layers = PyDict::new(py);
+    let shapely = py.import("shapely")?;
+    let polygon = shapely.getattr("Polygon")?;
+    for obj in objects.try_iter()? {
+        let obj = obj?;
+        let key = obj.getattr("key")?;
+        if local.contains(&key)? {
+            return Err(PyValueError::new_err(format!(
+                "Duplicate trace object {}",
+                key.repr()?
+            )));
+        }
+        let shape = obj.getattr("geometry")?;
+        if !shape.is_instance(&polygon)?
+            || shape.getattr("is_empty")?.is_truthy()?
+            || !shape.getattr("is_valid")?.is_truthy()?
+        {
+            return Err(PyValueError::new_err(format!(
+                "Trace object {} requires one valid, nonempty polygon",
+                key.repr()?
+            )));
+        }
+        local.set_item(&key, &obj)?;
+        let layer = key.get_item(0)?;
+        if !layers.contains(&layer)? {
+            layers.set_item(&layer, PyList::empty(py))?;
+        }
+        layers
+            .get_item(layer)?
+            .unwrap()
+            .call_method1("append", (obj,))?;
+    }
+    let trees = PyDict::new(py);
+    for (layer, items) in layers.iter() {
+        let geometries = items
+            .try_iter()?
+            .map(|o| o?.getattr("geometry"))
+            .collect::<PyResult<Vec<_>>>()?;
+        trees.set_item(layer, shapely.call_method1("STRtree", (geometries,))?)?;
+    }
+    index.setattr("via_layers", mapping.call1((vias.copy()?,))?)?;
+    index.setattr("_vias_by_metal", reverse)?;
+    index.setattr("_base", py.None())?;
+    index.setattr("_removed", pyo3::types::PyFrozenSet::empty(py)?)?;
+    index.setattr("_local", local)?;
+    index.setattr("_layers", layers)?;
+    index.setattr("_trees", trees)
+}
+#[pyfunction]
+fn trace_index_lookup<'py>(
+    index: &Bound<'py, PyAny>,
+    key: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let mut current = index.clone();
+    loop {
+        let value = current.getattr("_local")?.call_method1("get", (key,))?;
+        if !value.is_none() {
+            return Ok(value);
+        }
+        let base = current.getattr("_base")?;
+        if base.is_none() || current.getattr("_removed")?.contains(key)? {
+            return Ok(index.py().None().into_bound(index.py()));
+        }
+        current = base;
+    }
+}
+#[pyfunction]
+fn trace_index_objects<'py>(index: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = index.py();
+    let base = index.getattr("_base")?;
+    let values = if base.is_none() {
+        index.getattr("_local")?
+    } else {
+        let dict = py
+            .import("builtins")?
+            .getattr("dict")?
+            .call1((trace_index_objects(&base)?,))?;
+        for key in index.getattr("_removed")?.try_iter()? {
+            dict.del_item(key?)?;
+        }
+        dict.call_method1("update", (index.getattr("_local")?,))?;
+        dict
+    };
+    py.import("types")?
+        .getattr("MappingProxyType")?
+        .call1((values,))
+}
+struct IndexFrame {
+    index: Py<PyAny>,
+    removed: HashSet<Key>,
+}
+#[pyclass]
+struct TraceCandidateIterator {
+    index: Py<PyAny>,
+    layers: std::collections::VecDeque<String>,
+    bounds: Py<PyAny>,
+    frames: Vec<IndexFrame>,
+    cursor: Option<Py<pyo3::types::PyIterator>>,
+    objects: Option<Py<PyAny>>,
+    removed: HashSet<Key>,
+    layer: String,
+}
+#[pymethods]
+impl TraceCandidateIterator {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        loop {
+            if let Some(cursor) = &self.cursor {
+                if let Some(i) = cursor.bind(py).clone().next() {
+                    let object = self.objects.as_ref().unwrap().bind(py).get_item(i?)?;
+                    if !self
+                        .removed
+                        .contains(&object.getattr("key")?.extract::<Key>()?)
+                    {
+                        return Ok(Some(object.unbind()));
+                    }
+                    continue;
+                }
+                self.cursor = None;
+                self.objects = None;
+            }
+            if let Some(frame) = self.frames.pop() {
+                let index = frame.index.bind(py);
+                let trees = index.getattr("_trees")?;
+                let tree = trees.call_method1("get", (&self.layer,))?;
+                if tree.is_none() {
+                    continue;
+                }
+                self.objects = Some(index.getattr("_layers")?.get_item(&self.layer)?.unbind());
+                self.removed = frame.removed;
+                self.cursor = Some(
+                    tree.call_method1("query", (self.bounds.bind(py),))?
+                        .try_iter()?
+                        .unbind(),
+                );
+                continue;
+            }
+            let Some(layer) = self.layers.pop_front() else {
+                return Ok(None);
+            };
+            self.layer = layer;
+            let mut current = self.index.bind(py).clone();
+            let mut removed = HashSet::new();
+            while !current.is_none() {
+                self.frames.push(IndexFrame {
+                    index: current.clone().unbind(),
+                    removed: removed.clone(),
+                });
+                removed.extend(current.getattr("_removed")?.extract::<HashSet<Key>>()?);
+                current = current.getattr("_base")?;
+            }
+        }
+    }
+}
+fn candidates(
+    index: &Bound<'_, PyAny>,
+    layers: Vec<String>,
+    bounds: &Bound<'_, PyAny>,
+) -> TraceCandidateIterator {
+    TraceCandidateIterator {
+        index: index.clone().unbind(),
+        layers: layers.into(),
+        bounds: bounds.clone().unbind(),
+        frames: vec![],
+        cursor: None,
+        objects: None,
+        removed: HashSet::new(),
+        layer: String::new(),
+    }
+}
+#[pyfunction]
+fn trace_index_candidates(
+    index: &Bound<'_, PyAny>,
+    layer: String,
+    bounds: &Bound<'_, PyAny>,
+) -> TraceCandidateIterator {
+    candidates(index, vec![layer], bounds)
+}
+#[pyfunction]
+fn trace_index_adjacent(
+    index: &Bound<'_, PyAny>,
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<TraceCandidateIterator> {
+    let layer: String = obj.getattr("key")?.get_item(0)?.extract()?;
+    let vias = index.getattr("via_layers")?;
+    let layers = if vias.contains(&layer)? {
+        vias.get_item(&layer)?.extract()?
+    } else if obj.getattr("is_via")?.is_truthy()? {
+        vec![]
+    } else {
+        let mut layers = vec![layer.clone()];
+        let reverse = index.getattr("_vias_by_metal")?;
+        let others = reverse.call_method1("get", (&layer, PyList::empty(index.py())))?;
+        layers.extend(others.extract::<Vec<String>>()?);
+        layers
+    };
+    Ok(candidates(index, layers, &obj.getattr("geometry")?))
+}
+#[pyfunction]
+fn trace_index_patch<'py>(
+    index: &Bound<'py, PyAny>,
+    removed: &Bound<'py, PyAny>,
+    added: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = index.py();
+    let removed =
+        pyo3::types::PyFrozenSet::new(py, removed.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+    for key in removed.iter() {
+        if trace_index_lookup(index, &key)?.is_none() {
+            return Err(pyo3::exceptions::PyKeyError::new_err(key.unbind()));
+        }
+    }
+    let kw = PyDict::new(py);
+    kw.set_item("via_layers", index.getattr("via_layers")?)?;
+    let overlay = py
+        .import("contour.topology_trace")?
+        .getattr("TraceIndex")?
+        .call((added,), Some(&kw))?;
+    for key in overlay.getattr("_local")?.try_iter()? {
+        let key = key?;
+        if !removed.contains(&key)? && !trace_index_lookup(index, &key)?.is_none() {
+            return Err(PyValueError::new_err(format!(
+                "Adding {} would overwrite an existing trace object",
+                key.repr()?
+            )));
+        }
+    }
+    overlay.setattr("_base", index)?;
+    overlay.setattr("_removed", removed)?;
+    Ok(overlay)
+}
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<TraceCandidateIterator>()?;
+    m.add_function(wrap_pyfunction!(trace_index_init, m)?)?;
+    m.add_function(wrap_pyfunction!(trace_index_lookup, m)?)?;
+    m.add_function(wrap_pyfunction!(trace_index_objects, m)?)?;
+    m.add_function(wrap_pyfunction!(trace_index_candidates, m)?)?;
+    m.add_function(wrap_pyfunction!(trace_index_adjacent, m)?)?;
+    m.add_function(wrap_pyfunction!(trace_index_patch, m)?)?;
+    Ok(())
+}

@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from contour._native.backend import via_bright_metrics
+
 if TYPE_CHECKING:
     from ...application.processing import ContourExtractionSettings
 
@@ -88,9 +90,9 @@ class CompositeViaDetector:
                         y=float(det.center[1]),
                         bbox=det.bbox,
                         score=float(det.final_score),
-                        diameter_estimate=float((det.bbox[2] + det.bbox[3]) * 0.5),
+                        diameter_estimate=via_bright_metrics(det.bbox[2:], (det.tophat_response, det.dog_response))[0],
                         contrast=float(det.brightness_score),
-                        prominence=float(det.tophat_response + det.dog_response) * 0.5,
+                        prominence=via_bright_metrics(det.bbox[2:], (det.tophat_response, det.dog_response))[1],
                         compactness=float(det.circularity),
                         aspect=float(det.aspect),
                         polarity_hypothesis="bright",
@@ -141,28 +143,14 @@ def _detection_to_hit(
     bw = float(bbox[2]) if isinstance(bbox, (tuple, list)) and len(bbox) >= 4 else 0.0
     bh = float(bbox[3]) if isinstance(bbox, (tuple, list)) and len(bbox) >= 4 else 0.0
     d_est = float(getattr(detection, "diameter_estimate", 0.0) or 0.0)
-    observed_diameter = d_est if d_est > 0.0 else 0.5 * (bw + bh)
-    configured_diameters = [float(value) for value in fixed_output_diameters if int(value) > 0]
-    if configured_diameters:
-        output_diameter = min(configured_diameters, key=lambda value: abs(value - observed_diameter))
-        w = h = output_diameter
-    elif "template" in strategy and d_est > 0.0:
-        w = h = d_est
-    elif bw > 0.0 and bh > 0.0:
-        w, h = bw, bh
-    elif d_est > 0.0:
-        w = h = d_est
-    else:
-        w = h = 4.0
-    # OpenCV contour/extrema centers are expressed at integer pixel sample
-    # locations, while polygons, Qt scenes and CIF boxes use continuous image
-    # coordinates where a pixel occupies [x, x + 1).  Convert sample centers to
-    # that coordinate system. Template matching already adds half the template
-    # width/height and therefore already contains this half-pixel correction.
-    pixel_center_offset = 0.0 if "template" in strategy else 0.5
+    from contour._native.backend import via_hit_geometry
+
+    center_x, center_y, w, h = via_hit_geometry(
+        (float(detection.x), float(detection.y)), (bw, bh), d_est, strategy, fixed_output_diameters
+    )
     return ViaHit(
-        center_x=float(detection.x) + pixel_center_offset,
-        center_y=float(detection.y) + pixel_center_offset,
+        center_x=center_x,
+        center_y=center_y,
         width=float(w),
         height=float(h),
         score=float(detection.score),
@@ -189,15 +177,9 @@ def _result_debug(
 ) -> dict[str, Any]:
     d: dict[str, Any] = {**dict(result.debug_images), "parameters": dict(result.parameters_snapshot)}
     d["strategy"] = strategy
-    d["rejected"] = (
-        [asdict(v) for v in result.rejected]
-        if include_candidates and result.rejected
-        else []
-    )
+    d["rejected"] = [asdict(v) for v in result.rejected] if include_candidates and result.rejected else []
     d["below_threshold"] = (
-        [asdict(v) for v in result.below_threshold]
-        if include_candidates and result.below_threshold
-        else []
+        [asdict(v) for v in result.below_threshold] if include_candidates and result.below_threshold else []
     )
     d["candidates"] = "see overlay layer names in debug images"
     return d

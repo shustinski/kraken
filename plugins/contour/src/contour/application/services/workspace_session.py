@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from contour._native import backend
+
 from ...domain import PolygonData
 from ..processing import BatchImageResult, ImageProcessingState
 from ..use_cases.workspace import find_matching_cif_path, normalize_image_selection
@@ -42,56 +44,8 @@ class WorkspaceLoadResult:
     vectors_only: bool = False
 
 
-_POINT_SIGNATURE_SCALE = 1_000_000
-
-
-def _normalize_polygon_points(points: list[tuple[float, float]]) -> tuple[tuple[int, int], ...]:
-    scale = _POINT_SIGNATURE_SCALE
-    normalized: list[tuple[int, int]] = []
-    for x_coord, y_coord in points:
-        if isinstance(x_coord, int) and isinstance(y_coord, int):
-            normalized.append((x_coord * scale, y_coord * scale))
-            continue
-        normalized.append((round(float(x_coord) * scale), round(float(y_coord) * scale)))
-    return tuple(normalized)
-
-
-def _sortable_optional_int(value: int | None) -> tuple[int, int]:
-    if value is None:
-        return (0, 0)
-    return (1, int(value))
-
-
-def _polygon_signature(polygon: PolygonData) -> tuple[object, ...]:
-    return (
-        bool(polygon.is_hole),
-        _sortable_optional_int(polygon.parent_id),
-        str(polygon.category),
-        str(polygon.shape_hint),
-        _normalize_polygon_points(polygon.points),
-    )
-
-
-def _polygon_matches(first: PolygonData, second: PolygonData) -> bool:
-    return (
-        bool(first.is_hole) == bool(second.is_hole)
-        and first.parent_id == second.parent_id
-        and str(first.category) == str(second.category)
-        and str(first.shape_hint) == str(second.shape_hint)
-        and first.points == second.points
-    )
-
-
 def _polygons_equal(first: list[PolygonData], second: list[PolygonData]) -> bool:
-    if len(first) != len(second):
-        return False
-    if all(_polygon_matches(left, right) for left, right in zip(first, second, strict=True)):
-        return True
-    first_signatures = [_polygon_signature(polygon) for polygon in first]
-    second_signatures = [_polygon_signature(polygon) for polygon in second]
-    first_signatures.sort()
-    second_signatures.sort()
-    return first_signatures == second_signatures
+    return backend.workspace_equal(first, second)
 
 
 def _mark_loaded_vectors_clean(state: ImageProcessingState) -> None:
@@ -423,10 +377,7 @@ class WorkspaceSession:
             polygons_needing_repair=(
                 None
                 if polygons_needing_repair is None
-                else {
-                    int(polygon_id): list(codes)
-                    for polygon_id, codes in polygons_needing_repair.items()
-                }
+                else {int(polygon_id): list(codes) for polygon_id, codes in polygons_needing_repair.items()}
             ),
         )
         return self._store_loaded_state(path, state, make_current=make_current)
@@ -474,10 +425,7 @@ class WorkspaceSession:
             mask_image=result.mask_image,
             polygons=result.polygons,
             recognition_base_polygons=[
-                polygon.clone()
-                for polygon in (
-                    getattr(result, "recognition_base_polygons", None) or result.polygons
-                )
+                polygon.clone() for polygon in (getattr(result, "recognition_base_polygons", None) or result.polygons)
             ],
             recognition_produced=True,
             debug_candidates=list(result.debug_candidates),

@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import cv2
 import numpy as np
 
 from contour._native import backend
-from contour.utils import ensure_binary_mask, ensure_uint8
+from contour.utils import ensure_binary_mask
 from contour.vision.metal_recovery.detector_parts.contour_extraction_settings_metal import (
     MetalDetectionResult,
     _requested_segmentation_strategy,
@@ -47,10 +46,7 @@ def _detect_metalization_explicit(
     ``metal_filtered_mask`` in ``debug_images`` and stores the builder of the
     full dict in ``deferred_debug`` (see ``materialize_debug_images``).
     """
-    if image.ndim == 3:
-        gray = cv2.cvtColor(ensure_uint8(image), cv2.COLOR_BGR2GRAY)
-    else:
-        gray = ensure_uint8(image)
+    gray = backend.metal_source_gray(image)
     if gray.size == 0:
         return MetalDetectionResult(params_snapshot=config.to_snapshot())
 
@@ -86,7 +82,7 @@ def _detect_metalization_explicit(
             _requested_segmentation_strategy(config) in IMPLEMENTED_NEW_STRATEGIES
             or str(getattr(config, "structural_variant", "s2") or "s2") in INSTANCE_IDENTITY_VARIANTS
         )
-        and np.any(instance_labels > 0)
+        and backend.structural_positive_count(instance_labels) > 0
     ):
         polygons = _extract_polygons_per_instance(instance_labels, config)
     else:
@@ -110,11 +106,6 @@ def _detect_metalization_explicit(
 
     def build_debug() -> dict[str, np.ndarray]:
         stage_dbg = pre_dbg_factory() if pre_dbg_factory is not None else pre_dbg
-        raw_contours, _hierarchy = cv2.findContours(
-            ensure_binary_mask(mask),
-            cv2.RETR_EXTERNAL,
-            cv2.CHAIN_APPROX_SIMPLE,
-        )
         dbg: dict[str, np.ndarray] = {
             "metal_source_gray": gray,
             "metal_binary_mask": mask,
@@ -126,11 +117,7 @@ def _detect_metalization_explicit(
                 dbg[key] = value
         if include_axis_debug:
             dbg.update(axis_gradient_debug_images(gray))
-        vis = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-        if raw_contours:
-            cv2.drawContours(vis, raw_contours, -1, (0, 255, 0), 1)
-        dbg["metal_contours_raw"] = vis
-        dbg["metal_width_check"] = cv2.cvtColor(accepted_mask, cv2.COLOR_GRAY2BGR)
+        dbg["metal_contours_raw"], dbg["metal_width_check"] = backend.metal_contour_debug(gray, mask, accepted_mask)
         return dbg
 
     if defer_debug:

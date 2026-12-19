@@ -12,9 +12,9 @@ extension loaded before replacing it on Windows.
 | Area | Rust | Python boundary |
 |---|---|---|
 | Geometry | `geometry`, `vector`, `outputs`, `stitched` | PolygonData and Qt scene items, undo, verified source access and publication |
-| Topology | `topology`, `bands`, `structural`, `graphs` | Editor selection, traversal events, parameters and result records |
+| Topology | `topology`, `detectors`, `detectors/spatial`, `detectors/trace`, `bands`, `structural`, `graphs` | Editor selection, traversal events, parameters and result records |
 | Raster and recognition | `pipeline`, `image`, `display`, `edgeguided`, `metal`, `stages`, `watershed`, `sem`, `via`, `bright`, `legacy`, `tune` | Settings, registered handlers, preview callbacks, debug displays and cache lifetime |
-| CIF | `cif`, `cif/records`, `cif/parser`, `cif/stitch` | Paths, character encodings, immutable input checks, native reader selection and error translation |
+| CIF | `cif`, `cif/exchange`, `cif/paint`, `cif/records`, `cif/parser`, `cif/stitch` | Paths, character encodings, immutable input checks, native reader selection and error translation |
 | Execution | `batch`, `graphs/solver` | Process creation and hard termination, Qt signals, Kraken manifests, transport and storage |
 
 Pipeline steps, result sets, geometric operations and batches cross the
@@ -26,6 +26,14 @@ invokes the installed OpenCV, NumPy and GEOS bindings. This preserves
 library versions and avoids transporting frames through an extra service.
 The extension depends on CPython. Calls to Python bindings and record
 construction still require the interpreter.
+
+CIF output passes one collection to `cif_body`. Rust groups families,
+orders holes and reuses indexed paths while linking them. Python writes
+the header and body to a temporary file, then atomically publishes it.
+Qt still supplies winding fill for the editor and repair masks. The editor
+passes candidate IDs to Rust for hit testing and keeps selection, undo
+and rendering in Qt. The trace cursor keeps its current layer and query
+position across cancellation and resume.
 
 The scheduler limits in-flight chunks to the worker count. Preview
 cancellation and assignment to the current request remain explicit. Hard
@@ -43,7 +51,7 @@ analysis features.
 ```powershell
 cargo test --locked --offline --manifest-path plugins/contour/rust/Cargo.toml
 cargo fmt --manifest-path plugins/contour/rust/Cargo.toml -- --check
-cargo clippy --locked --offline --manifest-path plugins/contour/rust/Cargo.toml
+cargo clippy --locked --offline --all-targets --manifest-path plugins/contour/rust/Cargo.toml -- -D warnings
 .venv/Scripts/python -m pytest -o addopts= plugins/contour/tests/unit -k test_rust
 ```
 

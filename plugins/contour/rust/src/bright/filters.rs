@@ -59,7 +59,7 @@ pub fn bright_kernel(py: Python<'_>, diameter: f64) -> PyResult<Py<PyAny>> {
     let radius = d * 0.5;
     let ring_width = (radius * 0.7).max(1.5);
     let mut size = (d + 2. * ring_width).ceil() as usize + 1;
-    if size % 2 == 0 {
+    if size.is_multiple_of(2) {
         size += 1;
     }
     let center = size / 2;

@@ -1,3 +1,5 @@
+type AffineTransform = (f64, f64, f64, f64, f64, f64);
+type TerminalSample = ((f64, f64), (f64, f64), (f64, f64));
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
@@ -58,7 +60,7 @@ pub fn orientations(
     py: Python<'_>,
     source: Bound<'_, PyAny>,
     target: Bound<'_, PyAny>,
-) -> PyResult<Vec<(String, (f64, f64, f64, f64, f64, f64))>> {
+) -> PyResult<Vec<(String, AffineTransform)>> {
     let (sx, sy): (f64, f64) = source
         .getattr("centroid")?
         .getattr("coords")?
@@ -246,10 +248,7 @@ pub fn seam_offsets<'py>(
                 if visited.contains(&s.0) {
                     continue;
                 }
-                if let Some(pos) = group
-                    .iter()
-                    .position(|v: &&((f64, f64), (f64, f64), (f64, f64))| v.0 == s.0)
-                {
+                if let Some(pos) = group.iter().position(|v: &&TerminalSample| v.0 == s.0) {
                     group[pos] = s;
                 } else {
                     group.push(s);

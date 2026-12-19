@@ -133,13 +133,7 @@ def test_native_consolidation_keeps_empty_inputs_and_statistics():
         np.zeros_like(zero, dtype=np.uint8),
         np.zeros_like(zero, dtype=np.uint8),
         evidence,
-        True,
-        True,
-        False,
-        False,
-        False,
-        16,
-        4.0,
+        (True, True, False, False, False, 16, 4.0),
     )
     assert not np.any(result.combined_labels)
     assert result.stats.combined_logical_count == 0

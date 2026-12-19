@@ -61,9 +61,6 @@ pub fn pp_split_keyhole(py: Python<'_>, family: &Bound<'_, PyAny>) -> PyResult<P
         .map(|p| p.call_method0("clone"))
         .collect::<PyResult<Vec<_>>>()?;
     let mut changed = false;
-    let backend = py.import("contour._native.backend")?;
-    let metrics = backend.getattr("polygon_metrics")?;
-    let collapse = backend.getattr("pp_recovered")?;
     let polygon_type = py.import("contour.domain")?.getattr("PolygonData")?;
     for _ in 0..8 {
         let mut next = current
@@ -81,12 +78,8 @@ pub fn pp_split_keyhole(py: Python<'_>, family: &Bound<'_, PyAny>) -> PyResult<P
                 rebuilt.push(p);
                 continue;
             }
-            let (outer_points, holes) = crate::cif::cif_split_rings(
-                py,
-                p.getattr("points")?.extract()?,
-                &metrics,
-                &collapse,
-            )?;
+            let (outer_points, holes) =
+                crate::cif::cif_split_rings(py, p.getattr("points")?.extract()?)?;
             if holes.is_empty() {
                 rebuilt.push(p);
                 continue;
@@ -321,15 +314,7 @@ pub fn pp_dissolve(
 }
 #[pyfunction]
 pub fn pp_recovered(ring: Vec<Point>) -> Vec<Point> {
-    let cleaned = crate::cif::cif_spikes(ring.clone());
-    let collapsed = crate::geometry::ring_collapse(cleaned.clone(), true, 3);
-    if collapsed.len() >= 3 {
-        collapsed
-    } else if cleaned.len() >= 3 {
-        cleaned
-    } else {
-        ring
-    }
+    crate::cif::recovered_outline(ring)
 }
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pp_recovered, m)?)?;

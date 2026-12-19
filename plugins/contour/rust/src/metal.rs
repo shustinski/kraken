@@ -2,6 +2,7 @@ mod automatic;
 mod contrast;
 mod refinement;
 pub(crate) mod segmentation;
+mod visuals;
 use crate::image::component_area;
 use pyo3::{
     buffer::PyBuffer,
@@ -335,6 +336,7 @@ fn accept_metal<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    visuals::register(m)?;
     segmentation::register(m)?;
     contrast::register(m)?;
     automatic::register(m)?;

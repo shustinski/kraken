@@ -30,13 +30,15 @@ def consolidate_markers(
         ridge_mask,
         wide_mask,
         evidence,
-        link_ridge,
-        link_wide,
-        group_bands,
-        orientation_aware_veto,
-        separator_aware_combine,
-        min_marker_area,
-        wide_interior_radius,
+        (
+            link_ridge,
+            link_wide,
+            group_bands,
+            orientation_aware_veto,
+            separator_aware_combine,
+            min_marker_area,
+            wide_interior_radius,
+        ),
     )
 
 

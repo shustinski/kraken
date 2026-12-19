@@ -1,4 +1,5 @@
 """serializers: save svg preview."""
+
 from __future__ import annotations
 
 import shutil
@@ -7,6 +8,7 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
+from contour._native import backend
 from contour.domain import PolygonData
 from contour.i18n import tr
 from contour.serializers_parts.cv_object_polygon import (
@@ -41,17 +43,11 @@ def save_svg_preview(
     for polygon in polygons:
         color = display_settings.hole_color if polygon.is_hole else display_settings.external_color
         if _is_ellipse_display_polygon(polygon):
-            x_values = [float(point[0]) for point in polygon.points]
-            y_values = [float(point[1]) for point in polygon.points]
-            if len(x_values) < 3 or len(y_values) < 3:
+            if len(polygon.points) < 3:
                 continue
-            left = min(x_values)
-            right = max(x_values)
-            top = min(y_values)
-            bottom = max(y_values)
+            cx, cy, rx, ry = backend.svg_ellipse(polygon)
             svg_lines.append(
-                f'<ellipse cx="{(left + right) / 2.0:.3f}" cy="{(top + bottom) / 2.0:.3f}" '
-                f'rx="{max(0.5, (right - left) / 2.0):.3f}" ry="{max(0.5, (bottom - top) / 2.0):.3f}" '
+                f'<ellipse cx="{cx:.3f}" cy="{cy:.3f}" rx="{rx:.3f}" ry="{ry:.3f}" '
                 f'fill="{color}" fill-opacity="{alpha:.3f}" stroke="{color}" '
                 f'stroke-width="{display_settings.line_width:.2f}"/>'
             )
@@ -65,6 +61,7 @@ def save_svg_preview(
     output.write_text("\n".join(svg_lines), encoding="utf-8")
     return output
 
+
 def save_overlay_preview(
     path: str | Path,
     source_image: np.ndarray,
@@ -76,8 +73,10 @@ def save_overlay_preview(
     imwrite_unicode_safe(output, preview)
     return output
 
+
 def _is_ellipse_display_polygon(polygon: PolygonData) -> bool:
     return polygon.shape_hint == "box" or polygon.category == "via"
+
 
 def _copy_or_write_dataset_image(source_path: Path, target_path: Path, source_image: np.ndarray | None) -> Path:
     if source_path.exists() and source_path.is_file():
@@ -88,6 +87,7 @@ def _copy_or_write_dataset_image(source_path: Path, target_path: Path, source_im
         raise FileNotFoundError(tr("unable_to_load_image", path=source_path))
     imwrite_unicode_safe(target_path, source_image)
     return target_path
+
 
 def export_dataset_frame(
     dataset_directory: str | Path,
@@ -121,6 +121,7 @@ def export_dataset_frame(
         invalidate_cif_parse_cache([cif_target])
         saved_cif = cif_target
     return {"image": str(saved_image), "cif": str(saved_cif)}
+
 
 def save_result_bundle(
     output_directory: str | Path,

@@ -1,3 +1,6 @@
+type SeedMask<'py> = (Vec<(i64, i64)>, Bound<'py, PyAny>);
+pub(super) type ViaIntensitySeedsIntensityLimits = (f64, f64);
+pub(super) type ViaIntensitySeedsDiameterLimits = (i64, i64);
 use pyo3::{
     prelude::*,
     types::{PyDict, PyList, PySlice},
@@ -163,17 +166,16 @@ fn via_score_seed<'py>(
             let detection = super::score::via_score_one(
                 py,
                 &patch,
-                (seed.1 - x0) as isize,
-                (seed.0 - y0) as isize,
-                diameter,
-                (x0, y0),
+                (
+                    (seed.1 - x0) as isize,
+                    (seed.0 - y0) as isize,
+                    diameter,
+                    (x0, y0),
+                ),
                 hyp,
                 c,
-                &gx,
-                &gy,
-                &mag,
-                allowed.clone(),
-                enforce,
+                (gx.clone(), gy.clone(), mag.clone()),
+                (allowed.clone(), enforce),
             )?;
             if detection.is_none(py) {
                 continue;
@@ -249,7 +251,7 @@ fn via_local_extrema<'py>(
     kernel: &Bound<'py, PyAny>,
     percent: f64,
     min_peak: f64,
-) -> PyResult<(Vec<(i64, i64)>, Bound<'py, PyAny>)> {
+) -> PyResult<SeedMask<'py>> {
     let cv = py.import("cv2")?;
     let np = py.import("numpy")?;
     let dil = cv.call_method1("dilate", (response, kernel))?;
@@ -291,12 +293,12 @@ fn via_intensity_seeds<'py>(
     py: Python<'py>,
     gray: &Bound<'py, PyAny>,
     kernel: &Bound<'py, PyAny>,
-    lo: f64,
-    hi: f64,
-    dmin: i64,
-    dmax: i64,
+    intensity_limits: ViaIntensitySeedsIntensityLimits,
+    diameter_limits: ViaIntensitySeedsDiameterLimits,
     bright: bool,
-) -> PyResult<(Vec<(i64, i64)>, Bound<'py, PyAny>)> {
+) -> PyResult<SeedMask<'py>> {
+    let (lo, hi) = intensity_limits;
+    let (dmin, dmax) = diameter_limits;
     let cv = py.import("cv2")?;
     let np = py.import("numpy")?;
     let f = gray.call_method1("astype", (np.getattr("float32")?,))?;
@@ -363,12 +365,9 @@ fn via_detect_heuristic<'py>(
         let (mask, parts) = super::binary::via_binary_components(
             py,
             &g,
-            dmin as f64,
-            dmax as f64,
-            0.35,
-            2.,
-            1. / elongation,
-            elongation,
+            (dmin as f64, dmax as f64),
+            (0.35, 2.),
+            (1. / elongation, elongation),
             number(c, "nms_distance")?,
         )?;
         let accepted = PyList::empty(py);
@@ -421,10 +420,11 @@ fn via_detect_heuristic<'py>(
             py,
             &gpre,
             &kernel,
-            number(c, "bright_range_min")?,
-            number(c, "bright_range_max")?,
-            dmin,
-            dmax,
+            (
+                number(c, "bright_range_min")?,
+                number(c, "bright_range_max")?,
+            ),
+            (dmin, dmax),
             true,
         )?;
         bright_seeds.extend(seeds);
@@ -437,10 +437,8 @@ fn via_detect_heuristic<'py>(
             py,
             &gpre,
             &kernel,
-            number(c, "dark_range_min")?,
-            number(c, "dark_range_max")?,
-            dmin,
-            dmax,
+            (number(c, "dark_range_min")?, number(c, "dark_range_max")?),
+            (dmin, dmax),
             false,
         )?;
         dark_seeds.extend(seeds);
@@ -543,19 +541,14 @@ fn via_detect_heuristic<'py>(
         }
     }
     let score_seconds = score_started.elapsed().as_secs_f64();
-    let debug = py
-        .import("contour.vision.via_detection.heuristic_detector_parts.debug_viz")?
-        .getattr("_debug_viz")?
-        .call1((
-            gpre,
-            corr,
-            bright_mask,
-            dark_mask,
-            &accepted,
-            &below,
-            &hard,
-            dmax,
-        ))?;
+    let debug = via_debug_maps(
+        py,
+        &gpre,
+        &corr,
+        (bright_mask, dark_mask),
+        (accepted.clone(), below.clone(), hard.clone()),
+        dmax,
+    )?;
     for (k, v) in [
         ("raw_seed_count", seeds.len()),
         ("scored_candidate_count", scored),
@@ -584,7 +577,80 @@ fn via_detect_heuristic<'py>(
     kw.set_item("debug_images", debug)?;
     result_type.call((), Some(&kw))
 }
+
+type Masks<'py> = (Bound<'py, PyAny>, Bound<'py, PyAny>);
+type Group<'py> = Bound<'py, PyList>;
+
+#[pyfunction]
+fn via_debug_maps<'py>(
+    py: Python<'py>,
+    gray: &Bound<'py, PyAny>,
+    corrected: &Bound<'py, PyAny>,
+    masks: Masks<'py>,
+    groups: (Group<'py>, Group<'py>, Group<'py>),
+    diameter: i64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let cv = py.import("cv2")?;
+    let np = py.import("numpy")?;
+    let (h, w) = gray.getattr("shape")?.extract::<(usize, usize)>()?;
+    let canvas = np.call_method1("zeros", ((h, w, 3), np.getattr("uint8")?))?;
+    let bgr =
+        |im: &Bound<'py, PyAny>| cv.call_method1("cvtColor", (im, cv.getattr("COLOR_GRAY2BGR")?));
+    let base = bgr(gray)?;
+    for (items, marker, color) in [
+        (groups.0, "MARKER_CROSS", (0, 200, 0)),
+        (groups.1, "MARKER_SQUARE", (0, 220, 255)),
+        (groups.2, "MARKER_TILTED_CROSS", (0, 0, 255)),
+    ] {
+        let kind = cv.getattr(marker)?;
+        for item in items.iter() {
+            if marker == "MARKER_TILTED_CROSS" {
+                let reason = item.getattr("reject_reason")?;
+                if !reason.is_truthy()? || reason.str()?.to_str()?.contains("low_contrast") {
+                    continue;
+                }
+            }
+            let size = if marker == "MARKER_CROSS" {
+                (number(&item, "diameter_estimate")? + 1.) as i64
+            } else {
+                diameter
+            };
+            let center = (
+                number(&item, "x")?.round_ties_even() as i64,
+                number(&item, "y")?.round_ties_even() as i64,
+            );
+            cv.call_method1(
+                "drawMarker",
+                (&canvas, center, color, &kind, size.max(5), 1),
+            )?;
+        }
+    }
+    let result = PyDict::new(py);
+    result.set_item("source_gray", &base)?;
+    result.set_item("background_corrected", bgr(corrected)?)?;
+    for (key, mask) in [("local_max_bright", masks.0), ("local_max_dark", masks.1)] {
+        result.set_item(
+            key,
+            if mask.is_none() {
+                base.clone()
+            } else {
+                bgr(&mask)?
+            },
+        )?;
+    }
+    result.set_item(
+        "overlay",
+        if h > 0 && w > 0 {
+            cv.call_method1("addWeighted", (&base, 0.55, canvas, 0.7, 0))?
+        } else {
+            base
+        },
+    )?;
+    Ok(result)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(via_debug_maps, m)?)?;
     m.add_function(wrap_pyfunction!(via_percentile, m)?)?;
     m.add_function(wrap_pyfunction!(via_gray, m)?)?;
     m.add_function(wrap_pyfunction!(via_denoise, m)?)?;
@@ -606,7 +672,7 @@ fn via_percentile(py: Python<'_>, values: &Bound<'_, PyAny>, percent: f64) -> Py
     if n == 0 {
         return Ok(0.);
     }
-    let rank = (n - 1) as f64 * percent.min(100.).max(0.) / 100.;
+    let rank = (n - 1) as f64 * percent.min(100.).clamp(0., 100.) / 100.;
     let lo = rank.floor() as usize;
     let hi = rank.ceil() as usize;
     let np = py.import("numpy")?;

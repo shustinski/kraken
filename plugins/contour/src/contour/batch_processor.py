@@ -16,7 +16,7 @@ import numpy as np
 from kraken_core.asset_source import AssetDownloadProfile
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
-from ._native.backend import chunk_ranges, schedule
+from ._native.backend import chunk_ranges, schedule, worker_limit
 from .application.processing import (
     BatchFrameTiming,
     BatchImageMetadata,
@@ -97,16 +97,13 @@ def memory_limited_worker_count(
     spawned worker holds its own copy of the vision stack, so 32 workers can
     need more RAM than the machine has and push the system into swap.
     """
-    requested = max(1, int(requested))
     if available_bytes is None:
-        return requested
+        return worker_limit(int(requested), None, 0, 0)
     if per_worker_bytes is None:
         per_worker_bytes = _env_megabytes("CONTOUR_BATCH_WORKER_MEMORY_MB", _DEFAULT_WORKER_MEMORY_MB) * _MB
     if reserve_bytes is None:
         reserve_bytes = _env_megabytes("CONTOUR_BATCH_MEMORY_RESERVE_MB", _DEFAULT_MEMORY_RESERVE_MB) * _MB
-    budget = max(0, int(available_bytes) - int(reserve_bytes))
-    fitting = budget // max(1, int(per_worker_bytes))
-    return max(1, min(requested, int(fitting)))
+    return worker_limit(int(requested), int(available_bytes), int(per_worker_bytes), int(reserve_bytes))
 
 
 @dataclass(slots=True)

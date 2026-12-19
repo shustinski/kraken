@@ -1,15 +1,14 @@
 """_core: process image path impl."""
+
 from __future__ import annotations
+
 from collections.abc import Callable
 from time import perf_counter
 from typing import Any
+
 import numpy as np
-from contour.contour_extractor import extract_polygons
-from contour.domain import PolygonData
-from .....domain.polygon_offset import offset_conductor_polygons
-from contour.pipeline import PreprocessingPipeline
-from contour.serializers import save_result_bundle
-from contour.utils import ensure_binary_mask, ensure_uint8, load_image_color
+
+from contour._native import backend
 from contour.application.preview_cancellation import raise_if_preview_cancelled
 from contour.application.processing import (
     RECOGNITION_MODE_DISABLED,
@@ -20,27 +19,28 @@ from contour.application.processing import (
     SaveOptions,
     normalize_recognition_mode,
 )
-
 from contour.application.use_cases.processing._core_parts.build_detection_debug_maps import build_detection_debug_maps
-
 from contour.application.use_cases.processing._core_parts.build_via_vectorization_mask import (
     build_conductor_vectorization_mask,
     build_via_vectorization_mask,
 )
-
 from contour.application.use_cases.processing._core_parts.filter_vias_by_conductor import (
     _build_via_settings_for_dual_branch,
-    _filter_vias_by_conductor_linearity,
-    _merge_dual_branch_polygons,
     _should_run_sem_dual_branch,
 )
-
 from contour.application.use_cases.processing._core_parts.process_image_path_sem import _process_image_path_sem_backend
-
 from contour.application.use_cases.processing._core_parts.run_structural_metal_recovery import (
     _run_structural_metal_recovery,
     _use_structural_metal_recovery,
 )
+from contour.contour_extractor import extract_polygons
+from contour.domain import PolygonData
+from contour.pipeline import PreprocessingPipeline
+from contour.serializers import save_result_bundle
+from contour.utils import ensure_binary_mask, ensure_uint8, load_image_color
+
+from .....domain.polygon_offset import offset_conductor_polygons
+
 
 def _process_image_path_impl(
     *,
@@ -168,8 +168,7 @@ def _process_image_path_impl(
             via_settings = _build_via_settings_for_dual_branch(contour_settings)
             via_mask, via_debug_candidates = build_via_vectorization_mask(preprocessed, via_settings)
             via_polygons = extract_polygons(via_mask, via_settings)
-            via_polygons = _filter_vias_by_conductor_linearity(via_polygons, mask)
-            polygons = _merge_dual_branch_polygons(polygons, via_polygons)
+            polygons = backend.hybrid_polygons(polygons, via_polygons, mask)
             debug_candidates.extend(via_debug_candidates)
             if timing is not None:
                 timing.postprocessing_ms += (perf_counter() - phase_started) * 1000.0

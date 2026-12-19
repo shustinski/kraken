@@ -4,11 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import cv2
 import numpy as np
 
 from contour._native import backend
-from contour.utils import ensure_uint8
 from contour.vision.metal_recovery.detector_parts.contour_extraction_settings_metal import (
     MetalDetectionResult,
     _requested_segmentation_strategy,
@@ -37,10 +35,7 @@ def detect_metalization(
     if _requested_segmentation_strategy(config) != "auto":
         return _detect_metalization_explicit(image, config, source_image=source_image, defer_debug=defer_debug)
 
-    if image.ndim == 3:
-        gray = cv2.cvtColor(ensure_uint8(image), cv2.COLOR_BGR2GRAY)
-    else:
-        gray = ensure_uint8(image)
+    gray = backend.metal_source_gray(image)
     if gray.size == 0:
         return MetalDetectionResult(params_snapshot=config.to_snapshot())
 

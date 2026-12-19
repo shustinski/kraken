@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
 
 from .config import TemplateViaDetectorConfig
@@ -70,34 +69,18 @@ def score_vias_template_raw(
 
 
 def _template_threshold(config: TemplateViaDetectorConfig, template_index: int) -> float:
-    value = (
-        config.min_correlations[template_index]
-        if template_index < len(config.min_correlations)
-        else config.min_correlation
-    )
-    return max(0.0, min(1.0, float(value))) * 100.0
+    from contour._native.backend import via_template_threshold
+
+    return via_template_threshold(config, template_index)
 
 
 def _raw_match_detection(
     raw: TemplateRawMatch,
     config: TemplateViaDetectorConfig,
 ) -> ViaDetection:
-    return ViaDetection(
-        raw.x,
-        raw.y,
-        raw.bbox,
-        raw.score,
-        float(config.output_diameters[raw.template_index])
-        if raw.template_index < len(config.output_diameters)
-        else raw.diameter_estimate,
-        raw.score * 0.32,
-        raw.score * 0.20,
-        0.5,
-        float(max(raw.bbox[2], raw.bbox[3]) / (min(raw.bbox[2], raw.bbox[3]) + 1e-6)),
-        "template",
-        None,
-        raw.template_index,
-    )
+    from contour._native.backend import via_template_detection
+
+    return via_template_detection(raw, config)
 
 
 def _suppress_duplicate_matches(
@@ -111,24 +94,15 @@ def _suppress_duplicate_matches(
 
 
 def _to_gray_u8(image: np.ndarray) -> np.ndarray:
-    if image.ndim == 2:
-        return image.astype(np.uint8, copy=False)
-    if image.shape[2] >= 3:
-        return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    return image[:, :, 0].astype(np.uint8, copy=False)
+    from contour._native.backend import via_gray
+
+    return via_gray(image)
 
 
 def _iter_scales(smin: float, smax: float, step: float) -> list[float]:
-    if smax < smin:
-        smin, smax = smax, smin
-    if step <= 0:
-        return [1.0]
-    out: list[float] = []
-    x = smin
-    while x <= smax + 1e-6:
-        out.append(float(round(x, 4)))
-        x += step
-    return out or [1.0]
+    from contour._native.backend import via_scales
+
+    return via_scales(smin, smax, step)
 
 
 def _collect_peaks(

@@ -144,7 +144,6 @@ pub fn bands_remap(
 }
 #[pyfunction]
 pub fn bands_sample(
-    py: Python<'_>,
     evidence: &Bound<'_, PyAny>,
     row: f64,
     col: f64,
@@ -153,6 +152,7 @@ pub fn bands_sample(
     half: f64,
     packed: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyAny>> {
+    let py = evidence.py();
     let np = py.import("numpy")?;
     let norm = np
         .getattr("hypot")?
@@ -580,17 +580,8 @@ pub fn bands_infer(
     col: f64,
 ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
     let (tx, ty) = bands_tangent(py, evidence, row, col)?;
-    let profile = bands_sample(
-        py,
-        evidence,
-        row,
-        col,
-        tx,
-        ty,
-        18.,
-        &py.None().into_bound(py),
-    )?
-    .into_bound(py);
+    let profile =
+        bands_sample(evidence, row, col, tx, ty, 18., &py.None().into_bound(py))?.into_bound(py);
     let pair = bands_detect(py, &profile)?;
     Ok((profile.unbind(), pair))
 }

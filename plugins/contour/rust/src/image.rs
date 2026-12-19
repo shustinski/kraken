@@ -1,6 +1,7 @@
 //! Image kernels reuse the OpenCV build already loaded by Kraken. No second
 //! OpenCV runtime, image serialization, or separate thread pool is needed.
 pub(crate) mod masks;
+mod preview;
 use pyo3::{
     buffer::PyBuffer,
     exceptions::PyValueError,
@@ -358,6 +359,7 @@ pub(crate) fn image_operation<'py>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     masks::register(m)?;
+    preview::register(m)?;
     m.add_function(wrap_pyfunction!(binary_mask, m)?)?;
     m.add_function(wrap_pyfunction!(component_area, m)?)?;
     m.add_function(wrap_pyfunction!(image_operation, m)?)

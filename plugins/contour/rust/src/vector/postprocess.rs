@@ -79,7 +79,8 @@ pub fn pp_usable(mut points: Vec<Point>) -> bool {
         let (u, v) = coords[(i + 1) % coords.len()];
         area += x * v - u * y;
     }
-    !(area.abs() * 0.5 <= 1e-6)
+    (area.abs() * 0.5).partial_cmp(&1e-6) != Some(std::cmp::Ordering::Less)
+        && (area.abs() * 0.5).partial_cmp(&1e-6) != Some(std::cmp::Ordering::Equal)
 }
 #[pyfunction]
 pub fn pp_refresh(p: &Bound<'_, PyAny>) -> PyResult<()> {

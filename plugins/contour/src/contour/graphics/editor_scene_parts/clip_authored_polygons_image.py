@@ -1,8 +1,10 @@
 """editor_scene: clip authored polygons image."""
+
 from __future__ import annotations
+
 from PyQt6.QtCore import QPointF, QRectF
-from shapely import make_valid, unary_union
-from shapely.geometry import box as shapely_box
+
+from contour._native import backend as _native
 from contour.domain import PolygonData
 from contour.graphics.brush_vector import (
     QUAD_SEGS_BRUSH_DEFAULT,
@@ -25,13 +27,13 @@ class ClipAuthoredPolygonsImageMixin:
         else:
             try:
                 polygon_geom = tool_geometry(polygon.points, None, quad_segs=QUAD_SEGS_BRUSH_DEFAULT)
-                image_geom = shapely_box(
+                image_bounds = (
                     float(image_rect.left()),
                     float(image_rect.top()),
                     float(image_rect.right()),
                     float(image_rect.bottom()),
                 )
-                clipped_geom = unary_union(make_valid(polygon_geom.intersection(image_geom)))
+                clipped_geom = _native.clipboard_clip(polygon_geom, image_bounds)
                 out = shapely_to_polygon_data_list(clipped_geom)
             except Exception:
                 out = [polygon.clone()]
@@ -73,15 +75,13 @@ class ClipAuthoredPolygonsImageMixin:
         try:
             by_id = {polygon.id: polygon.clone() for polygon in polygons}
             family_geom = region_geometry(by_id, list(by_id))
-            image_geom = shapely_box(
+            image_bounds = (
                 float(image_rect.left()),
                 float(image_rect.top()),
                 float(image_rect.right()),
                 float(image_rect.bottom()),
             )
-            clipped_family = shapely_to_polygon_data_list(
-                unary_union(make_valid(family_geom.intersection(image_geom)))
-            )
+            clipped_family = shapely_to_polygon_data_list(_native.clipboard_clip(family_geom, image_bounds))
             if not clipped_family:
                 return []
             reference = next((polygon for polygon in polygons if not polygon.is_hole), polygons[0])

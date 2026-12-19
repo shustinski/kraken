@@ -137,13 +137,15 @@ fn structural_run<'py>(
                 &ridge,
                 &wide,
                 &evidence,
-                link_ridge,
-                link_wide,
-                bands,
-                aware,
-                separator,
-                st.getattr("min_marker_area")?.extract()?,
-                st.getattr("wide_interior_radius")?.extract()?,
+                (
+                    link_ridge,
+                    link_wide,
+                    bands,
+                    aware,
+                    separator,
+                    st.getattr("min_marker_area")?.extract()?,
+                    st.getattr("wide_interior_radius")?.extract()?,
+                ),
             )?;
             let labels = result.getattr("combined_labels")?;
             consolidation = result.getattr("stats")?;

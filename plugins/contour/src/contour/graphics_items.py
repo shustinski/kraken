@@ -6,6 +6,7 @@ from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PyQt6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsSimpleTextItem
 
+from ._native import backend
 from .application.processing import DisplaySettings, normalize_via_display_mode
 from .domain import PolygonData
 
@@ -146,12 +147,7 @@ class ZoomContactBatchItem(QGraphicsItem):
         self._centers = QPolygonF(centers)
         self._scale_y = self._height / self._width
         self._paint_centers = (
-            QPolygonF(
-                [
-                    QPointF(point.x(), point.y() / self._scale_y)
-                    for point in self._centers
-                ]
-            )
+            QPolygonF([QPointF(point.x(), point.y() / self._scale_y) for point in self._centers])
             if abs(self._scale_y - 1.0) > 1e-6
             else self._centers
         )
@@ -515,6 +511,7 @@ class EditablePolygonItem(QGraphicsPathItem):
             return outline
         return super().shape()
 
+
 def _iter_shapely_polygon_parts(geom: object) -> Iterator[object]:
 
     if getattr(geom, "is_empty", True):
@@ -580,11 +577,8 @@ def _hit_path_for_polygon(
     if len(shell) < 3:
         return _closed_polygon_path(shell)
 
-    from shapely import make_valid
-    from shapely.geometry import Polygon as ShapelyPolygon
-
     try:
-        geom = make_valid(ShapelyPolygon(shell))
+        geom = backend.vector_hit_geometry(shell)
     except Exception:
         return _closed_polygon_path(shell)
     if geom.is_empty:
@@ -606,14 +600,7 @@ def _closed_polygon_path(points: list[tuple[float, float]]) -> QPainterPath:
 
 
 def _ring_signed_area(points: list[tuple[float, float]]) -> float:
-    if len(points) < 3:
-        return 0.0
-    area = 0.0
-    count = len(points)
-    for index, (x_coord, y_coord) in enumerate(points):
-        next_x, next_y = points[(index + 1) % count]
-        area += float(x_coord) * float(next_y) - float(next_x) * float(y_coord)
-    return area
+    return 2.0 * backend.vector_signed_area(points)
 
 
 def _cutout_path_for_polygon(

@@ -40,6 +40,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from contour._native import backend
 from contour._native.backend import edge_map as _rust_edge_map
 
 from .utils import ensure_uint8
@@ -105,12 +106,7 @@ def _to_gray(image: np.ndarray) -> np.ndarray:
 
 
 def _to_bgr(image: np.ndarray) -> np.ndarray:
-    data = ensure_uint8(image)
-    if data.ndim == 2:
-        return cv2.cvtColor(data, cv2.COLOR_GRAY2BGR)
-    if data.ndim == 3 and data.shape[2] == 4:
-        return cv2.cvtColor(data, cv2.COLOR_BGRA2BGR)
-    return data
+    return backend.as_bgr(ensure_uint8(image))
 
 
 def _normalize_float_map(magnitude: np.ndarray) -> np.ndarray:
@@ -119,9 +115,7 @@ def _normalize_float_map(magnitude: np.ndarray) -> np.ndarray:
 
 
 def _smooth_for_derivatives(gray: np.ndarray, smooth: bool) -> np.ndarray:
-    if not smooth or gray.size == 0:
-        return gray
-    return cv2.GaussianBlur(gray, (3, 3), 0)
+    return backend.derivative_smooth(gray, smooth)
 
 
 def _empty_like_gray(image: np.ndarray) -> np.ndarray:
@@ -332,4 +326,4 @@ def gradient_color_map(
     """
 
     elevation = build_gradient_elevation(image, method)
-    return cv2.applyColorMap(elevation, colormap)
+    return backend.pseudocolor(elevation, colormap)

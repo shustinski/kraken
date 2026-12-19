@@ -1,4 +1,5 @@
 """processing_mixin: start batch processing."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -19,31 +20,15 @@ class StartBatchProcessingMixin:
     ) -> list[PolygonData]:
         """Return save-only copies with every contact represented by one square size."""
 
-        size = max(1, int(diameter))
-        half = float(size) * 0.5
+        from contour._native.backend import via_contact_square
+
         normalized: list[PolygonData] = []
         for source in polygons:
             polygon = source.clone()
             if str(polygon.category).lower() != "via" or not polygon.points:
                 normalized.append(polygon)
                 continue
-            xs = [float(point[0]) for point in polygon.points]
-            ys = [float(point[1]) for point in polygon.points]
-            center_x = 0.5 * (min(xs) + max(xs))
-            center_y = 0.5 * (min(ys) + max(ys))
-            x0 = round(center_x - half)
-            y0 = round(center_y - half)
-            x1 = x0 + size
-            y1 = y0 + size
-            polygon.points = [
-                (x0, y0),
-                (x1, y0),
-                (x1, y1),
-                (x0, y1),
-            ]
-            polygon.bbox = (x0, y0, size, size)
-            polygon.area = float(size * size)
-            polygon.perimeter = float(4 * size)
+            polygon.points, polygon.bbox, polygon.area, polygon.perimeter = via_contact_square(polygon.points, diameter)
             polygon.shape_hint = "box"
             normalized.append(polygon)
         return normalized
@@ -51,10 +36,7 @@ class StartBatchProcessingMixin:
     def _redraw_recognized_contacts_with_diameter(self: Any, diameter: int) -> None:
         current_path = self._workspace.current_image_path
         current_state = self._workspace.current_state
-        states_by_id = {
-            id(state): (image_path, state)
-            for image_path, state in self._workspace.cached_states()
-        }
+        states_by_id = {id(state): (image_path, state) for image_path, state in self._workspace.cached_states()}
         if current_path is not None and current_state is not None:
             states_by_id[id(current_state)] = (current_path, current_state)
 
@@ -92,8 +74,7 @@ class StartBatchProcessingMixin:
         recognized_ids = {
             polygon.id
             for polygon in polygons
-            if str(polygon.category).lower() == "via"
-            and polygon.recognition_score is not None
+            if str(polygon.category).lower() == "via" and polygon.recognition_score is not None
         }
         if not recognized_ids:
             return [polygon.clone() for polygon in polygons]
@@ -102,9 +83,7 @@ class StartBatchProcessingMixin:
             diameter=diameter,
         )
         return [
-            normalized_polygon
-            if original_polygon.id in recognized_ids
-            else original_polygon.clone()
+            normalized_polygon if original_polygon.id in recognized_ids else original_polygon.clone()
             for original_polygon, normalized_polygon in zip(
                 polygons,
                 normalized,
@@ -157,8 +136,8 @@ class StartBatchProcessingMixin:
                 output_directory=output_directory,
                 max_workers=mp.cpu_count() if max_workers is None else max(1, int(max_workers)),
                 chunk_size=max(1, int(getattr(self, "batch_chunk_size", 16))),
-                )
             )
+        )
         if not started:
             if resume is not None:
                 resume.finish()

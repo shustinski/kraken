@@ -11,10 +11,11 @@ from pathlib import Path
 from threading import Lock
 from time import perf_counter
 
-import cv2
 import numpy as np
 from PyQt6.QtCore import QObject, QRunnable, Qt, pyqtSignal
 from PyQt6.QtGui import QImage
+
+from contour._native import backend
 
 from ...infrastructure.profiling import (
     SharedProfile,
@@ -153,8 +154,7 @@ class ThumbnailLoadRunnable(QRunnable):
             stats_detail = f"top={top_lines}"
         write_profile_report(
             summary,
-            f"[contour thumbnail profiling stats] image={Path(self.path).name} {stats_detail}\n"
-            f"{stream.getvalue()}",
+            f"[contour thumbnail profiling stats] image={Path(self.path).name} {stats_detail}\n{stream.getvalue()}",
         )
 
     def _load_thumbnail(self) -> tuple[QImage | None, str]:
@@ -165,18 +165,10 @@ class ThumbnailLoadRunnable(QRunnable):
             if self.source_image_loader is None:
                 image = load_image_color_thumbnail(self.path, self.width, self.height, cover=True)
             else:
-                image = np.asarray(self.source_image_loader(self.path))
-                height, width = image.shape[:2]
-                if width > 0 and height > 0:
-                    scale = max(self.width / float(width), self.height / float(height))
-                    resized_width = max(1, round(width * scale))
-                    resized_height = max(1, round(height * scale))
-                    if resized_width != width or resized_height != height:
-                        image = cv2.resize(
-                            image,
-                            (resized_width, resized_height),
-                            interpolation=cv2.INTER_AREA,
-                        )
+                image = backend.thumbnail(
+                    np.asarray(self.source_image_loader(self.path)), (self.width, self.height), True
+                )
+
             qimage = cv_to_qimage(image)
             if not qimage.isNull():
                 if qimage.width() > self.width and qimage.height() > self.height:

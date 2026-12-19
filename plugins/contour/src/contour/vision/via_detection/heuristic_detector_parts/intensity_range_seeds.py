@@ -30,7 +30,7 @@ def _intensity_range_seeds(
 ) -> tuple[list[tuple[int, int]], np.ndarray]:
     from contour._native.backend import via_intensity_seeds
 
-    return via_intensity_seeds(gray, kernel, value_min, value_max, diameter_min, diameter_max, bright)
+    return via_intensity_seeds(gray, kernel, (value_min, value_max), (diameter_min, diameter_max), bright)
 
 
 def _grid_suppressed_points(

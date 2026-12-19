@@ -9,6 +9,7 @@ from typing import BinaryIO
 import cv2
 import numpy as np
 
+from ._native import backend
 from ._native.backend import binary_mask, normalize_u8
 from .application.processing import DisplaySettings
 from .domain import PolygonData
@@ -85,13 +86,7 @@ def load_image_grayscale(path: str | Path) -> np.ndarray:
     image = _imread_unicode_safe(path, cv2.IMREAD_UNCHANGED)
     if image is None:
         raise FileNotFoundError(tr("unable_to_load_image", path=path))
-    if image.ndim == 2:
-        return ensure_uint8(image)
-    if image.ndim == 3 and image.shape[2] == 4:
-        image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
-    if image.ndim == 3:
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    return ensure_uint8(image)
+    return ensure_uint8(backend.display_gray(image))
 
 
 def load_image_color_thumbnail(path: str | Path, max_width: int, max_height: int, *, cover: bool = False) -> np.ndarray:
@@ -109,35 +104,14 @@ def load_image_color_thumbnail(path: str | Path, max_width: int, max_height: int
     image = _imread_unicode_safe(path, flags)
     if image is None:
         raise FileNotFoundError(tr("unable_to_load_image", path=path))
-    if image.ndim == 2:
-        image = cv2.cvtColor(ensure_uint8(image), cv2.COLOR_GRAY2BGR)
-    elif image.ndim == 3 and image.shape[2] == 4:
-        image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
-    else:
-        image = ensure_uint8(image)
-    h, w = image.shape[:2]
-    if w > 0 and h > 0:
-        if cover:
-            scale = max(target_w / float(w), target_h / float(h))
-        else:
-            scale = min(target_w / float(w), target_h / float(h), 1.0)
-        resized_w = max(1, round(w * scale))
-        resized_h = max(1, round(h * scale))
-        if resized_w != w or resized_h != h:
-            image = cv2.resize(image, (resized_w, resized_h), interpolation=cv2.INTER_AREA)
-    return image
+    return backend.thumbnail(backend.decoded_color(image), (target_w, target_h), cover)
 
 
 def load_image_color(path: str | Path | BinaryIO) -> np.ndarray:
     image = _imread_unicode_safe(path, cv2.IMREAD_UNCHANGED)
     if image is None:
         raise FileNotFoundError(tr("unable_to_load_image", path=path))
-    if image.ndim == 2:
-        gray = ensure_uint8(image)
-        return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-    if image.ndim == 3 and image.shape[2] == 4:
-        return cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
-    return ensure_uint8(image)
+    return backend.decoded_color(image)
 
 
 def ensure_binary_mask(image: np.ndarray) -> np.ndarray:
@@ -155,52 +129,7 @@ def draw_polygon_overlay(
     polygons: Iterable[PolygonData],
     display_settings: DisplaySettings,
 ) -> np.ndarray:
-    base = image.copy()
-    if base.ndim == 2:
-        base = cv2.cvtColor(ensure_uint8(base), cv2.COLOR_GRAY2BGR)
-    overlay = base.copy()
-    alpha = max(0.0, min(1.0, display_settings.fill_opacity))
-    line_width = max(1, round(display_settings.line_width))
-
-    for polygon in polygons:
-        points = np.asarray(polygon.points, dtype=np.int32)
-        if points.shape[0] < 3:
-            continue
-        color = hex_to_bgr(display_settings.hole_color if polygon.is_hole else display_settings.external_color)
-        if _is_ellipse_display_polygon(polygon):
-            center, axes = _ellipse_geometry_from_points(points)
-            cv2.ellipse(overlay, center, axes, 0.0, 0.0, 360.0, color, thickness=line_width, lineType=cv2.LINE_AA)
-            cv2.ellipse(overlay, center, axes, 0.0, 0.0, 360.0, color, thickness=-1, lineType=cv2.LINE_AA)
-        else:
-            cv2.polylines(overlay, [points], True, color, thickness=line_width, lineType=cv2.LINE_AA)
-            cv2.fillPoly(overlay, [points], color)
-        if display_settings.show_vertices and not _is_ellipse_display_polygon(polygon):
-            for x_coord, y_coord in polygon.points:
-                cv2.circle(
-                    overlay,
-                    (round(x_coord), round(y_coord)),
-                    max(1, round(display_settings.vertex_size / 2)),
-                    hex_to_bgr(display_settings.vertex_color),
-                    thickness=-1,
-                    lineType=cv2.LINE_AA,
-                )
-        if display_settings.show_labels:
-            cv2.putText(
-                overlay,
-                str(polygon.id),
-                (int(points[:, 0].min()), int(points[:, 1].min()) - 4),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.45,
-                color,
-                1,
-                cv2.LINE_AA,
-            )
-
-    if alpha > 0:
-        base = cv2.addWeighted(overlay, alpha, base, 1.0 - alpha, 0.0)
-    else:
-        base = overlay
-    return base
+    return backend.export_overlay(image, polygons, display_settings, hex_to_bgr)
 
 
 def _is_ellipse_display_polygon(polygon: PolygonData) -> bool:
@@ -208,13 +137,7 @@ def _is_ellipse_display_polygon(polygon: PolygonData) -> bool:
 
 
 def _ellipse_geometry_from_points(points: np.ndarray) -> tuple[tuple[int, int], tuple[int, int]]:
-    x_min = int(points[:, 0].min())
-    x_max = int(points[:, 0].max())
-    y_min = int(points[:, 1].min())
-    y_max = int(points[:, 1].max())
-    center = (round((x_min + x_max) / 2.0), round((y_min + y_max) / 2.0))
-    axes = (max(1, round((x_max - x_min) / 2.0)), max(1, round((y_max - y_min) / 2.0)))
-    return center, axes
+    return backend.ellipse_geometry(points)
 
 
 def hex_to_bgr(value: str) -> tuple[int, int, int]:

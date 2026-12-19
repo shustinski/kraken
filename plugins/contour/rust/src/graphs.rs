@@ -1,3 +1,10 @@
+type AgglomerationOptions = (String, f64, Option<f64>, i64, Option<f64>);
+type GraphEdges<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+);
 mod affinity;
 mod bsr;
 mod costs;
@@ -157,17 +164,18 @@ type MaterialPartition<'py> = (
 fn graph_agglomerate<'py>(
     py: Python<'py>,
     node_count: usize,
-    edge_u: Bound<'py, PyAny>,
-    edge_v: Bound<'py, PyAny>,
-    attraction: Bound<'py, PyAny>,
-    repulsion: Bound<'py, PyAny>,
-    criterion: &str,
-    minimum_score: f64,
-    maximum_repulsive_conflict: Option<f64>,
-    maximum_operations: i64,
-    time_limit_seconds: Option<f64>,
+    edges: GraphEdges<'py>,
+    options: AgglomerationOptions,
     initial_partition: Option<Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, usize, bool)> {
+    let (edge_u, edge_v, attraction, repulsion) = edges;
+    let (
+        criterion,
+        minimum_score,
+        maximum_repulsive_conflict,
+        maximum_operations,
+        time_limit_seconds,
+    ) = options;
     let u = data::<i64>(py, &edge_u, "int64")?;
     let v = data::<i64>(py, &edge_v, "int64")?;
     let a = data::<f64>(py, &attraction, "float64")?;
@@ -213,7 +221,7 @@ fn graph_agglomerate<'py>(
             .map_or(stats, |old| old.combine(stats));
         adjacency[left].insert(right, stats);
         adjacency[right].insert(left, stats);
-        heap.push(Queue(-stats.score(criterion), left, right));
+        heap.push(Queue(-stats.score(&criterion), left, right));
     }
     let started = std::time::Instant::now();
     let mut operations = 0usize;
@@ -234,7 +242,7 @@ fn graph_agglomerate<'py>(
         let Some(stats) = adjacency[left].get(&right).copied() else {
             continue;
         };
-        let score = stats.score(criterion);
+        let score = stats.score(&criterion);
         if (score + negative).abs() > 1e-7 {
             heap.push(Queue(-score, left, right));
             continue;
@@ -262,7 +270,7 @@ fn graph_agglomerate<'py>(
                 .map_or(stats, |old| old.combine(stats));
             adjacency[root].insert(other, combined);
             adjacency[other].insert(root, combined);
-            heap.push(Queue(-combined.score(criterion), root, other));
+            heap.push(Queue(-combined.score(&criterion), root, other));
         }
         operations += 1;
     }
@@ -345,6 +353,46 @@ fn separator_thin<'py>(
     }
     array(py, &out, vec![h, w], "uint8")?.call_method1("astype", ("bool",))
 }
+
+#[pyfunction]
+fn graph_join_lifted<'py>(
+    py: Python<'py>,
+    local: GraphEdges<'py>,
+    lifted: GraphEdges<'py>,
+    weights: (f64, f64),
+) -> PyResult<GraphEdges<'py>> {
+    let np = py.import("numpy")?;
+    let (u, v, a, r) = local;
+    let (lu, lv, la, lr) = lifted;
+    let join =
+        |x: Bound<'py, PyAny>, y: Bound<'py, PyAny>| np.call_method1("concatenate", ((x, y),));
+    Ok((
+        join(u, lu)?,
+        join(v, lv)?,
+        join(a, la.call_method1("__mul__", (weights.0,))?)?,
+        join(r, lr.call_method1("__mul__", (weights.1,))?)?,
+    ))
+}
+#[pyfunction]
+fn graph_split_costs<'py>(
+    costs: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let np = costs.py().import("numpy")?;
+    Ok((
+        np.call_method1("maximum", (costs, 0.))?,
+        np.call_method1("maximum", (costs.call_method0("__neg__")?, 0.))?,
+    ))
+}
+
+#[pyfunction]
+fn graph_partition_labels<'py>(
+    graph: &Bound<'py, PyAny>,
+    partition: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    partition
+        .get_item(graph.getattr("pixel_labels")?)?
+        .call_method1("astype", ("int32",))
+}
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rims::guarded_otsu_fallback, m)?)?;
     m.add_function(wrap_pyfunction!(solver::solve_native, m)?)?;
@@ -362,6 +410,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(affinity::graph_atomic_partition, m)?)?;
     m.add_function(wrap_pyfunction!(affinity::graph_aggregate, m)?)?;
     m.add_function(wrap_pyfunction!(affinity::graph_build_affinity, m)?)?;
+    m.add_function(wrap_pyfunction!(graph_partition_labels, m)?)?;
+    m.add_function(wrap_pyfunction!(graph_join_lifted, m)?)?;
+    m.add_function(wrap_pyfunction!(graph_split_costs, m)?)?;
+    m.add_function(wrap_pyfunction!(bsr::bsr_build, m)?)?;
     m.add_function(wrap_pyfunction!(bsr::bsr_normalize, m)?)?;
     m.add_function(wrap_pyfunction!(bsr::bsr_tangent_bins, m)?)?;
     m.add_function(wrap_pyfunction!(bsr::bsr_boundary_records, m)?)?;
@@ -553,7 +605,6 @@ fn bsr_cut<'py>(
 
 #[pyfunction]
 fn graph_mutex<'py>(
-    py: Python<'py>,
     node_count: usize,
     first: Bound<'py, PyAny>,
     second: Bound<'py, PyAny>,
@@ -562,6 +613,7 @@ fn graph_mutex<'py>(
     order: Bound<'py, PyAny>,
     minimum_mutex: f64,
 ) -> PyResult<(Bound<'py, PyAny>, usize)> {
+    let py = first.py();
     use std::collections::HashSet;
     let first = data::<i64>(py, &first, "int64")?;
     let second = data::<i64>(py, &second, "int64")?;
@@ -1018,7 +1070,6 @@ fn graph_mutex_partition<'py>(
         weights.call_method0("__neg__")?,
     ),))?;
     graph_mutex(
-        py,
         count,
         array(py, &first, vec![n], "int32")?,
         array(py, &second, vec![n], "int32")?,

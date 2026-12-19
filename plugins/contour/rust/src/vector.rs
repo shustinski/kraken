@@ -1,8 +1,10 @@
 //! Vector ring kernels. OpenCV remains responsible for raster contour tracing.
 use pyo3::prelude::*;
+type LocalizedRings = (Vec<Vec<Point>>, (i64, i64), (i64, i64));
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
 
+pub(crate) mod clipboard;
 pub(crate) mod extraction;
 mod finalize;
 mod matching;
@@ -236,11 +238,7 @@ fn vector_remove_acute(mut points: Vec<Point>, min_angle: f64) -> Vec<Point> {
 }
 
 #[pyfunction]
-fn vector_localize(
-    rings: Vec<Vec<Point>>,
-    shape: (i64, i64),
-    padding: i64,
-) -> (Vec<Vec<Point>>, (i64, i64), (i64, i64)) {
+fn vector_localize(rings: Vec<Vec<Point>>, shape: (i64, i64), padding: i64) -> LocalizedRings {
     let mut coords = rings.iter().flatten();
     let Some(first) = coords.next() else {
         return (rings, shape, (0, 0));
@@ -269,6 +267,7 @@ fn vector_localize(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     topology::register(m)?;
+    clipboard::register(m)?;
     helpers::register(m)?;
     masks::register(m)?;
     brush::register(m)?;

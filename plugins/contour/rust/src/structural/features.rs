@@ -344,8 +344,16 @@ fn structural_build_features<'py>(
     let source = py
         .import("contour.utils")?
         .call_method1("ensure_uint8", (gray,))?;
-    let smooth = smooth.min(8.).max(0.1);
-    let os = orientation_smooth.min(16.).max(0.1);
+    let smooth = if smooth.is_nan() {
+        8.
+    } else {
+        smooth.clamp(0.1, 8.)
+    };
+    let os = if orientation_smooth.is_nan() {
+        16.
+    } else {
+        orientation_smooth.clamp(0.1, 16.)
+    };
     let key = (module.call_method1("_signature", (&source,))?, smooth, os);
     let cache = module.getattr("_FEATURE_CACHE")?.cast_into::<PyDict>()?;
     if let Some(hit) = cache.get_item(&key)? {

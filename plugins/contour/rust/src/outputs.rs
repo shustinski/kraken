@@ -1,4 +1,5 @@
 //! Convert whole ordered result sets to editor records at the UI boundary.
+mod hybrid;
 use crate::geometry::{integer_points, polygon_metrics};
 use pyo3::{
     prelude::*,
@@ -202,6 +203,7 @@ fn raster_detections<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    hybrid::register(m)?;
     m.add_function(wrap_pyfunction!(raster_detections, m)?)?;
     m.add_function(wrap_pyfunction!(merge_detections, m)?)?;
     m.add_function(wrap_pyfunction!(merge_hits, m)?)?;

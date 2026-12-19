@@ -1,3 +1,17 @@
+pub(super) type LegacyMatchImages<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+);
+pub(super) type LegacyMatchSearchGeometry<'py> = (Bound<'py, PyAny>, i64);
+pub(super) type LegacyVerifyImages<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+);
+pub(super) type LegacyVerifyCenter = (i64, i64);
 use super::metrics::*;
 use super::responses::legacy_extent;
 use super::*;
@@ -6,16 +20,18 @@ use pyo3::types::PyList;
 #[pyfunction]
 pub fn legacy_verify(
     py: Python<'_>,
-    gray: &Bound<'_, PyAny>,
-    gradient: &Bound<'_, PyAny>,
-    _blob: &Bound<'_, PyAny>,
-    _ring: &Bound<'_, PyAny>,
-    cx: i64,
-    cy: i64,
+    images: LegacyVerifyImages<'_>,
+    center: LegacyVerifyCenter,
     radii: Vec<i64>,
     bright: bool,
     isolation: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyAny>> {
+    let (gray, gradient, _blob, _ring) = images;
+    let gray = &gray;
+    let gradient = &gradient;
+    let _blob = &_blob;
+    let _ring = &_ring;
+    let (cx, cy) = center;
     let (h, w) = hw(gray)?;
     if cx < 0 || cy < 0 || cx >= w || cy >= h {
         return Ok(py.None());
@@ -73,15 +89,15 @@ pub fn legacy_verify(
 #[pyfunction]
 pub fn legacy_match(
     py: Python<'_>,
-    gray: &Bound<'_, PyAny>,
-    gradient: &Bound<'_, PyAny>,
-    templates: &Bound<'_, PyAny>,
-    gate: &Bound<'_, PyAny>,
-    _radii: &Bound<'_, PyAny>,
-    _span: i64,
+    images: LegacyMatchImages<'_>,
+    search_geometry: LegacyMatchSearchGeometry<'_>,
     settings: &Bound<'_, PyAny>,
     bright: bool,
 ) -> PyResult<Py<PyAny>> {
+    let (gray, gradient, templates, gate) = images;
+    let (gray, gradient, templates, gate) = (&gray, &gradient, &templates, &gate);
+    let (_radii, _span) = search_geometry;
+    let _radii = &_radii;
     let out = PyList::empty(py);
     if templates.len()? == 0 || size(gray)? == 0 {
         return Ok(out.into_any().unbind());

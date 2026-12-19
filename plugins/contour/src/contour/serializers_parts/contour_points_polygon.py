@@ -1,7 +1,12 @@
 """serializers: contour points polygon."""
+
 from __future__ import annotations
+
 import numpy as np
+
+from contour._native import backend
 from contour.domain import PolygonData, compute_polygon_metrics
+
 
 def _contour_points_to_polygon(
     contour: np.ndarray,
@@ -12,7 +17,7 @@ def _contour_points_to_polygon(
     is_hole: bool,
     parent_id: int | None,
 ) -> PolygonData:
-    points = [(float(point[0][0] + left), float(point[0][1] + top)) for point in contour]
+    points = backend.translated_contour(contour, (left, top))
     area, perimeter, bbox = compute_polygon_metrics(points)
     return PolygonData(
         id=polygon_id,

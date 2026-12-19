@@ -16,7 +16,7 @@ _COLLINEAR_SIN_EPS = math.sin(math.radians(_COLLINEAR_ANGLE_EPS_DEG))
 
 
 def _dense_contour_points(contour: np.ndarray) -> list[tuple[float, float]]:
-    return [(x, y) for x, y in np.asarray(contour, dtype=np.float64).reshape(-1, 2).tolist()]
+    return _native.translated_contour(np.asarray(contour, dtype=np.float64), (0.0, 0.0))
 
 
 def _is_collinear_continuation(
@@ -24,8 +24,6 @@ def _is_collinear_continuation(
     current_point: tuple[float, float],
     next_point: tuple[float, float],
 ) -> bool:
-    # Pure-Python math: this runs once per dense contour vertex, and NumPy scalar calls
-    # cost several times more than the arithmetic itself.
     return _native.vector_collinear(prev_point, current_point, next_point)
 
 

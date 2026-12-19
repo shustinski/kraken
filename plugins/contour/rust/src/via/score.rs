@@ -1,20 +1,24 @@
+pub(super) type ViaScoreOneAcceptance = (Vec<i64>, bool);
+pub(super) type ViaScoreOneGeometry = (isize, isize, i64, (i64, i64));
+pub(super) type ViaScoreOneGradients<'py> =
+    (Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>);
 use pyo3::{prelude::*, types::PyDict};
 #[pyfunction]
 pub(super) fn via_score_one<'py>(
     py: Python<'py>,
     patch: &Bound<'py, PyAny>,
-    pcx: isize,
-    pcy: isize,
-    d: i64,
-    offset: (i64, i64),
+    geometry: ViaScoreOneGeometry,
     hyp: &str,
     config: &Bound<'py, PyAny>,
-    gx: &Bound<'py, PyAny>,
-    gy: &Bound<'py, PyAny>,
-    magnitude: &Bound<'py, PyAny>,
-    allowed: Vec<i64>,
-    enforce: bool,
+    gradients: ViaScoreOneGradients<'_>,
+    acceptance: ViaScoreOneAcceptance,
 ) -> PyResult<Py<PyAny>> {
+    let (allowed, enforce) = acceptance;
+    let (pcx, pcy, d, offset) = geometry;
+    let (gx, gy, magnitude) = gradients;
+    let gx = &gx;
+    let gy = &gy;
+    let magnitude = &magnitude;
     let cv = py.import("cv2")?;
     let np = py.import("numpy")?;
     let shape = patch.getattr("shape")?;
@@ -26,10 +30,8 @@ pub(super) fn via_score_one<'py>(
     let (segment, rejection) = super::structure::via_segment_candidate(
         py,
         patch,
-        pcx as usize,
-        pcy as usize,
-        d,
-        offset,
+        (pcx as usize, pcy as usize),
+        (d, offset),
         hyp,
         config,
         enforce,
@@ -149,7 +151,7 @@ pub(super) fn via_score_one<'py>(
     let circularity = if perimeter > 0. {
         (4. * std::f64::consts::PI * area.max(1.) / (perimeter * perimeter))
             .max(0.)
-            .min(1.)
+            .clamp(0., 1.)
     } else {
         0.
     };
@@ -181,8 +183,13 @@ pub(super) fn via_score_one<'py>(
             d.max(1),
         );
     }
-    let (coherence, snr, sharpness) =
-        super::structure::via_local_structure(py, gx, gy, magnitude, fcx, fcy, d as f64, contrast)?;
+    let (coherence, snr, sharpness) = super::structure::via_local_structure(
+        py,
+        (gx.clone(), gy.clone(), magnitude.clone()),
+        (fcx, fcy),
+        d as f64,
+        contrast,
+    )?;
     if enforce && coherence > setting("max_line_coherence")? {
         return make(
             fcx,

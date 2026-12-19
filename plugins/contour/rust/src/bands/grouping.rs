@@ -239,8 +239,8 @@ pub fn bands_remap_parents(
     let mut roots = (0..parent.getattr("size")?.extract::<usize>()?)
         .map(|i| i as i32)
         .collect::<Vec<_>>();
-    for i in 1..roots.len() {
-        roots[i] = bands_find(parent, i)? as i32;
+    for (i, root) in roots.iter_mut().enumerate().skip(1) {
+        *root = bands_find(parent, i)? as i32;
     }
     let labels_buf = buffer::<i32>(py, labels, "int32")?;
     let labels_view = labels_buf.as_slice(py).unwrap();
@@ -426,7 +426,7 @@ pub fn bands_group(
         let col = sx / count as f64;
         let row = sy / count as f64;
         let (tx, ty) = bands_tangent(py, evidence, row, col)?;
-        let profile = bands_sample(py, evidence, row, col, tx, ty, 18., &packed)?.into_bound(py);
+        let profile = bands_sample(evidence, row, col, tx, ty, 18., &packed)?.into_bound(py);
         let pair = bands_detect(py, &profile)?.into_bound(py);
         if id % 8 == 0 {
             bands_sample_line(py, &samples, &profile, (180, 180, 40))?;

@@ -1,4 +1,5 @@
 mod evidence;
+mod spatial;
 mod terminals;
 mod trace;
 use pyo3::exceptions::{PyKeyError, PyValueError};
@@ -271,10 +272,8 @@ fn topology_gap<'py>(
         return Ok(None);
     }
     let mut points: Vec<XY> = vec![
-        tip.call_method1("project", (facing.getattr("start")?,))?
-            .extract()?,
-        tip.call_method1("project", (facing.getattr("end")?,))?
-            .extract()?,
+        spatial::edge_project(&tip, facing.getattr("start")?.extract()?)?,
+        spatial::edge_project(&tip, facing.getattr("end")?.extract()?)?,
     ];
     points.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let ((x1, y1), (x2, y2)) = (points[0], points[1]);
@@ -305,7 +304,7 @@ fn topology_gap<'py>(
         (right, far + epsilon),
         (left, near + epsilon),
     ] {
-        coords.push(tip.call_method1("point", (a, b))?);
+        coords.push(spatial::edge_point(&tip, a, b)?);
     }
     let patch = py
         .import("shapely.geometry")?
@@ -332,6 +331,8 @@ fn topology_gap<'py>(
     ))
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    spatial::register(m)?;
+    trace::register(m)?;
     m.add_function(wrap_pyfunction!(terminals::terminal_transform, m)?)?;
     m.add_function(wrap_pyfunction!(terminals::terminal_mask, m)?)?;
     m.add_function(wrap_pyfunction!(evidence::evidence_rotations, m)?)?;
@@ -601,10 +602,10 @@ fn topology_wires<'py>(
         }
         cancelled(&cancel)?;
         let window = shapely.getattr("Polygon")?.call1((vec![
-            tip.getattr("start")?,
-            tip.getattr("end")?,
-            tip.call_method1("point", (tip.getattr("length")?, max_gap))?,
-            tip.call_method1("point", (0, max_gap))?,
+            tip.getattr("start")?.extract::<XY>()?,
+            tip.getattr("end")?.extract::<XY>()?,
+            spatial::edge_point(tip, tip.getattr("length")?.extract()?, max_gap)?,
+            spatial::edge_point(tip, 0., max_gap)?,
         ],))?;
         for index in tree.call_method1("query", (window,))?.try_iter()? {
             let i: usize = index?.extract()?;
@@ -974,7 +975,6 @@ impl CancelCheck {
 }
 #[pyfunction]
 fn detect_topology<'py>(
-    py: Python<'py>,
     metal_layers: Bound<'py, PyAny>,
     vias: Bound<'py, PyDict>,
     via_layers: Option<(String, String)>,
@@ -983,6 +983,7 @@ fn detect_topology<'py>(
     bridge_width: f64,
     cancel: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyList>> {
+    let py = metal_layers.py();
     if !max_gap.is_finite() || !bridge_width.is_finite() || max_gap <= 0. || bridge_width <= 0. {
         return Err(PyValueError::new_err(
             "max_gap and bridge_width must be finite and positive",
@@ -995,7 +996,7 @@ fn detect_topology<'py>(
         let pair = pair?;
         indices.set_item(
             pair.get_item(0)?,
-            module.getattr("_Layer")?.call1((pair.get_item(1)?,))?,
+            Py::new(py, spatial::TopologyLayer::new(&pair.get_item(1)?)?)?,
         )?;
     }
     let names: Vec<String> = via_layers.map(|v| vec![v.0, v.1]).unwrap_or_default();
@@ -1053,7 +1054,7 @@ fn detect_topology<'py>(
             }
         }
         let occupied = shapely.getattr("STRtree")?.call1((existing,))?;
-        let contacts = module.getattr("_Layer")?.call1((vias,))?;
+        let contacts = Bound::new(py, spatial::TopologyLayer::new(&vias)?)?.into_any();
         let mut proposed = vec![];
         let coverage = Py::new(
             py,

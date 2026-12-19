@@ -158,7 +158,18 @@ fn process_inputs<'py>(
     Ok(())
 }
 
+#[pyfunction]
+fn worker_limit(requested: i128, available: Option<i128>, per_worker: i128, reserve: i128) -> i128 {
+    let requested = requested.max(1);
+    let Some(free) = available else {
+        return requested;
+    };
+    let budget = free.saturating_sub(reserve).max(0);
+    (budget / per_worker.max(1)).clamp(1, requested)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(worker_limit, m)?)?;
     m.add_function(wrap_pyfunction!(process_inputs, m)?)?;
     m.add_function(wrap_pyfunction!(schedule, m)?)?;
     m.add_function(wrap_pyfunction!(run_chunk, m)?)?;
@@ -168,6 +179,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn admission_keeps_the_last_worker_even_with_no_budget() {
+        assert_eq!(worker_limit(32, Some(16 * 1024), 1536, 2048), 9);
+        assert_eq!(worker_limit(32, Some(16), 1536, 2048), 1);
+        assert_eq!(worker_limit(32, None, 0, 0), 32);
+    }
     #[test]
     fn chunks_cover_every_frame_once_in_order() {
         for count in 0..100 {

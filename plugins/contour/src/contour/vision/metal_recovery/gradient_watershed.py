@@ -229,10 +229,10 @@ class ConductorSeeds:
 
     @property
     def has_both_classes(self) -> bool:
-        return bool(np.any(self.core_seeds)) and bool(np.any(self.groove_seeds))
+        return backend.metal_seed_classes(self.core_seeds, self.groove_seeds)
 
     def fallback_mask(self) -> np.ndarray:
-        return ensure_binary_mask((self.smoothed >= self.metal_limit).astype(np.uint8) * 255)
+        return backend.metal_seed_fallback(self.smoothed, self.metal_limit)
 
 
 def selective_conductor_recovery(

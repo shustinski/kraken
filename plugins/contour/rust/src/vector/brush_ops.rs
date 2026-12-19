@@ -441,6 +441,7 @@ pub fn vector_equivalent(
     Ok(false)
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(vector_preview, m)?)?;
     m.add_function(wrap_pyfunction!(vector_densify, m)?)?;
     m.add_function(wrap_pyfunction!(vector_densify_chain, m)?)?;
     m.add_function(wrap_pyfunction!(vector_octagon, m)?)?;
@@ -458,4 +459,17 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vector_preserved_entries, m)?)?;
     m.add_function(wrap_pyfunction!(vector_equivalent, m)?)?;
     Ok(())
+}
+#[pyfunction]
+fn vector_preview(
+    py: Python<'_>,
+    points: Vec<Point>,
+    thickness: f64,
+    quad: i64,
+) -> PyResult<Py<PyAny>> {
+    let geometry = vector_tool(py, points, Some(thickness), quad)?;
+    let valid = py
+        .import("shapely")?
+        .call_method1("make_valid", (geometry,))?;
+    super::brush::vector_polygonal_union(py, &valid)
 }

@@ -30,12 +30,13 @@ fn collect<'py>(g: Bound<'py, PyAny>, out: &mut Vec<Bound<'py, PyAny>>) -> PyRes
     };
     Ok(())
 }
+type NormalizedPolygons = Vec<(Ring, Vec<Ring>)>;
 #[pyfunction]
 pub fn cif_normalize(
     py: Python<'_>,
     points: Ring,
     ring_coords: &Bound<'_, PyAny>,
-) -> PyResult<Option<Vec<(Ring, Vec<Ring>)>>> {
+) -> PyResult<Option<NormalizedPolygons>> {
     if points.len() < 3 {
         return Ok(None);
     }
@@ -266,17 +267,15 @@ fn polygon<'py>(
     paint: Option<Ring>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let domain = py.import("contour.domain")?;
-    let metrics = domain
-        .getattr("compute_polygon_metrics")?
-        .call1((&points,))?;
+    let (area, perimeter, bbox) = crate::geometry::polygon_metrics(points.clone())?;
     let kw = PyDict::new(py);
     kw.set_item("id", key)?;
     kw.set_item("points", points)?;
     kw.set_item("is_hole", parent.is_some())?;
     kw.set_item("parent_id", parent)?;
-    kw.set_item("area", metrics.get_item(0)?)?;
-    kw.set_item("perimeter", metrics.get_item(1)?)?;
-    kw.set_item("bbox", metrics.get_item(2)?)?;
+    kw.set_item("area", area)?;
+    kw.set_item("perimeter", perimeter)?;
+    kw.set_item("bbox", bbox)?;
     if let Some(s) = source {
         kw.set_item("category", s.getattr("category")?)?;
         kw.set_item("shape_hint", s.getattr("shape_hint")?)?;
@@ -313,9 +312,7 @@ pub fn cif_recover<'py>(
         .import("contour.serializers_parts.cif_box_polygon")?
         .getattr("_clone_polygon_with_id")?;
     let paint = py.import("contour.serializers_parts.cif_paint_mask_ring")?;
-    let domain = py.import("contour.domain")?;
-    let ints = domain.getattr("integer_points")?;
-    let metrics = domain.getattr("compute_polygon_metrics")?;
+
     let should_cutout = py
         .import("contour.application.fix_internal_contours")?
         .getattr("should_use_cutout_display_for_keyhole_family")?;
@@ -338,24 +335,19 @@ pub fn cif_recover<'py>(
             &paint.getattr("_ring_coords_from_shapely")?,
         )?
         .unwrap_or_default();
-        let (outer, holes) = super::cif_split_rings(
-            py,
-            points.clone(),
-            &metrics,
-            &paint.getattr("_collapse_recovered_outline")?,
-        )?;
+        let (outer, holes) = super::cif_split_rings(py, points.clone())?;
         if !(families.len() == 1 && !families[0].1.is_empty()) && !holes.is_empty() {
             families = vec![(outer, holes)];
         }
         if !families.is_empty() {
-            let authored: Ring = ints.call1((&points,))?.extract()?;
+            let authored: Ring = crate::geometry::normalize_ring(points.clone())?;
             for (outer, holes) in families {
                 let use_cutout = cutout
                     || should_cutout
                         .call1((&authored, &outer, &holes, size))?
                         .is_truthy()?;
                 let painting = if use_cutout {
-                    ints.call1((&outer,))?.extract()?
+                    crate::geometry::normalize_ring(outer.clone())?
                 } else {
                     authored.clone()
                 };

@@ -1,18 +1,18 @@
 """editor_scene: tool preview path."""
+
 from __future__ import annotations
+
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import (
     QPainterPath,
 )
-from shapely import make_valid
 from shapely.geometry import Polygon as ShapelyPolygon
+
+from contour._native import backend
 from contour.domain import PolygonData
 from contour.graphics.brush_vector import (
     QUAD_SEGS_BRUSH_DEFAULT,
-    extract_polygonal_union,
-    tool_geometry,
 )
-
 from contour.graphics.editor_scene_parts.module_state import (
     _HOLE_POLYGON_ITEM_Z,
     _OUTER_PICK_Z_SPAN,
@@ -24,9 +24,7 @@ class ToolPreviewPathMixin:
     def _tool_preview_path(self, points: list[tuple[float, float]], thickness: float) -> QPainterPath:
         path = QPainterPath()
         try:
-            geom = extract_polygonal_union(
-                make_valid(tool_geometry(points, float(thickness), quad_segs=QUAD_SEGS_BRUSH_DEFAULT))
-            )
+            geom = backend.vector_preview(points, float(thickness), QUAD_SEGS_BRUSH_DEFAULT)
         except Exception:
             return path
         if geom.is_empty:
@@ -62,9 +60,7 @@ class ToolPreviewPathMixin:
         self._refresh_all_items()
 
     def _rebuild_outer_pick_z_ranks(self) -> None:
-        outer_ids = sorted(
-            polygon_id for polygon_id, polygon in self._polygons.items() if not polygon.is_hole
-        )
+        outer_ids = sorted(polygon_id for polygon_id, polygon in self._polygons.items() if not polygon.is_hole)
         outer_ids.sort(key=lambda polygon_id: float(self._polygons[polygon_id].area))
         self._outer_pick_z_rank = {polygon_id: rank for rank, polygon_id in enumerate(outer_ids)}
 

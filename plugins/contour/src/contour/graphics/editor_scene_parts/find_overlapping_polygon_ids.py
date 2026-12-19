@@ -1,5 +1,8 @@
 """editor_scene: find overlapping polygon ids."""
+
 from __future__ import annotations
+
+from contour._native import backend as _native
 from contour.domain import PolygonData
 from contour.graphics.brush_vector import (
     QUAD_SEGS_BRUSH_DEFAULT,
@@ -10,11 +13,10 @@ from contour.graphics.brush_vector import (
     simplify_polygonal_geometry,
     tool_geometry,
 )
+from contour.graphics.editor_scene_parts.module_state import _LOGGER
 from contour.graphics.geometry import (
     _bboxes_intersect,
 )
-
-from contour.graphics.editor_scene_parts.module_state import _LOGGER
 
 
 class FindOverlappingPolygonIdsMixin:
@@ -62,7 +64,7 @@ class FindOverlappingPolygonIdsMixin:
 
         brush_bounds_xy = tuple(tool_shape.bounds)
 
-        buffered_tool = tool_shape.buffer(1e-7)
+        buffered_tool = _native.clipboard_buffered(tool_shape)
 
         candidate_ids = self._polygon_spatial_index.query_bbox(shape_bbox)
         for polygon_id in sorted(candidate_ids):
@@ -79,7 +81,7 @@ class FindOverlappingPolygonIdsMixin:
                 family_geometry_shape = region_geometry(self._polygons, self._polygon_family_ids(polygon_id))
             except ValueError:
                 continue
-            if family_geometry_shape.intersects(buffered_tool):
+            if _native.clipboard_intersects(family_geometry_shape, buffered_tool):
                 overlapping_ids.append(polygon_id)
         return overlapping_ids
 

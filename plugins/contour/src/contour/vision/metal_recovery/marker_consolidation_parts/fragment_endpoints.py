@@ -31,10 +31,7 @@ def _fragment_endpoints(
         (origin_row, origin_col),
         neighbor_roi,
         evidence,
-        (centroid_row, centroid_col),
-        width_px,
-        mean_intensity,
-        mean_ridge,
+        ((centroid_row, centroid_col), width_px, mean_intensity, mean_ridge),
     )
 
 

@@ -185,7 +185,6 @@ pub fn boundary_orient(
 }
 #[pyfunction]
 pub fn boundary_signed(
-    py: Python<'_>,
     intensity: &Bound<'_, PyAny>,
     ids: &Bound<'_, PyAny>,
     rows: &Bound<'_, PyAny>,
@@ -194,6 +193,7 @@ pub fn boundary_signed(
     a: i64,
     b: i64,
 ) -> PyResult<(f64, f64, f64, f64)> {
+    let py = intensity.py();
     let (h, w) = intensity.getattr("shape")?.extract::<(i64, i64)>()?;
     let np = py.import("numpy")?;
     let mut samples_a = Vec::new();
@@ -354,7 +354,7 @@ pub fn boundary_adjacencies(
         let sr = output_array_i64(py, &sr)?;
         let sc = output_array_i64(py, &sc)?;
         let (sa, sb, signed, confidence) =
-            boundary_signed(py, intensity, ids, &sr, &sc, &across, a as i64, b as i64)?;
+            boundary_signed(intensity, ids, &sr, &sc, &across, a as i64, b as i64)?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("region_a", a)?;
         kwargs.set_item("region_b", b)?;

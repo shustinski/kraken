@@ -14,7 +14,6 @@ import numpy as np
 from kraken_manager.domain.stitch_plan import LayerStitchRevision, TilePlacement
 from kraken_manager.infrastructure.stitching import VerifiedTileSources, pixel_transform
 from shapely import box
-from shapely.affinity import translate
 from shapely.geometry import Polygon, mapping
 
 from contour._native import backend as _native
@@ -94,7 +93,7 @@ class StitchedRegion:
         pins_path = self.plan_path.with_name("versions.json")
         pins = json.loads(pins_path.read_text(encoding="utf-8")) if pins_path.is_file() else None
         for xy, (tile, matrix, footprint) in poses.items():
-            if window.intersection(footprint).area == 0:
+            if not _native.inspection_overlap(window, footprint):
                 continue
             if xy not in images or xy not in cifs:
                 raise ValueError(f"Нужны изображение и исходный CIF кадра {xy}")
@@ -172,7 +171,7 @@ class StitchedRegion:
                 tile = source.tile
                 via_pieces, via_keys = _native.stitched_via_pieces(added_vias, source)
                 old_keys = removed_vias.intersection(source.via_ids.values())
-                if not old_keys and not via_pieces and source.footprint.intersection(delta).area == 0:
+                if not old_keys and not via_pieces and not _native.inspection_overlap(source.footprint, delta):
                     continue
                 if source.has_rotated_boxes:
                     raise ValueError(
@@ -212,9 +211,9 @@ class StitchedRegion:
                 "added_reference_pixels": mapping(added),
                 "removed_reference_pixels": mapping(removed),
                 "added_vias_reference_pixels": {str(key): mapping(shape) for key, shape in added_vias.items()},
-                "removed_vias_reference_pixels": {
-                    str(key): mapping(translate(self.baseline_vias[key], xoff=left, yoff=top)) for key in removed_vias
-                },
+                "removed_vias_reference_pixels": _native.stitched_removed_manifest(
+                    self.baseline_vias, removed_vias, (left, top)
+                ),
             }
             (stage / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
             stage.rename(version)

@@ -109,7 +109,9 @@ def _pixel_partition(features: MetalStructuralFeatures) -> np.ndarray:
             "Pixel graph would exceed the deterministic in-process safety limit "
             f"({pixel_count:,} nodes). Select Atomic regions; the full-resolution image is still preserved."
         )
-    return np.arange(1, pixel_count + 1, dtype=np.int32).reshape(features.gray.shape)
+    from contour._native import backend
+
+    return backend.metal_pixel_partition(features.gray)
 
 
 def _edge_samples(

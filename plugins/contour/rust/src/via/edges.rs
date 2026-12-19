@@ -177,11 +177,11 @@ fn thin<'py>(py: Python<'py>, image: &Bound<'py, PyAny>) -> PyResult<Bound<'py, 
             for col in 1..w - 1 {
                 let i = row * w + col;
                 let ang = a[i].get();
-                let (u, v) = if (ang >= 0. && ang < 22.5) || ang >= 157.5 {
+                let (u, v) = if ((0. ..22.5).contains(&ang)) || ang >= 157.5 {
                     (i - 1, i + 1)
-                } else if ang >= 22.5 && ang < 67.5 {
+                } else if (22.5..67.5).contains(&ang) {
                     (i + w - 1, i - w + 1)
-                } else if ang >= 67.5 && ang < 112.5 {
+                } else if (67.5..112.5).contains(&ang) {
                     (i - w, i + w)
                 } else {
                     (i + w + 1, i - w - 1)
@@ -509,7 +509,7 @@ pub(crate) fn edge_map<'py>(
         "auto_canny" => {
             let b = smooth(&cv, &g, true)?;
             let median = np.call_method1("median", (&b,))?.extract::<f64>()?;
-            let sigma = number(p, "sigma", 0.33)?.min(1.).max(0.);
+            let sigma = number(p, "sigma", 0.33)?.min(1.).clamp(0., 1.);
             let lo = ((1. - sigma) * median).max(0.) as i64;
             let mut hi = ((1. + sigma) * median).min(255.) as i64;
             if hi <= lo {

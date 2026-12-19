@@ -1,3 +1,6 @@
+mod compat;
+mod feedback;
+type ComponentCenters = (Vec<(i64, i64)>, Vec<i32>);
 mod binary;
 pub(crate) mod edges;
 mod filters;
@@ -208,7 +211,7 @@ fn scale(x: f64, lo: f64, hi: f64) -> f64 {
     if hi <= lo {
         0.
     } else {
-        ((x - lo) / (hi - lo)).min(1.).max(0.)
+        ((x - lo) / (hi - lo)).min(1.).clamp(0., 1.)
     }
 }
 #[pyfunction]
@@ -243,8 +246,8 @@ fn via_candidate_score<'py>(
         c("prominence_score_max")?,
     ) * quality;
     let size = 1. - ((f("diameter")? - 0.5 * (lo + hi)).abs() / (hi - lo + 1.) * 0.4).min(1.);
-    let compact = f("compactness")?.max(0.).min(1.);
-    let round = f("circularity")?.min(1.).max(0.).min(1.);
+    let compact = f("compactness")?.max(0.).clamp(0., 1.);
+    let round = f("circularity")?.min(1.).clamp(0., 1.).min(1.);
     let balance = 1. - (f("border_imbalance")? * c("border_balance_scale")?).min(1.);
     let cc = c("w_contrast")? * contrast;
     let cp = c("w_prominence")? * prominence;
@@ -273,13 +276,15 @@ fn via_candidate_score<'py>(
         ("penalty_line", pl),
         ("penalty_border", pb),
         ("raw_score", raw),
-        ("final_score", raw.min(100.).max(0.)),
+        ("final_score", raw.min(100.).clamp(0., 100.)),
     ] {
         result.set_item(key, value)?;
     }
     Ok(result)
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    compat::register(m)?;
+    feedback::register(m)?;
     structure::register(m)?;
     edges::register(m)?;
     binary::register(m)?;
@@ -474,7 +479,7 @@ fn via_template_raw<'py>(
         } else {
             default_threshold
         };
-        let threshold = threshold.min(1.).max(0.);
+        let threshold = threshold.min(1.).clamp(0., 1.);
         for &sc in &scales {
             let th = (th0 as f64 * sc).round_ties_even().max(2.) as usize;
             let tw = (tw0 as f64 * sc).round_ties_even().max(2.) as usize;
@@ -616,7 +621,7 @@ fn via_intensity_components(
     centroids: &Bound<'_, PyAny>,
     diameter_min: i64,
     diameter_max: i64,
-) -> PyResult<(Vec<(i64, i64)>, Vec<i32>)> {
+) -> PyResult<ComponentCenters> {
     use pyo3::buffer::PyBuffer;
     let sb = PyBuffer::<i32>::get(stats)?;
     let cb = PyBuffer::<f64>::get(centroids)?;
@@ -717,7 +722,7 @@ fn via_score_template<'py>(
         } else {
             default_threshold
         };
-        if score >= threshold.min(1.).max(0.) * 100. {
+        if score >= threshold.min(1.).clamp(0., 1.) * 100. {
             eligible.push(det);
             rows.push((x, y, w, h));
         } else {

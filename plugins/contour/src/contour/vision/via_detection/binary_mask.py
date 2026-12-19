@@ -37,5 +37,5 @@ def detect_binary_components(
     from contour._native.backend import via_binary_components
 
     return via_binary_components(
-        image, diameter_min, diameter_max, min_area_factor, max_area_factor, min_aspect, max_aspect, nms_distance
+        image, (diameter_min, diameter_max), (min_area_factor, max_area_factor), (min_aspect, max_aspect), nms_distance
     )

@@ -264,3 +264,56 @@ pub fn bsr_paint_levels<'py>(
     }
     array(py, &values, shape, "float32")
 }
+
+#[pyfunction]
+pub fn bsr_build<'py>(
+    labels: &Bound<'py, PyAny>,
+    channels: &Bound<'py, PyAny>,
+) -> PyResult<super::AgglomeratedBoundaries<'py>> {
+    let py = labels.py();
+    let np = py.import("numpy")?;
+    let kw = pyo3::types::PyDict::new(py);
+    kw.set_item("dtype", "int32")?;
+    let labels = np.call_method("asarray", (labels,), Some(&kw))?;
+    kw.set_item("dtype", "float32")?;
+    let channels = np.call_method("asarray", (channels,), Some(&kw))?;
+    let shape: Vec<usize> = labels.getattr("shape")?.extract()?;
+    let channel_shape: Vec<usize> = channels.getattr("shape")?.extract()?;
+    if channel_shape.len() != 3 || channel_shape[1..] != shape {
+        return Err(PyValueError::new_err(
+            "oriented_channels must have shape (orientation, height, width)",
+        ));
+    }
+    let (pairs, stats, groups) = bsr_boundary_records(py, labels.clone(), channels)?;
+    if pairs.getattr("size")?.extract::<usize>()? == 0 {
+        return Ok((
+            array(py, &vec![0f32; shape.iter().product()], shape, "float32")?,
+            vec![],
+        ));
+    }
+    let values = data::<i32>(py, &labels, "int32")?;
+    let maximum = values.iter().copied().max().unwrap_or(0);
+    let mut areas = vec![0i64; maximum.max(0) as usize + 1];
+    for value in values {
+        if value < 0 {
+            return Err(PyValueError::new_err(
+                "'list' argument must have no negative elements",
+            ));
+        }
+        areas[value as usize] += 1;
+    }
+    let areas = array(py, &areas, vec![areas.len()], "int64")?;
+    let (levels, mut hierarchy) = super::bsr_agglomerate(py, pairs, stats, areas)?;
+    let levels = bsr_normalize(py, levels)?;
+    let ucm = bsr_paint_levels(py, shape, levels, groups.into_any())?;
+    let saliencies: Vec<f64> = hierarchy.iter().map(|item| item.3).collect();
+    let normalized = bsr_normalize(
+        py,
+        array(py, &saliencies, vec![saliencies.len()], "float64")?,
+    )?;
+    let normalized = data::<f64>(py, &normalized, "float64")?;
+    for (item, value) in hierarchy.iter_mut().zip(normalized) {
+        item.3 = value;
+    }
+    Ok((ucm, hierarchy))
+}

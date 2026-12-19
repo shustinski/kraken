@@ -7,9 +7,6 @@ from typing import TYPE_CHECKING
 from contour._native import backend
 from contour._native.backend import CifBoundaryIndex as _BoundaryEdgeIndex
 from contour.domain import PolygonData
-from contour.serializers_parts.boundary_vertices_by_distance import (
-    _dedupe_closed_points,
-)
 from contour.serializers_parts.module_state import _BOUNDARY_SNAP_NEIGHBOR_WINDOW
 
 _CACHED_BOUNDARY_GEOMETRY: object | None = None
@@ -85,12 +82,7 @@ def _ring_with_orientation(
     *,
     positive_area: bool,
 ) -> list[tuple[float, float]]:
-    ring = _dedupe_closed_points(points)
-    if len(ring) < 3:
-        return ring
-    if (_signed_ring_area(ring) > 0.0) != positive_area:
-        ring.reverse()
-    return ring
+    return backend.oriented(points, positive_area)
 
 
 def _edge_parameter(

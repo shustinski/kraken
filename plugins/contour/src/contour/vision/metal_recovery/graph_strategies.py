@@ -8,6 +8,8 @@ from typing import Any
 
 import numpy as np
 
+from contour._native import backend as _native_visuals
+
 from .features import MetalStructuralFeatures, float_map_to_u8
 from .gradient_watershed import analyze_metal_presence
 from .signed_graph import SignedAffinityBuilder, SignedAffinityGraph
@@ -32,15 +34,8 @@ def _agglomerate(
 
     return backend.graph_agglomerate(
         node_count,
-        edge_u,
-        edge_v,
-        attraction,
-        repulsion,
-        criterion,
-        minimum_score,
-        maximum_repulsive_conflict,
-        maximum_operations,
-        time_limit_seconds,
+        (edge_u, edge_v, attraction, repulsion),
+        (criterion, minimum_score, maximum_repulsive_conflict, maximum_operations, time_limit_seconds),
         initial_partition,
     )
 
@@ -78,7 +73,7 @@ def _lifted_relations(
 
 
 def _partition_labels(graph: SignedAffinityGraph, node_partition: np.ndarray) -> np.ndarray:
-    return node_partition[graph.pixel_labels].astype(np.int32)
+    return _native_visuals.graph_partition_labels(graph, node_partition)
 
 
 def _empty_result(image: np.ndarray) -> StrategySegmentation:
@@ -118,15 +113,15 @@ def _finalize_graph_result(
         debug_images={
             f"metal_{strategy}_attractive_affinity": float_map_to_u8(graph.attraction_map),
             f"metal_{strategy}_repulsive_affinity": float_map_to_u8(graph.repulsion_map),
-            f"metal_{strategy}_final_labels": ((consolidated_labels.astype(np.uint64) * 37) % 251).astype(np.uint8),
+            f"metal_{strategy}_final_labels": _native_visuals.metal_label_preview(consolidated_labels),
             **(extra_debug or {}),
             **material.debug_images,
         },
         debug_data={
             "node_count": graph.node_count,
             "local_edge_count": graph.edge_count,
-            "partition_count": int(labels.max()),
-            "material_instance_count": int(consolidated_labels.max()),
+            "partition_count": _native_visuals.metal_max_label(labels),
+            "material_instance_count": _native_visuals.metal_max_label(consolidated_labels),
             **debug_data,
         },
         timings_ms={
@@ -242,16 +237,14 @@ def _run_multicut(
             parameters,
         )
         lifted_count = int(lifted_u.size)
-        edge_u = np.r_[edge_u, lifted_u]
-        edge_v = np.r_[edge_v, lifted_v]
-        attraction = np.r_[
-            attraction,
-            lifted_attraction * float(parameters.get("lifted_attraction_weight", 0.45)),
-        ]
-        repulsion = np.r_[
-            repulsion,
-            lifted_repulsion * float(parameters.get("lifted_repulsion_weight", 0.75)),
-        ]
+        edge_u, edge_v, attraction, repulsion = _native_visuals.graph_join_lifted(
+            (edge_u, edge_v, attraction, repulsion),
+            (lifted_u, lifted_v, lifted_attraction, lifted_repulsion),
+            (
+                float(parameters.get("lifted_attraction_weight", 0.45)),
+                float(parameters.get("lifted_repulsion_weight", 0.75)),
+            ),
+        )
         extra_debug["metal_lifted_multicut_lifted_relations"] = float_map_to_u8(debug)
     costs = _multicut_costs(attraction, repulsion, parameters)
     initial_partition = None
@@ -264,8 +257,7 @@ def _run_multicut(
         graph.node_count,
         edge_u,
         edge_v,
-        np.maximum(costs, 0.0),
-        np.maximum(-costs, 0.0),
+        *_native_visuals.graph_split_costs(costs),
         criterion="sum",
         minimum_score=float(parameters.get("convergence_tolerance", 0.0)),
         maximum_repulsive_conflict=None,

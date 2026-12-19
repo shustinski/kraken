@@ -372,7 +372,6 @@ pub fn boundary_label_overlay(
 }
 #[pyfunction]
 pub fn boundary_debug(
-    py: Python<'_>,
     features: &Bound<'_, PyAny>,
     network: &Bound<'_, PyAny>,
     ids: &Bound<'_, PyAny>,
@@ -381,6 +380,7 @@ pub fn boundary_debug(
     cores: &Bound<'_, PyAny>,
     substrate: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyDict>> {
+    let py = features.py();
     let out = PyDict::new(py);
     out.set_item(
         "metal_boundary_gradient_magnitude",

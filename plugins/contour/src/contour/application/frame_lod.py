@@ -27,37 +27,13 @@ def dominant_follow_candidate(
     area_ratio: float = _FOLLOW_AREA_RATIO,
     area_epsilon: float = _FOLLOW_AREA_EPSILON,
 ):
-    """Идентификатор области для автосмены при перемещении вида: тот, что пересекает
-    вьюпорт с запасом не менее `area_ratio` над текущей (гистерезис против «моргания»).
-    Меньшие преимущества и равенство сохраняют текущего; равных кандидатов выбирает
-    ближайший центром к центру вьюпорта."""
     if not rects_by_id or viewport_rect.isEmpty():
         return None
-    center = viewport_rect.center()
-    current_area = 0.0
-    best_id = None
-    best_area = 0.0
-    best_distance_sq = float("inf")
-    for frame_id, frame_rect in rects_by_id.items():
-        if frame_id == current_id:
-            intersection = viewport_rect.intersected(frame_rect)
-            current_area = intersection.width() * intersection.height()
-            continue
-        intersection = viewport_rect.intersected(frame_rect)
-        area = intersection.width() * intersection.height()
-        if area <= 0.0:
-            continue
-        intersection_center = intersection.center()
-        distance_sq = (intersection_center.x() - center.x()) ** 2 + (intersection_center.y() - center.y()) ** 2
-        if area > best_area + area_epsilon or (
-            abs(area - best_area) <= area_epsilon and distance_sq < best_distance_sq
-        ):
-            best_id = frame_id
-            best_area = area
-            best_distance_sq = distance_sq
-    if best_id is None:
-        return None
-    return best_id if best_area > current_area * area_ratio + area_epsilon else None
+    ids = list(rects_by_id)
+    rectangles = [rect.getRect() for rect in rects_by_id.values()]
+    current = ids.index(current_id) if current_id in rects_by_id else None
+    selected = backend.frame_follow(rectangles, viewport_rect.getRect(), current, (area_ratio, area_epsilon))
+    return None if selected is None else ids[selected]
 
 
 class FixedGridFrameLayout:
@@ -103,15 +79,12 @@ class FixedGridFrameLayout:
         return QRectF(float(col * step_x), float(row * step_y), float(width), float(height))
 
     def scene_pos_to_frame_id(self, x: float, y: float, lod: int) -> int | None:
-        step_x, step_y = self.step_size(lod)
-        if step_x <= 0 or step_y <= 0 or x < 0.0 or y < 0.0:
-            return None
-        col = int(float(x) // float(step_x))
-        row = int(float(y) // float(step_y))
-        frame_id = self.row_col_to_frame_id(row, col)
+        step = self.step_size(lod)
+        layout = (self.frame_count, self.columns)
+        frame_id = backend.frame_at_point((x, y), step, step, layout)
         if frame_id is None:
             return None
-        return frame_id if self.frame_id_to_scene_rect(frame_id, lod).contains(float(x), float(y)) else None
+        return backend.frame_at_point((x, y), step, self.frame_size(frame_id, lod), layout)
 
     def scene_rect(self, lod: int) -> QRectF:
         if self.frame_count <= 0:
@@ -121,20 +94,9 @@ class FixedGridFrameLayout:
         return QRectF(0, 0, max(1, self.columns * step_x - self.gap), max(1, rows * step_y - self.gap))
 
     def frame_ids_intersecting(self, rect: QRectF, lod: int, *, buffer_cells: int = 1) -> list[int]:
-        if self.frame_count <= 0 or rect.isEmpty():
-            return []
-        step_x, step_y = self.step_size(lod)
-        first_col = max(0, int(rect.left() // step_x) - buffer_cells)
-        last_col = min(self.columns - 1, int(rect.right() // step_x) + buffer_cells)
-        first_row = max(0, int(rect.top() // step_y) - buffer_cells)
-        last_row = max(first_row, int(rect.bottom() // step_y) + buffer_cells)
-        frame_ids: list[int] = []
-        for row in range(first_row, last_row + 1):
-            for col in range(first_col, last_col + 1):
-                frame_id = self.row_col_to_frame_id(row, col)
-                if frame_id is not None:
-                    frame_ids.append(frame_id)
-        return frame_ids
+        return backend.frame_intersections(
+            self.frame_count, self.columns, self.step_size(lod), rect.getRect(), buffer_cells
+        )
 
     def follow_candidate_frame_id(self, viewport_rect: QRectF, lod: int, current_frame_id: int | None) -> int | None:
         """Frame to auto-switch to when panning the field: the one covering the viewport
@@ -257,14 +219,9 @@ class PyramidFrameStore:
 
     def get_thumbnail(self, frame_id: int, lod: int = 0, max_size: int = 256) -> np.ndarray:
         frame = self.get_frame(frame_id, lod)
-        height, width = frame.shape[:2]
-        longest = max(width, height)
-        max_size = max(1, int(max_size))
-        if longest <= max_size:
-            return frame
-        scale = max_size / float(longest)
-        target_size = (max(1, round(width * scale)), max(1, round(height * scale)))
-        return backend.pyramid_resize(frame, target_size)
+        size = (int(frame.shape[1]), int(frame.shape[0]))
+        target_size = backend.frame_thumbnail_size(size, max_size)
+        return frame if target_size == size else backend.pyramid_resize(frame, target_size)
 
 
 def _normalize_image_array(array: np.ndarray) -> np.ndarray:

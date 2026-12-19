@@ -1,6 +1,9 @@
 """navigation_mixin: reseed thumbnail radial fill."""
+
 from __future__ import annotations
+
 from typing import Any
+
 from contour.widget_parts._imports import (
     Path,
     QListWidgetItem,
@@ -52,9 +55,7 @@ class ReseedThumbnailRadialFillMixin:
     def _make_thumbnail_grid_item(self: Any, path: str) -> QListWidgetItem:
         normalized = self._normalized_path(path)
         requested_size = self._thumbnail_request_size()
-        cached_icon = getattr(self, "_thumbnail_icon_cache", {}).get(
-            (normalized, requested_size)
-        )
+        cached_icon = getattr(self, "_thumbnail_icon_cache", {}).get((normalized, requested_size))
         item = QListWidgetItem(cached_icon or self._thumbnail_placeholder(), "")
         item.setSizeHint(self._thumbnail_icon_size)
         item.setToolTip(Path(str(path)).stem)
@@ -68,7 +69,9 @@ class ReseedThumbnailRadialFillMixin:
             else len(getattr(self, "_thumbnail_path_to_row", {}))
         )
         item.setData(int(Qt.ItemDataRole.UserRole) + 1002, frame_id)
-        if bool(getattr(self, "_asset_filter_match_only", False)) and not self._image_path_has_matching_vector(str(path)):
+        if bool(getattr(self, "_asset_filter_match_only", False)) and not self._image_path_has_matching_vector(
+            str(path)
+        ):
             item.setHidden(True)
         return item
 
@@ -134,23 +137,17 @@ class ReseedThumbnailRadialFillMixin:
     def _thumbnail_grid_paths_in_radial_order(self: Any, center_row: int) -> list[str]:
         if not self._frame_matrix_enabled() or not hasattr(self, "thumbnail_grid"):
             return []
-        columns = max(1, self._thumbnail_columns())
-        center_r = center_row // columns
-        center_c = center_row % columns
-        ordered: list[tuple[int, int, str]] = []
+        from contour._native.backend import frame_radial_order
+
+        paths: dict[int, str] = {}
         for index in range(self.thumbnail_grid.count()):
             item = self.thumbnail_grid.item(index)
             if item is None or item.isHidden():
                 continue
             path = str(item.data(Qt.ItemDataRole.UserRole) or "")
-            if not path:
-                continue
-            row = index // columns
-            col = index % columns
-            ring = max(abs(row - center_r), abs(col - center_c))
-            ordered.append((ring, index, path))
-        ordered.sort(key=lambda entry: (entry[0], entry[1]))
-        return [path for _, _, path in ordered]
+            if path:
+                paths[index] = path
+        return [paths[index] for index in frame_radial_order(list(paths), center_row, self._thumbnail_columns())]
 
     def _reseed_thumbnail_radial_fill(self: Any) -> None:
         if not self._frame_matrix_thumbnails_enabled():

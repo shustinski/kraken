@@ -27,15 +27,9 @@ def _score_one(
 
     return via_score_one(
         patch,
-        pcx,
-        pcy,
-        d_est,
-        offset,
+        (pcx, pcy, d_est, offset),
         str(hyp),
         config,
-        gradient_x,
-        gradient_y,
-        gradient_magnitude,
-        allowed_diameters,
-        enforce_rejections,
+        (gradient_x, gradient_y, gradient_magnitude),
+        (allowed_diameters, enforce_rejections),
     )

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
-from statistics import median
 from typing import Literal
 
 from ...vision.via_detection import ViaDetection
@@ -52,57 +50,24 @@ _BASE_SPECS = (
 
 
 def _feature_value(detection: ViaDetection, feature: str) -> float:
-    if feature == "score":
-        return float(detection.score)
-    if feature == "contrast":
-        return float(detection.contrast)
-    if feature == "prominence":
-        return float(detection.prominence)
-    if feature == "compactness":
-        return float(detection.compactness)
-    if feature == "aspect":
-        return float(detection.aspect)
-    if feature == "center_drift_ratio":
-        diameter = max(1e-9, float(detection.features.get("diameter", detection.diameter_estimate)))
-        return float(detection.features.get("center_drift", 0.0)) / diameter
-    return float(detection.features.get(feature, 0.0))
+    from contour._native.backend import via_feedback_feature
+
+    return via_feedback_feature(detection, feature)
 
 
 def _quantize_outward(value: float, step: float, direction: Literal["min", "max"]) -> float:
-    scaled = float(value) / float(step)
-    units = math.floor(scaled + 1e-9) if direction == "min" else math.ceil(scaled - 1e-9)
-    return float(units * step)
+    from contour._native.backend import via_feedback_quantize
+
+    return via_feedback_quantize(value, step, direction)
 
 
 def fit_positive_contact(
     settings: ContourExtractionSettings,
     detection: ViaDetection | None,
 ) -> ContactFeedbackAdjustment:
-    """Expand only threshold boundaries violated by a manually added contact."""
+    from contour._native.backend import via_feedback_positive
 
-    if detection is None:
-        return ContactFeedbackAdjustment(reason="measurement_failed")
-    changes: list[ContactFeedbackChange] = []
-    specs = _BASE_SPECS
-    seen_fields: set[str] = set()
-    for spec in specs:
-        if spec.field in seen_fields:
-            continue
-        seen_fields.add(spec.field)
-        old_value = float(getattr(settings, spec.field))
-        measured = _feature_value(detection, spec.feature)
-        violated = measured < old_value if spec.direction == "min" else measured > old_value
-        if not violated:
-            continue
-        new_value = _quantize_outward(measured, spec.step, spec.direction)
-        new_value = min(spec.domain_max, max(spec.domain_min, new_value))
-        if new_value != old_value:
-            changes.append(ContactFeedbackChange(spec.field, spec.feature, old_value, new_value))
-    return ContactFeedbackAdjustment(
-        changes=tuple(changes),
-        reason="" if changes else "already_within_thresholds",
-        diagnostics={"measured_score": float(detection.score)},
-    )
+    return via_feedback_positive(settings, detection, _BASE_SPECS)
 
 
 def fit_negative_contact(
@@ -110,52 +75,6 @@ def fit_negative_contact(
     removed: ViaDetection | None,
     references: list[ViaDetection],
 ) -> ContactFeedbackAdjustment:
-    """Tighten one most discriminating threshold while retaining all references."""
+    from contour._native.backend import via_feedback_negative
 
-    if removed is None:
-        return ContactFeedbackAdjustment(reason="measurement_failed")
-    if len(references) < 2:
-        return ContactFeedbackAdjustment(reason="insufficient_references")
-
-    candidates: list[tuple[float, int, _ThresholdSpec, float, float, float]] = []
-    specs = _BASE_SPECS
-    for priority, spec in enumerate(specs):
-        removed_value = _feature_value(removed, spec.feature)
-        values = [_feature_value(item, spec.feature) for item in references]
-        reference_median = float(median(values))
-        if spec.direction == "min":
-            if not all(value > removed_value for value in values):
-                continue
-            nearest = min(values)
-            new_value = _quantize_outward(0.5 * (removed_value + nearest), spec.step, "max")
-            if new_value <= float(getattr(settings, spec.field)):
-                continue
-        else:
-            if not all(value < removed_value for value in values):
-                continue
-            nearest = max(values)
-            new_value = _quantize_outward(0.5 * (removed_value + nearest), spec.step, "min")
-            if new_value >= float(getattr(settings, spec.field)):
-                continue
-        new_value = min(spec.domain_max, max(spec.domain_min, new_value))
-        relative_gap = abs(removed_value - reference_median) / max(
-            1e-9, spec.domain_max - spec.domain_min
-        )
-        candidates.append((relative_gap, priority, spec, new_value, removed_value, reference_median))
-
-    if not candidates:
-        return ContactFeedbackAdjustment(reason="no_separating_threshold")
-    relative_gap, _priority, spec, new_value, removed_value, reference_median = min(
-        candidates, key=lambda item: (-item[0], item[1])
-    )
-    old_value = float(getattr(settings, spec.field))
-    return ContactFeedbackAdjustment(
-        changes=(ContactFeedbackChange(spec.field, spec.feature, old_value, new_value),),
-        selected_feature=spec.feature,
-        diagnostics={
-            "removed_value": removed_value,
-            "reference_median": reference_median,
-            "relative_gap": relative_gap,
-            "reference_count": float(len(references)),
-        },
-    )
+    return via_feedback_negative(settings, removed, references, _BASE_SPECS)

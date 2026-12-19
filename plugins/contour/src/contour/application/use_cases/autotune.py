@@ -7,9 +7,8 @@ from typing import Any
 import numpy as np
 
 from ..._native import backend
-from ...domain import PolygonData, integer_points
+from ...domain import PolygonData
 from ...pipeline import PreprocessingPipeline
-from ...utils import ensure_uint8
 from ..processing import ContourExtractionSettings
 
 
@@ -27,38 +26,7 @@ def auto_tune_pipeline(
     source_image: Any,
     reference_polygons: list[PolygonData],
 ) -> AutoTuneResult:
-    image = ensure_uint8(np.asarray(source_image))
-    if image.ndim not in (2, 3):
-        raise ValueError("Auto tune expects a grayscale-compatible image.")
-    if image.ndim == 3 and image.shape[2] not in (3, 4):
-        raise ValueError("Auto tune expects a grayscale-compatible image.")
-    if not reference_polygons:
-        raise ValueError("Auto tune requires at least one reference polygon.")
-
-    roi_bbox = _reference_roi_bbox(reference_polygons, image.shape)
-    crop = _crop_image(image, roi_bbox)
-    local_reference_polygons = _shift_polygons(reference_polygons, -roi_bbox[0], -roi_bbox[1])
-    target_mask = _render_polygon_mask(crop.shape, local_reference_polygons)
-    if not np.any(target_mask):
-        raise ValueError("Reference polygons do not cover any pixels.")
-
-    stats = _build_reference_stats(crop, target_mask)
-    pipeline_candidates = _build_pipeline_candidates(crop.shape, stats)
-    best_mask_candidates, mask_evaluations = _rank_mask_candidates(crop, target_mask, pipeline_candidates)
-    contour_candidates = _build_contour_candidates(local_reference_polygons, crop.shape)
-
-    reference_count = sum(not polygon.is_hole for polygon in local_reference_polygons)
-    pipeline, settings, score, mask_score, evaluations = backend.tune_contours(
-        target_mask, best_mask_candidates, contour_candidates, reference_count
-    )
-    return AutoTuneResult(
-        pipeline_config=dict(pipeline),
-        contour_settings=ContourExtractionSettings.from_dict(settings.to_dict()),
-        score=score,
-        mask_score=mask_score,
-        roi_bbox=roi_bbox,
-        evaluations=mask_evaluations + evaluations,
-    )
+    return backend.tune_run(source_image, reference_polygons)
 
 
 def _build_reference_stats(image: np.ndarray, target_mask: np.ndarray) -> dict[str, Any]:
@@ -71,8 +39,7 @@ def _build_pipeline_candidates(image_shape: tuple[int, ...], stats: dict[str, An
     threshold_types = [preferred_threshold_type, fallback_threshold_type]
     scales = [1.0, 1.5, 2.0]
 
-    min_component_area = max(1.0, min(stats["component_areas"], default=0.0) * 0.35)
-    min_component_perimeter = max(1.0, min(stats["component_perimeters"], default=0.0) * 0.4)
+    min_component_area, min_component_perimeter = backend.tune_limits(stats)
     block_sizes = _candidate_block_sizes(image_shape)
 
     filter_candidates = [
@@ -205,64 +172,52 @@ def _build_pipeline_candidates(image_shape: tuple[int, ...], stats: dict[str, An
         ],
     ]
 
-    unique_candidates: dict[str, dict[str, Any]] = {}
-
-    for scale in scales:
-        for filter_steps in filter_candidates:
-            for binarizer_steps in region_binarizers:
-                for postprocess_steps in postprocess_candidates:
-                    steps = _scaled_steps(scale, filter_steps + binarizer_steps + postprocess_steps)
-                    config = PreprocessingPipeline(steps).to_dict()
-                    unique_candidates.setdefault(_pipeline_signature(config), config)
-
-        edge_filters = [
+    edge_filters = [
+        [],
+        [_step("gaussian_blur", kernel_size=3, sigma_x=0.0)],
+        [_step("bilateral_filter", diameter=7, sigma_color=60.0, sigma_space=60.0)],
+        [_step("sharpen", amount=1.2, sigma=1.0)],
+    ]
+    color_post = []
+    if stats["selected_colors"] and stats["color_distance"] >= 18.0:
+        color_post = [
             [],
-            [_step("gaussian_blur", kernel_size=3, sigma_x=0.0)],
-            [_step("bilateral_filter", diameter=7, sigma_color=60.0, sigma_space=60.0)],
-            [_step("sharpen", amount=1.2, sigma=1.0)],
+            [_step("binary_fill_holes")],
+            [
+                _step("binary_fill_holes"),
+                _step("binary_filter_area", min_component_area=min_component_area, max_component_area=0.0),
+            ],
         ]
-        for filter_steps in edge_filters:
-            for edge_steps in edge_candidates:
-                steps = _scaled_steps(scale, filter_steps + edge_steps)
-                config = PreprocessingPipeline(steps).to_dict()
-                unique_candidates.setdefault(_pipeline_signature(config), config)
-
-        if stats["selected_colors"] and stats["color_distance"] >= 18.0:
-            color_post = [
-                [],
-                [_step("binary_fill_holes")],
+        if stats["component_count"] > 1:
+            color_post.append(
                 [
                     _step("binary_fill_holes"),
-                    _step("binary_filter_area", min_component_area=min_component_area, max_component_area=0.0),
-                ],
-            ]
-            if stats["component_count"] > 1:
-                color_post.append(
-                    [
-                        _step("binary_fill_holes"),
-                        _step(
-                            "watershed_split",
-                            distance_ratio=0.35,
-                            min_peak_area=2,
-                            kernel_size=3,
-                            shape="ellipse",
-                            background_iterations=1,
-                        ),
-                    ]
-                )
-            for delta in stats["color_deltas"]:
-                for postprocess_steps in color_post:
-                    steps = _scaled_steps(
-                        scale,
-                        [
-                            _step("color_binarize", delta=delta, selected_colors=stats["selected_colors"]),
-                            *postprocess_steps,
-                        ],
-                    )
-                    config = PreprocessingPipeline(steps).to_dict()
-                    unique_candidates.setdefault(_pipeline_signature(config), config)
-
-    return list(unique_candidates.values())
+                    _step(
+                        "watershed_split",
+                        distance_ratio=0.35,
+                        min_peak_area=2,
+                        kernel_size=3,
+                        shape="ellipse",
+                        background_iterations=1,
+                    ),
+                ]
+            )
+    color_candidates = [
+        [_step("color_binarize", delta=delta, selected_colors=stats["selected_colors"]), *post]
+        for delta in stats["color_deltas"]
+        for post in color_post
+    ]
+    return backend.tune_expand_candidates(
+        {
+            "filters": filter_candidates,
+            "binarizers": region_binarizers,
+            "post": postprocess_candidates,
+            "edge_filters": edge_filters,
+            "edges": edge_candidates,
+            "colors": color_candidates,
+        },
+        scales,
+    )
 
 
 def _rank_mask_candidates(
@@ -277,68 +232,11 @@ def _build_contour_candidates(
     reference_polygons: list[PolygonData],
     image_shape: tuple[int, ...],
 ) -> list[ContourExtractionSettings]:
-    areas = [polygon.area for polygon in reference_polygons if not polygon.is_hole and polygon.area > 0.0]
-    perimeters = [
-        polygon.perimeter for polygon in reference_polygons if not polygon.is_hole and polygon.perimeter > 0.0
-    ]
-    object_type = _infer_object_type(reference_polygons)
-    reference_touches_border = _reference_touches_border(reference_polygons, image_shape)
-
-    min_area_candidates = [0.0]
-    min_perimeter_candidates = [0.0]
-    if areas:
-        minimum_area = min(areas)
-        min_area_candidates.extend([max(1.0, minimum_area * 0.15), max(1.0, minimum_area * 0.4)])
-    if perimeters:
-        minimum_perimeter = min(perimeters)
-        min_perimeter_candidates.extend([max(1.0, minimum_perimeter * 0.2)])
-
-    retrieval_modes = ["RETR_EXTERNAL", "RETR_CCOMP"]
-    if any(polygon.is_hole for polygon in reference_polygons):
-        retrieval_modes.append("RETR_TREE")
-
-    epsilon_modes = [
-        (0.0, False),
-        (0.75, False),
-        (1.5, False),
-        (2.5, False),
-        (0.0015, True),
-        (0.003, True),
-    ]
-
-    unique_candidates: dict[str, ContourExtractionSettings] = {}
-    for retrieval_mode in retrieval_modes:
-        for approximation_mode in ("CHAIN_APPROX_SIMPLE", "CHAIN_APPROX_NONE"):
-            for epsilon, epsilon_relative in epsilon_modes:
-                for min_area in min_area_candidates:
-                    for min_perimeter in min_perimeter_candidates:
-                        candidate = ContourExtractionSettings(
-                            retrieval_mode=retrieval_mode,
-                            approximation_mode=approximation_mode,
-                            epsilon=epsilon,
-                            epsilon_relative=epsilon_relative,
-                            preserve_corners=True,
-                            min_area=min_area,
-                            max_area=None,
-                            min_perimeter=min_perimeter,
-                            min_points=3,
-                            object_type=object_type,
-                            output_mode="box" if object_type == "via" else "polygon",
-                            exclude_border_touching=not reference_touches_border,
-                        )
-                        signature = json.dumps(candidate.to_dict(), ensure_ascii=False, sort_keys=True)
-                        unique_candidates.setdefault(signature, candidate)
-    return list(unique_candidates.values())
+    return backend.tune_contour_candidates(reference_polygons, image_shape)
 
 
 def _scaled_steps(scale: float, steps: list) -> list:
-    result = []
-    if abs(scale - 1.0) > 1e-6:
-        result.append(_step("scale_resize", scale=scale, interpolation="linear"))
-    result.extend(step.clone() for step in steps)
-    if abs(scale - 1.0) > 1e-6:
-        result.append(_step("scale_resize", scale=(1.0 / scale), interpolation="nearest"))
-    return result
+    return backend.tune_scaled_steps(scale, steps)
 
 
 def _pipeline_signature(config: dict[str, Any]) -> str:
@@ -346,52 +244,25 @@ def _pipeline_signature(config: dict[str, Any]) -> str:
 
 
 def _infer_object_type(reference_polygons: list[PolygonData]) -> str:
-    via_votes = sum(1 for polygon in reference_polygons if polygon.category == "via" or polygon.shape_hint == "box")
-    return "via" if via_votes > len(reference_polygons) / 2.0 else "conductor"
+    return backend.tune_object_type(reference_polygons)
 
 
 def _reference_touches_border(reference_polygons: list[PolygonData], image_shape: tuple[int, ...]) -> bool:
-    height, width = image_shape[:2]
-    for polygon in reference_polygons:
-        x_coord, y_coord, box_width, box_height = polygon.bbox
-        if x_coord <= 0 or y_coord <= 0 or x_coord + box_width >= width or y_coord + box_height >= height:
-            return True
-    return False
+    return backend.tune_border(reference_polygons, image_shape)
 
 
 def _reference_roi_bbox(
     reference_polygons: list[PolygonData], image_shape: tuple[int, ...]
 ) -> tuple[int, int, int, int]:
-    x_min = min(polygon.bbox[0] for polygon in reference_polygons)
-    y_min = min(polygon.bbox[1] for polygon in reference_polygons)
-    x_max = max(polygon.bbox[0] + polygon.bbox[2] for polygon in reference_polygons)
-    y_max = max(polygon.bbox[1] + polygon.bbox[3] for polygon in reference_polygons)
-
-    padding_x = max(12, round((x_max - x_min) * 0.18))
-    padding_y = max(12, round((y_max - y_min) * 0.18))
-    height, width = image_shape[:2]
-
-    left = max(0, x_min - padding_x)
-    top = max(0, y_min - padding_y)
-    right = min(width, x_max + padding_x)
-    bottom = min(height, y_max + padding_y)
-    return left, top, max(1, right - left), max(1, bottom - top)
+    return backend.tune_roi(reference_polygons, image_shape)
 
 
 def _crop_image(image: np.ndarray, roi_bbox: tuple[int, int, int, int]) -> np.ndarray:
-    x_coord, y_coord, width, height = roi_bbox
-    return image[y_coord : y_coord + height, x_coord : x_coord + width].copy()
+    return backend.tune_crop(image, roi_bbox)
 
 
 def _shift_polygons(polygons: list[PolygonData], dx: int, dy: int) -> list[PolygonData]:
-    shifted: list[PolygonData] = []
-    for polygon in polygons:
-        clone = polygon.clone()
-        clone.points = integer_points([(x_coord + dx, y_coord + dy) for x_coord, y_coord in clone.points])
-        bbox_x, bbox_y, bbox_width, bbox_height = clone.bbox
-        clone.bbox = (bbox_x + dx, bbox_y + dy, bbox_width, bbox_height)
-        shifted.append(clone)
-    return shifted
+    return backend.tune_shift(polygons, dx, dy)
 
 
 def _render_polygon_mask(image_shape: tuple[int, ...], polygons: list[PolygonData]) -> np.ndarray:
@@ -399,11 +270,7 @@ def _render_polygon_mask(image_shape: tuple[int, ...], polygons: list[PolygonDat
 
 
 def _candidate_block_sizes(image_shape: tuple[int, ...]) -> list[int]:
-    min_dimension = max(3, min(image_shape[:2]))
-    max_block_size = min_dimension if min_dimension % 2 == 1 else min_dimension - 1
-    preferred = [11, 21, 31]
-    valid = [size for size in preferred if 3 <= size <= max_block_size]
-    return valid or [max(3, max_block_size)]
+    return backend.tune_blocks(image_shape)
 
 
 def _step(operation_name: str, **parameters: Any):

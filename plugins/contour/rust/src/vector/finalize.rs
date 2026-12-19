@@ -5,45 +5,14 @@ use super::{
 };
 use pyo3::prelude::*;
 
-pub(super) fn integer_points(_py: Python<'_>, mut points: Vec<Point>) -> PyResult<Vec<Point>> {
-    for &(x, y) in &points {
-        for v in [x, y] {
-            if v.is_nan() {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    "cannot convert float NaN to integer",
-                ));
-            }
-            if v.is_infinite() {
-                return Err(pyo3::exceptions::PyOverflowError::new_err(
-                    "cannot convert float infinity to integer",
-                ));
-            }
-        }
-    }
-    let all_integer = points.iter().all(|&(x, y)| {
-        [x, y]
-            .into_iter()
-            .all(|v| (v - v.round_ties_even()).abs() < 1e-9)
-    });
-    for p in &mut points {
-        p.0 = if all_integer {
-            p.0.trunc()
-        } else {
-            p.0.round_ties_even()
-        };
-        p.1 = if all_integer {
-            p.1.trunc()
-        } else {
-            p.1.round_ties_even()
-        };
-    }
-    Ok(points)
+pub(super) fn integer_points(_py: Python<'_>, points: Vec<Point>) -> PyResult<Vec<Point>> {
+    crate::geometry::normalize_ring(points)
 }
-pub(super) fn valid(py: Python<'_>, points: &Vec<Point>) -> PyResult<bool> {
+pub(super) fn valid(py: Python<'_>, points: &[Point]) -> PyResult<bool> {
     if points.len() >= 16 {
-        crate::geometry::ring_valid_geos(py, points.clone())
+        crate::geometry::ring_valid_geos(py, points.to_vec())
     } else {
-        Ok(crate::geometry::ring_valid_small(points.clone()))
+        Ok(crate::geometry::ring_valid_small(points.to_vec()))
     }
 }
 #[pyfunction]

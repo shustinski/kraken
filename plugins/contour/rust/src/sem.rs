@@ -22,6 +22,13 @@ fn as_mask<'py>(
         .call_method1("__mul__", (255,))
 }
 #[pyfunction]
+fn sem_kernel(shape: (usize, usize), fraction: f64) -> i32 {
+    ((shape.0.min(shape.1) as f64 * fraction)
+        .round_ties_even()
+        .clamp(15., 201.) as i32)
+        | 1
+}
+#[pyfunction]
 fn sem_flatten<'py>(
     py: Python<'py>,
     gray: &Bound<'py, PyAny>,
@@ -30,10 +37,7 @@ fn sem_flatten<'py>(
     let cv = py.import("cv2")?;
     let np = py.import("numpy")?;
     let (h, w) = gray.getattr("shape")?.extract::<(usize, usize)>()?;
-    let size = ((h.min(w) as f64 * fraction)
-        .round_ties_even()
-        .clamp(15., 201.) as i32)
-        | 1;
+    let size = sem_kernel((h, w), fraction);
     let bg = cv.call_method1("GaussianBlur", (gray, (size, size), 0))?;
     let bg = np.call_method1("clip", (as_float(&np, &bg)?, 1., 255.))?;
     let scaled = as_float(&np, gray)?
@@ -64,12 +68,51 @@ fn sem_denoise<'py>(
     )
 }
 #[pyfunction]
+fn sem_clahe<'py>(
+    py: Python<'py>,
+    gray: &Bound<'py, PyAny>,
+    clip: f64,
+    grid: i32,
+) -> PyResult<Bound<'py, PyAny>> {
+    let tile = grid.max(2);
+    py.import("cv2")?
+        .call_method1("createCLAHE", (clip, (tile, tile)))?
+        .call_method1("apply", (gray,))
+}
+#[pyfunction]
+fn sem_adaptive<'py>(
+    py: Python<'py>,
+    image: &Bound<'py, PyAny>,
+    method: i32,
+    block: i32,
+    c: i32,
+    invert: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let cv = py.import("cv2")?;
+    let raw = cv.call_method1(
+        "adaptiveThreshold",
+        (
+            image,
+            255,
+            method,
+            cv.getattr("THRESH_BINARY")?,
+            (block | 1).max(3),
+            c,
+        ),
+    )?;
+    if invert {
+        cv.call_method1("bitwise_not", (raw,))
+    } else {
+        Ok(raw)
+    }
+}
+
+#[pyfunction]
 fn sem_preprocess<'py>(
     py: Python<'py>,
     gray: &Bound<'py, PyAny>,
     config: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let cv = py.import("cv2")?;
     let g = if config.getattr("subtract_background")?.is_truthy()? {
         sem_flatten(
             py,
@@ -79,13 +122,13 @@ fn sem_preprocess<'py>(
     } else {
         gray.clone()
     };
-    let grid = config.getattr("clahe_grid")?.extract::<i32>()?.max(2);
-    let clahe = cv.call_method1("createCLAHE", (config.getattr("clahe_clip")?, (grid, grid)))?;
-    sem_denoise(
+    let corrected = sem_clahe(
         py,
-        &clahe.call_method1("apply", (g,))?,
-        config.getattr("denoise")?.str()?.to_str()?,
-    )
+        &g,
+        config.getattr("clahe_clip")?.extract()?,
+        config.getattr("clahe_grid")?.extract()?,
+    )?;
+    sem_denoise(py, &corrected, config.getattr("denoise")?.str()?.to_str()?)
 }
 #[pyfunction]
 fn sem_dark(py: Python<'_>, gray: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -222,13 +265,14 @@ fn sem_score(py: Python<'_>, gray: &Bound<'_, PyAny>, mask: &Bound<'_, PyAny>) -
     Ok(edge * 0.55 + diff.abs() / 255. * 0.45)
 }
 
+type MaskAlternatives<'py> = (Bound<'py, PyAny>, Vec<(String, f64)>);
 #[pyfunction]
 fn sem_masks<'py>(
     py: Python<'py>,
     gray: &Bound<'py, PyAny>,
     config: &Bound<'py, PyAny>,
     dark: bool,
-) -> PyResult<(Bound<'py, PyAny>, Vec<(String, f64)>)> {
+) -> PyResult<MaskAlternatives<'py>> {
     let cv = py.import("cv2")?;
     let block = (config.getattr("block_size")?.extract::<i32>()? | 1).max(3);
     let c = config.getattr("c_adaptive")?.extract::<i32>()?;
@@ -259,22 +303,7 @@ fn sem_masks<'py>(
                 } else {
                     "ADAPTIVE_THRESH_GAUSSIAN_C"
                 };
-                let image = cv.call_method1(
-                    "adaptiveThreshold",
-                    (
-                        gray,
-                        255,
-                        cv.getattr(method)?,
-                        cv.getattr("THRESH_BINARY")?,
-                        block,
-                        c,
-                    ),
-                )?;
-                if dark {
-                    image
-                } else {
-                    cv.call_method1("bitwise_not", (image,))?
-                }
+                sem_adaptive(py, gray, cv.getattr(method)?.extract()?, block, c, !dark)?
             }
         };
         let fixed = crate::metal::repair_mask(py, &raw, close, holes, 0)?;
@@ -375,7 +404,10 @@ fn sem_hierarchy<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(sem_adaptive, m)?)?;
+    m.add_function(wrap_pyfunction!(sem_clahe, m)?)?;
     selection::register(m)?;
+    m.add_function(wrap_pyfunction!(sem_kernel, m)?)?;
     m.add_function(wrap_pyfunction!(sem_flatten, m)?)?;
     m.add_function(wrap_pyfunction!(sem_denoise, m)?)?;
     m.add_function(wrap_pyfunction!(sem_preprocess, m)?)?;

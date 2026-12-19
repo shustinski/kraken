@@ -1,3 +1,12 @@
+type ConnectedComponents<'py> = (i64, Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>);
+type LinkedFragments<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyTuple>,
+    Bound<'py, PyTuple>,
+    Bound<'py, PyDict>,
+);
+pub(super) type ConsolidationOptions = (bool, bool, bool, bool, bool, i64, f64);
+type BasinLimits = (f64, f64);
 use super::{cast, zeros};
 use pyo3::{
     prelude::*,
@@ -8,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 fn structural_connected<'py>(
     py: Python<'py>,
     mask: &Bound<'py, PyAny>,
-) -> PyResult<(i64, Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+) -> PyResult<ConnectedComponents<'py>> {
     let np = py.import("numpy")?;
     let cv = py.import("cv2")?;
     let binary = py
@@ -52,12 +61,7 @@ fn structural_link_fragments<'py>(
     centroids: &Bound<'py, PyAny>,
     e: &Bound<'py, PyAny>,
     aware: bool,
-) -> PyResult<(
-    Bound<'py, PyAny>,
-    Bound<'py, PyTuple>,
-    Bound<'py, PyTuple>,
-    Bound<'py, PyDict>,
-)> {
+) -> PyResult<LinkedFragments<'py>> {
     let np = py.import("numpy")?;
     let fragments =
         super::endpoints::structural_extract_fragments(py, labels, count, stats, centroids, e)?;
@@ -198,16 +202,16 @@ fn structural_local_wide(
 }
 #[pyfunction]
 fn structural_consolidate_wide<'py>(
-    py: Python<'py>,
     labels: &Bound<'py, PyAny>,
     count: i64,
     stats: &Bound<'py, PyAny>,
     centroids: &Bound<'py, PyAny>,
     ridges: &Bound<'py, PyAny>,
     e: &Bound<'py, PyAny>,
-    minarea: f64,
-    radius: f64,
+    limits: BasinLimits,
 ) -> PyResult<(Bound<'py, PyAny>, usize)> {
+    let py = labels.py();
+    let (minarea, radius) = limits;
     let np = py.import("numpy")?;
     let basins = super::wide::structural_basins(py, e, minarea, radius)?;
     let kw = PyDict::new(py);
@@ -273,14 +277,9 @@ pub(super) fn structural_consolidate<'py>(
     ridge_mask: &Bound<'py, PyAny>,
     wide_mask: &Bound<'py, PyAny>,
     e: &Bound<'py, PyAny>,
-    link_ridge: bool,
-    link_wide: bool,
-    group_bands: bool,
-    aware: bool,
-    separator: bool,
-    minarea: i64,
-    radius: f64,
+    options: ConsolidationOptions,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let (link_ridge, link_wide, group_bands, aware, separator, minarea, radius) = options;
     let np = py.import("numpy")?;
     let defs = py.import("contour.vision.metal_recovery.marker_consolidation_parts.ridge_link")?;
     let render =
@@ -310,7 +309,7 @@ pub(super) fn structural_consolidate<'py>(
         band_debug = result.get_item(2)?;
     }
     let (wl, unions) = if link_wide && wc > 0 {
-        structural_consolidate_wide(py, &wr, wc, &ws, &wcs, &rr, e, minarea as f64, radius)?
+        structural_consolidate_wide(&wr, wc, &ws, &wcs, &rr, e, (minarea as f64, radius))?
     } else {
         (wr.call_method0("copy")?, 0)
     };

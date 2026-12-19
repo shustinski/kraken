@@ -3,6 +3,8 @@ from __future__ import annotations
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QLayout
 
+from contour._native import backend
+
 from ._imports import (
     EXTRACTION_HELP_TEXTS,
     PIPELINE_OPERATION_GROUPS,
@@ -29,7 +31,6 @@ from ._imports import (
     build_files_tab,
     build_help_tab,
     build_pipeline_tab,
-    cv2,
     cv_to_qimage,
     get_operation_descriptor,
     get_operation_display_name,
@@ -68,15 +69,7 @@ class WidgetHelpMixin(WidgetMixinHost):
 
     @staticmethod
     def _build_help_sample_image() -> np.ndarray:
-        image = np.full((180, 260), 38, dtype=np.uint8)
-        cv2.rectangle(image, (18, 18), (110, 90), 190, thickness=-1)
-        cv2.circle(image, (176, 60), 26, 230, thickness=-1)
-        cv2.circle(image, (176, 60), 10, 70, thickness=-1)
-        cv2.line(image, (20, 136), (236, 120), 160, thickness=6)
-        cv2.line(image, (22, 154), (236, 154), 210, thickness=4)
-        cv2.putText(image, "A1", (126, 138), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 240, 2, cv2.LINE_AA)
-        noise = np.random.default_rng(42).normal(0, 12, image.shape).astype(np.int16)
-        return np.clip(image.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+        return backend.pipeline_sample()
 
     def _operation_help_entry(self, operation_name: str) -> tuple[str, str]:
         entry = PIPELINE_OPERATION_HELP_TEXTS.get(operation_name, {})
@@ -170,9 +163,7 @@ class WidgetHelpMixin(WidgetMixinHost):
             return
         self._help_menu.clear()
         postprocess_action = QAction(
-            "Постобработка ручных инструментов"
-            if self._ui_language == "ru"
-            else "Manual tool post-processing",
+            "Постобработка ручных инструментов" if self._ui_language == "ru" else "Manual tool post-processing",
             self._help_menu,
         )
         self._help_menu.addAction(postprocess_action)
@@ -365,5 +356,3 @@ class WidgetHelpMixin(WidgetMixinHost):
         if label_widget is not None:
             label_widget.setToolTip(tooltip)
         field_widget.setToolTip(tooltip)
-
-

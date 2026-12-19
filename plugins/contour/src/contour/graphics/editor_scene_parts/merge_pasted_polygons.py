@@ -1,7 +1,8 @@
 """editor_scene: merge pasted polygons."""
+
 from __future__ import annotations
-from math import ceil, floor
-from shapely import make_valid, unary_union
+
+from contour._native import backend as _native
 from contour.commands import (
     ReplacePolygonSetCommand,
 )
@@ -20,15 +21,7 @@ class MergePastedPolygonsMixin:
         except Exception:
             return []
         overlapping_root_ids: list[int] = []
-        min_x, min_y, max_x, max_y = pasted_region.bounds
-        candidate_ids = self._polygon_spatial_index.query_bbox(
-            (
-                floor(min_x),
-                floor(min_y),
-                max(1, ceil(max_x - min_x)),
-                max(1, ceil(max_y - min_y)),
-            )
-        )
+        candidate_ids = self._polygon_spatial_index.query_bbox(_native.clipboard_bounds_box(pasted_region))
         for polygon_id in sorted(candidate_ids):
             polygon = self._polygons.get(polygon_id)
             if polygon is None:
@@ -42,7 +35,7 @@ class MergePastedPolygonsMixin:
                 )
             except ValueError:
                 continue
-            if existing_region.intersects(pasted_region):
+            if _native.clipboard_intersects(existing_region, pasted_region):
                 overlapping_root_ids.append(polygon_id)
         if not overlapping_root_ids:
             return self._add_pasted_polygon_set(pasted_polygons)
@@ -50,11 +43,9 @@ class MergePastedPolygonsMixin:
         try:
             if replaced_ids:
                 existing_region = region_geometry(self._polygons, replaced_ids)
-                merged_region = unary_union(
-                    make_valid(existing_region.union(pasted_region))
-                )
+                merged_region = _native.clipboard_merge(existing_region, pasted_region)
             else:
-                merged_region = unary_union(make_valid(pasted_region))
+                merged_region = _native.clipboard_valid_union(pasted_region)
             rebuilt = shapely_to_polygon_data_list(merged_region)
         except Exception:
             return []
@@ -74,16 +65,10 @@ class MergePastedPolygonsMixin:
         rebuilt = self._assign_polygon_ids(rebuilt, replaced_ids)
         before = self.get_polygons()
         replaced_id_set = set(replaced_ids)
-        after = [
-            polygon.clone()
-            for polygon in before
-            if polygon.id not in replaced_id_set
-        ]
+        after = [polygon.clone() for polygon in before if polygon.id not in replaced_id_set]
         after.extend(polygon.clone() for polygon in rebuilt)
         after.sort(key=lambda polygon: polygon.id)
-        self.undo_stack.push(
-            ReplacePolygonSetCommand(self, before, after, "Paste and merge polygons")
-        )
+        self.undo_stack.push(ReplacePolygonSetCommand(self, before, after, "Paste and merge polygons"))
         selected_ids = [polygon.id for polygon in rebuilt]
         self.select_polygons(selected_ids)
         return selected_ids

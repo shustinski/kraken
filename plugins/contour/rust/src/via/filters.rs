@@ -162,8 +162,8 @@ fn via_filter_candidate<'py>(
     let mut reason = via_rejection_reason(w, h, round, s, span)?;
     if reason.is_empty() {
         let mincontrast = number(s, "via_min_contrast")?.max(0.);
-        let minedge = number(s, "via_min_edge_coverage")?.min(1.).max(0.);
-        let coverage = (round / 100.).min(1.).max(0.);
+        let minedge = number(s, "via_min_edge_coverage")?.min(1.).clamp(0., 1.);
+        let coverage = (round / 100.).min(1.).clamp(0., 1.);
         if mincontrast > 0. && number(candidate, "contrast")? < mincontrast {
             reason = "low_contrast";
         } else if minedge > 0. && coverage < minedge {

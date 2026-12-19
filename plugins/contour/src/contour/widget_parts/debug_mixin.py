@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from ..domain import compute_polygon_metrics
+from .._native import backend
 from ._imports import (
     ContourDebugCandidate,
     ContourExtractionSettings,
@@ -19,7 +19,6 @@ from ._imports import (
     Qt,
     QWidget,
     WorkspaceSession,
-    cv2,
     cv_to_qimage,
     np,
 )
@@ -102,9 +101,7 @@ class WidgetDebugMixin(WidgetMixinHost):
             if metric_lines:
                 lines.extend(metric_lines)
             else:
-                lines.append(
-                    f"{self._tr('debug.field_score')}: {float(getattr(candidate, 'score', 0.0)):.1f}"
-                )
+                lines.append(f"{self._tr('debug.field_score')}: {float(getattr(candidate, 'score', 0.0)):.1f}")
         else:
             lines.append(f"{self._tr('debug.field_reason')}: {reason or '-'}")
             area_v = float(getattr(candidate, "area", 0.0) or 0.0)
@@ -128,28 +125,19 @@ class WidgetDebugMixin(WidgetMixinHost):
         self._show_nonblocking_via_debug_message(title, message)
 
     def _conductor_property_lines(self, polygon: PolygonData) -> list[str]:
-        points = [(float(x_coord), float(y_coord)) for x_coord, y_coord in polygon.points]
-        area, perimeter, bbox = compute_polygon_metrics(points)
-        contour = np.asarray(points, dtype=np.float32).reshape(-1, 1, 2)
-        if len(points) >= 3:
-            (center_x, center_y), (rect_width, rect_height), raw_angle = cv2.minAreaRect(contour)
-            length = max(float(rect_width), float(rect_height))
-            width = min(float(rect_width), float(rect_height))
-            orientation = float(raw_angle) if rect_width >= rect_height else float(raw_angle) + 90.0
-            orientation %= 180.0
-            hull_area = abs(float(cv2.contourArea(cv2.convexHull(contour))))
-        else:
-            center_x = float(np.mean([point[0] for point in points])) if points else 0.0
-            center_y = float(np.mean([point[1] for point in points])) if points else 0.0
-            length = max(float(bbox[2]), float(bbox[3]))
-            width = min(float(bbox[2]), float(bbox[3]))
-            orientation = 0.0
-            hull_area = 0.0
-        aspect_ratio = length / width if width > 1e-9 else 0.0
-        circularity = 4.0 * float(np.pi) * area / (perimeter * perimeter) if perimeter > 1e-9 else 0.0
-        solidity = area / hull_area if hull_area > 1e-9 else 0.0
-        bbox_area = float(bbox[2] * bbox[3])
-        extent = area / bbox_area if bbox_area > 1e-9 else 0.0
+        points = polygon.points
+        (
+            area,
+            perimeter,
+            bbox,
+            (center_x, center_y),
+            (length, width),
+            orientation,
+            aspect_ratio,
+            circularity,
+            solidity,
+            extent,
+        ) = backend.conductor_properties(points)
 
         def number(value: float, decimals: int = 2) -> str:
             text = f"{float(value):.{decimals}f}"
@@ -229,20 +217,17 @@ class WidgetDebugMixin(WidgetMixinHost):
         )
         if detection is None:
             return None
-        accepted = bool(
-            detection.reject_reason is None
-            and float(detection.score) >= float(config.min_final_score)
-        )
-        reason = str(
-            detection.reject_reason
-            or ("accepted:heuristic" if accepted else "below_threshold")
+        accepted = bool(detection.reject_reason is None and float(detection.score) >= float(config.min_final_score))
+        reason = str(detection.reject_reason or ("accepted:heuristic" if accepted else "below_threshold"))
+        area, perimeter, roundness = backend.debug_dimensions(
+            detection.bbox[2:4], detection.features.get("circularity", 0.0)
         )
         return ContourDebugCandidate(
             contour_index=-1,
             bbox=(int(detection.bbox[0]), int(detection.bbox[1]), int(detection.bbox[2]), int(detection.bbox[3])),
-            area=float(detection.bbox[2] * detection.bbox[3]),
-            perimeter=float(2 * (detection.bbox[2] + detection.bbox[3])),
-            roundness=float(detection.features.get("circularity", 0.0) * 100.0),
+            area=area,
+            perimeter=perimeter,
+            roundness=roundness,
             accepted=accepted,
             reason=reason,
             source="heuristic",
@@ -437,11 +422,7 @@ class WidgetDebugMixin(WidgetMixinHost):
     def _refresh_gradient_overlay(self) -> None:
         if not hasattr(self, "polygon_editor"):
             return
-        rec = (
-            str(self.recognition_mode_combo.currentData() or "")
-            if hasattr(self, "recognition_mode_combo")
-            else ""
-        )
+        rec = str(self.recognition_mode_combo.currentData() or "") if hasattr(self, "recognition_mode_combo") else ""
         if (
             rec == "conductors"
             and hasattr(self, "metal_show_mask_checkbox")
@@ -489,9 +470,6 @@ class WidgetDebugMixin(WidgetMixinHost):
                 if src is None:
                     self.polygon_editor.clear_gradient_overlay()
                     return
-                vis = np.asarray(src)
-                if vis.ndim == 2:
-                    vis = cv2.cvtColor(vis, cv2.COLOR_GRAY2BGR)
                 m = None
                 for _mask_key in ("metal_filtered_mask", "metal_binary_mask", "metal_mask"):
                     _candidate = maps.get(_mask_key)
@@ -501,38 +479,14 @@ class WidgetDebugMixin(WidgetMixinHost):
                 if m is None or np.asarray(m).size == 0:
                     self.polygon_editor.clear_gradient_overlay()
                     return
-                binm = (np.asarray(m) > 0).astype(np.uint8)
-                vector_clip = self._metal_overlay_vector_clip_mask(
-                    binm.shape[:2],
-                    list(getattr(current_state, "polygons", []) or []),
-                )
-                if vector_clip is not None:
-                    binm = binm * vector_clip
-                tint = np.zeros_like(vis)
-                tint[:, :, 1] = binm * 200
-                tint[:, :, 0] = binm * 40
-                out = cv2.addWeighted(vis, 1.0 - 0.55 * op, tint, 0.55 * op, 0)
-                if current_state and getattr(current_state, "polygons", None):
-                    for poly in current_state.polygons:
-                        if str(getattr(poly, "category", "")) != "metal_wide_gradient":
-                            continue
-                        if len(poly.points) < 2:
-                            continue
-                        pts = np.array([(int(x), int(y)) for x, y in poly.points], dtype=np.int32).reshape(
-                            -1, 1, 2
-                        )
-                        cv2.polylines(out, [pts], True, (255, 120, 40), 2)
+                out = backend.metal_overlay(src, m, current_state.polygons or [], op)
                 self.polygon_editor.set_gradient_overlay(out, 1.0)
                 return
             arr = maps.get(mode)
             if arr is None:
                 self.polygon_editor.clear_gradient_overlay()
                 return
-            image = np.asarray(arr)
-            if image.dtype != np.uint8:
-                image = cv2.convertScaleAbs(image)
-            if image.ndim == 2:
-                image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+            image = backend.metal_debug_image(arr)
             self.polygon_editor.set_gradient_overlay(image, min(1.0, max(0.05, op)))
             if mode == "metal_gradient_field":
                 gx = maps.get("metal_gradient_x_f32")
@@ -543,26 +497,7 @@ class WidgetDebugMixin(WidgetMixinHost):
             self.polygon_editor.clear_gradient_overlay()
 
     def _metal_overlay_vector_clip_mask(self, shape: tuple[int, int], polygons: list[PolygonData]) -> np.ndarray | None:
-        if not polygons:
-            return None
-        height, width = int(shape[0]), int(shape[1])
-        if height <= 0 or width <= 0:
-            return None
-        mask = np.zeros((height, width), dtype=np.uint8)
-        has_fill = False
-        for polygon in polygons:
-            if str(getattr(polygon, "category", "") or "") == "metal_wide_gradient":
-                continue
-            points = getattr(polygon, "points", []) or []
-            if len(points) < 3:
-                continue
-            pts = np.array([(round(float(x)), round(float(y))) for x, y in points], dtype=np.int32)
-            pts[:, 0] = np.clip(pts[:, 0], 0, width - 1)
-            pts[:, 1] = np.clip(pts[:, 1], 0, height - 1)
-            cv2.fillPoly(mask, [pts.reshape((-1, 1, 2))], 0 if bool(getattr(polygon, "is_hole", False)) else 1)
-            if not bool(getattr(polygon, "is_hole", False)):
-                has_fill = True
-        return mask if has_fill else None
+        return backend.metal_clip(shape, polygons)
 
     def _build_gradient_overlay_image(self, source_image: np.ndarray) -> np.ndarray | None:
         from ..application.use_cases.processing import (
@@ -587,11 +522,7 @@ class WidgetDebugMixin(WidgetMixinHost):
             return None
         if mode not in {"heatmap", "threshold", "elevation"}:
             current_state = self._workspace.current_state
-            maps = (
-                dict(getattr(current_state, "debug_gradient_maps", {}) or {})
-                if current_state is not None
-                else {}
-            )
+            maps = dict(getattr(current_state, "debug_gradient_maps", {}) or {}) if current_state is not None else {}
             if mode not in maps:
                 maps = self._compute_gradient_debug_maps_on_demand()
             debug_image = maps.get(mode)
@@ -600,73 +531,22 @@ class WidgetDebugMixin(WidgetMixinHost):
             return self._debug_map_overlay_image(np.asarray(debug_image))
 
         elevation = build_gradient_elevation(gray, method)
-        if mode == "elevation":
-            return cv2.cvtColor(elevation, cv2.COLOR_GRAY2BGR)
-        if mode == "threshold":
-            threshold = float(settings.via_min_contrast)
-            mask = elevation >= threshold
-            overlay = np.zeros((elevation.shape[0], elevation.shape[1], 3), dtype=np.uint8)
-            overlay[..., 1] = mask.astype(np.uint8) * 230
-            overlay[..., 2] = mask.astype(np.uint8) * 60
-            return overlay
-        heatmap = cv2.applyColorMap(elevation, cv2.COLORMAP_TURBO)
-        threshold = float(settings.via_min_contrast)
-        if settings.object_type == "via" or settings.output_mode == "box":
-            below = (elevation < max(0.0, threshold)).astype(np.uint8)
-            if below.any():
-                dimmed = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-                below3 = below[..., None]
-                heatmap = heatmap * (1 - below3) + (dimmed // 3) * below3
-                heatmap = heatmap.astype(np.uint8)
-        return heatmap
+        return backend.gradient_preview(
+            gray,
+            elevation,
+            mode,
+            float(settings.via_min_contrast),
+            settings.object_type == "via" or settings.output_mode == "box",
+        )
 
     @staticmethod
     def _debug_map_overlay_image(image: np.ndarray) -> np.ndarray | None:
-        data = np.asarray(image)
-        if data.size == 0:
-            return None
-        if data.dtype == bool:
-            data = data.astype(np.uint8) * 255
-        elif data.dtype != np.uint8:
-            values = data.astype(np.float32)
-            finite = np.isfinite(values)
-            if not finite.any():
-                return None
-            minimum = float(values[finite].min())
-            maximum = float(values[finite].max())
-            if minimum >= 0.0 and maximum <= 1.0001:
-                data = np.clip(values * 255.0, 0.0, 255.0).astype(np.uint8)
-            elif maximum - minimum > 1e-6:
-                data = np.clip((values - minimum) / (maximum - minimum) * 255.0, 0.0, 255.0).astype(np.uint8)
-            else:
-                data = np.clip(values, 0.0, 255.0).astype(np.uint8)
-        if data.ndim == 2:
-            return cv2.cvtColor(data, cv2.COLOR_GRAY2BGR)
-        if data.ndim == 3 and data.shape[2] == 4:
-            return cv2.cvtColor(data, cv2.COLOR_BGRA2BGR)
-        if data.ndim == 3 and data.shape[2] == 3:
-            return np.ascontiguousarray(data)
-        return None
+        return backend.debug_overlay(image)
 
     def _gradient_debug_pixmap(self, image: np.ndarray) -> QPixmap | None:
-        data = np.asarray(image)
-        if data.size == 0:
+        data = backend.scale_preview(image, False)
+        if data is None:
             return None
-        if data.dtype != np.uint8:
-            if data.dtype == bool:
-                data = data.astype(np.uint8) * 255
-            else:
-                as_float = data.astype(np.float32)
-                max_val = float(as_float.max()) if as_float.size else 0.0
-                if max_val <= 1.0001:
-                    data = np.clip(as_float * 255.0, 0, 255).astype(np.uint8)
-                else:
-                    min_val = float(as_float.min())
-                    span = max_val - min_val
-                    if span <= 1e-6:
-                        data = np.clip(as_float, 0, 255).astype(np.uint8)
-                    else:
-                        data = np.clip((as_float - min_val) / span * 255.0, 0, 255).astype(np.uint8)
         try:
             qimage = cv_to_qimage(data)
         except Exception:  # pragma: no cover - defensive
@@ -674,49 +554,12 @@ class WidgetDebugMixin(WidgetMixinHost):
         return QPixmap.fromImage(qimage)
 
     def _best_debug_candidate_for_polygon(self, polygon: PolygonData, candidates: Sequence[object]) -> object | None:
-        polygon_rect = self._polygon_rect(polygon)
-        if polygon_rect.isNull() or not candidates:
-            return None
-        polygon_center = polygon_rect.center()
-        best_candidate: object | None = None
-        best_rank: tuple[int, int, float, float] | None = None
-        for index, candidate in enumerate(candidates):
-            bbox = getattr(candidate, "bbox", None)
-            if not bbox or len(bbox) != 4:
-                continue
-            candidate_rect = QRectF(float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])).normalized()
-            if candidate_rect.isNull():
-                continue
-            overlap = self._rect_overlap_area(polygon_rect, candidate_rect)
-            candidate_center = candidate_rect.center()
-            dx = polygon_center.x() - candidate_center.x()
-            dy = polygon_center.y() - candidate_center.y()
-            distance_sq = dx * dx + dy * dy
-            max_span = max(
-                polygon_rect.width(), polygon_rect.height(), candidate_rect.width(), candidate_rect.height(), 1.0
-            )
-            if overlap <= 0.0 and distance_sq > (max_span * 1.5) * (max_span * 1.5):
-                continue
-            accepted_rank = 1 if bool(getattr(candidate, "accepted", False)) else 0
-            rank = (accepted_rank, 1 if overlap > 0.0 else 0, overlap, -distance_sq - index * 1e-9)
-            if best_rank is None or rank > best_rank:
-                best_rank = rank
-                best_candidate = candidate
-        return best_candidate
+        return backend.closest_debug(self._polygon_rect(polygon).getRect(), candidates)
 
     @staticmethod
     def _polygon_rect(polygon: PolygonData) -> QRectF:
-        if polygon.points:
-            x_values = [point[0] for point in polygon.points]
-            y_values = [point[1] for point in polygon.points]
-            return QRectF(
-                min(x_values),
-                min(y_values),
-                max(x_values) - min(x_values),
-                max(y_values) - min(y_values),
-            ).normalized()
-        x_coord, y_coord, width, height = polygon.bbox
-        return QRectF(float(x_coord), float(y_coord), float(width), float(height)).normalized()
+        left, top, right, bottom = backend.polygon_bounds(polygon)
+        return QRectF(left, top, right - left, bottom - top).normalized()
 
     @staticmethod
     def _rect_overlap_area(first: QRectF, second: QRectF) -> float:
@@ -837,12 +680,8 @@ class WidgetDebugMixin(WidgetMixinHost):
                 source = current_state.source_image
         if source is None:
             return None, None, None
-        gray = np.asarray(source)
-        if gray.ndim == 3:
-            gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
+        gray = backend.display_gray(np.asarray(source))
         from ..vision.metal_recovery.pipeline_stages import axis_gradient_debug_images
 
         debug = axis_gradient_debug_images(gray)
         return debug.get("metal_gradient_x_f32"), debug.get("metal_gradient_y_f32"), gray
-
-

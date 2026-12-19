@@ -379,6 +379,8 @@ pub fn vector_shapely_polygons(py: Python<'_>, result: &Bound<'_, PyAny>) -> PyR
     Ok(output.into_any().unbind())
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(vector_hit_geometry, m)?)?;
+    m.add_function(wrap_pyfunction!(vector_small_inner, m)?)?;
     m.add_function(wrap_pyfunction!(vector_ring_coords, m)?)?;
     m.add_function(wrap_pyfunction!(vector_ring_dedupe, m)?)?;
     m.add_function(wrap_pyfunction!(vector_signed_area, m)?)?;
@@ -391,4 +393,141 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vector_area_components, m)?)?;
     m.add_function(wrap_pyfunction!(vector_shapely_polygons, m)?)?;
     Ok(())
+}
+fn small_parts(py: Python<'_>, geometry: &Bound<'_, PyAny>, min_area: f64) -> PyResult<bool> {
+    let parts = vector_area_components(py, geometry)?.into_bound(py);
+    if parts.len()? == 0 {
+        return Ok(false);
+    }
+    for part in parts.try_iter()? {
+        if part?
+            .getattr("area")?
+            .extract::<f64>()?
+            .partial_cmp(&min_area)
+            != Some(std::cmp::Ordering::Less)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+#[pyfunction]
+fn vector_small_inner(
+    polygons: &Bound<'_, PyDict>,
+    children: &Bound<'_, PyDict>,
+    candidate: &Bound<'_, PyAny>,
+    min_area: f64,
+) -> PyResult<bool> {
+    use std::collections::BTreeSet;
+    let py = polygons.py();
+    let shapely = py.import("shapely")?;
+    let valid = shapely.getattr("make_valid")?;
+    if candidate.getattr("is_empty")?.is_truthy()? {
+        return Ok(false);
+    }
+    let components = vector_area_components(py, &valid.call1((candidate,))?)?.into_bound(py);
+    if components.len()? == 0 {
+        return Ok(false);
+    }
+    for component in components.try_iter()? {
+        if component?.getattr("area")?.extract::<f64>()? >= min_area {
+            return Ok(false);
+        }
+    }
+    let candidate = shapely.call_method1("unary_union", (components,))?;
+    let mut roots = vec![];
+    for (id, p) in polygons.iter() {
+        if !p.getattr("is_hole")?.is_truthy()?
+            && p.getattr("parent_id")?.is_none()
+            && !p.getattr("category")?.eq("via")?
+            && !p.getattr("shape_hint")?.eq("box")?
+            && p.getattr("points")?.len()? >= 3
+        {
+            roots.push(id.extract::<i64>()?);
+        }
+    }
+    roots.sort_unstable();
+    for root in roots {
+        let mut family = BTreeSet::new();
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            if !polygons.contains(id)? || !family.insert(id) {
+                continue;
+            }
+            if let Some(ids) = children.get_item(id)? {
+                pending.extend(
+                    ids.try_iter()?
+                        .map(|v| v?.extract::<i64>())
+                        .collect::<PyResult<Vec<_>>>()?,
+                );
+            }
+        }
+        let family = PyList::new(py, family)?;
+        let metal =
+            match vector_region(py, polygons, family.as_any()).and_then(|g| valid.call1((g,))) {
+                Ok(g) => g,
+                Err(e) if e.is_instance_of::<pyo3::exceptions::PyValueError>(py) => {
+                    py.import("logging")?
+                        .call_method1("getLogger", ("contour.graphics.brush_vector",))?
+                        .call_method1(
+                            "debug",
+                            ("Skipped invalid candidate region: %s", e.to_string()),
+                        )?;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+        if metal.getattr("is_empty")?.is_truthy()? {
+            continue;
+        }
+        if metal
+            .call_method1("intersects", (&candidate,))?
+            .is_truthy()?
+        {
+            let carved = valid.call1((metal.call_method1("intersection", (&candidate,))?,))?;
+            if small_parts(py, &carved, min_area)? {
+                return Ok(true);
+            }
+        }
+        let points = polygons
+            .get_item(root)?
+            .unwrap()
+            .getattr("points")?
+            .extract()?;
+        let envelope = match vector_footprint(py, points, None).and_then(|g| valid.call1((g,))) {
+            Ok(g) => g,
+            Err(e) if e.is_instance_of::<pyo3::exceptions::PyException>(py) => {
+                py.import("logging")?
+                    .call_method1("getLogger", ("contour.graphics.brush_vector",))?
+                    .call_method1(
+                        "debug",
+                        ("Skipped invalid candidate footprint: %s", e.to_string()),
+                    )?;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if envelope.getattr("is_empty")?.is_truthy()? {
+            continue;
+        }
+        let void = valid.call1((envelope.call_method1("difference", (&metal,))?,))?;
+        if !void.getattr("is_empty")?.is_truthy()?
+            && void
+                .call_method1("intersects", (&candidate,))?
+                .is_truthy()?
+        {
+            let touch = valid.call1((void.call_method1("intersection", (&candidate,))?,))?;
+            if small_parts(py, &touch, min_area)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+#[pyfunction]
+fn vector_hit_geometry(py: Python<'_>, points: Vec<Point>) -> PyResult<Bound<'_, PyAny>> {
+    let polygon = py
+        .import("shapely.geometry")?
+        .call_method1("Polygon", (points,))?;
+    py.import("shapely")?.call_method1("make_valid", (polygon,))
 }

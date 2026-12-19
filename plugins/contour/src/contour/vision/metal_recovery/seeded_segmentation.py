@@ -71,7 +71,7 @@ def random_walker_from_seeds(
 ) -> np.ndarray:
     """Solve the random-walker Laplace equation by vectorized Jacobi iteration."""
     core, groove = _separated_markers(core_seeds, groove_seeds)
-    if not np.any(core) or not np.any(groove):
+    if not backend.metal_seed_classes(core, groove):
         return ensure_binary_mask(core_seeds)
     return backend.random_walker(ensure_uint8(gray), core, groove, beta, max_iterations)
 
@@ -85,7 +85,7 @@ def graph_cut_from_seeds(
 ) -> np.ndarray:
     """GrabCut with hard core/gap seeds and a reconstructed interior as the FG prior."""
     core, groove = _separated_markers(core_seeds, groove_seeds)
-    if not np.any(core) or not np.any(groove):
+    if not backend.metal_seed_classes(core, groove):
         return ensure_binary_mask(core_seeds)
     return backend.graph_cut(ensure_uint8(gray), core, groove, iterations)
 
@@ -117,7 +117,7 @@ def seeded_segmentation_mask(
         return seeds.fallback_mask()
 
     working, core, groove = _prepare_working_image(source, seeds)
-    if not np.any(core) or not np.any(groove):
+    if not backend.metal_seed_classes(core, groove):
         return seeds.fallback_mask()
 
     if strategy == "random_walker":

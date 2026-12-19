@@ -1,3 +1,7 @@
+type BinaryComponent = (f64, f64, (i32, i32, i32, i32), f64, f64, f64);
+pub(super) type ViaBinaryComponentsDiameterLimits = (f64, f64);
+pub(super) type ViaBinaryComponentsAreaLimits = (f64, f64);
+pub(super) type ViaBinaryComponentsAspectLimits = (f64, f64);
 use pyo3::{
     buffer::PyBuffer,
     prelude::*,
@@ -34,14 +38,14 @@ pub(super) fn via_looks_binary(py: Python<'_>, image: &Bound<'_, PyAny>) -> PyRe
 pub(super) fn via_binary_components<'py>(
     py: Python<'py>,
     image: &Bound<'py, PyAny>,
-    dmin: f64,
-    dmax: f64,
-    minarea: f64,
-    maxarea: f64,
-    minaspect: f64,
-    maxaspect: f64,
+    diameter_limits: ViaBinaryComponentsDiameterLimits,
+    area_limits: ViaBinaryComponentsAreaLimits,
+    aspect_limits: ViaBinaryComponentsAspectLimits,
     distance: f64,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyList>)> {
+    let (dmin, dmax) = diameter_limits;
+    let (minarea, maxarea) = area_limits;
+    let (minaspect, maxaspect) = aspect_limits;
     let gray = normalized_gray(py, image)?;
     let cv = py.import("cv2")?;
     let mut foreground = cv
@@ -107,7 +111,7 @@ pub(super) fn via_binary_components<'py>(
         ));
     }
     ranked.sort_by(|a, b| b.3.total_cmp(&a.3));
-    let mut kept: Vec<(f64, f64, (i32, i32, i32, i32), f64, f64, f64)> = Vec::new();
+    let mut kept: Vec<BinaryComponent> = Vec::new();
     let d2 = distance.max(0.).powi(2);
     for row in ranked {
         if d2 > 0.

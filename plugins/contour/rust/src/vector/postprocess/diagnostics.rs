@@ -205,7 +205,6 @@ pub fn pp_needs_repair(
 }
 #[pyfunction]
 pub fn pp_patch_repair(
-    py: Python<'_>,
     existing: &Bound<'_, PyDict>,
     polygons: &Bound<'_, PyAny>,
     removed_ids: HashSet<i64>,
@@ -214,6 +213,7 @@ pub fn pp_patch_repair(
     settings: &Bound<'_, PyAny>,
     overlap: bool,
 ) -> PyResult<Py<PyDict>> {
+    let py = existing.py();
     let out = copy_reasons(py, existing, &removed_ids)?;
     // The previous implementation interleaves topology and size reasons for each changed ring.
     for p in objects(changed)? {

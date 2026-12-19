@@ -13,7 +13,7 @@ struct End {
 impl End {
     fn read(e: &Bound<'_, PyAny>) -> PyResult<Self> {
         let width = e.getattr("length")?.extract()?;
-        let (x, y): (f64, f64) = e.call_method1("point", (width / 2., 0))?.extract()?;
+        let (x, y): (f64, f64) = super::spatial::edge_point(e, width / 2., 0.)?;
         Ok(Self {
             width,
             ux: e.getattr("ux")?.extract()?,
@@ -78,7 +78,11 @@ impl End {
     ) -> PyResult<Bound<'py, PyAny>> {
         let mut points = vec![];
         for (t, n) in [(a, b), (c, b), (c, d), (a, d)] {
-            points.push(e.call_method1("point", ((t + 0.5) * self.width, n * self.width))?);
+            points.push(super::spatial::edge_point(
+                e,
+                (t + 0.5) * self.width,
+                n * self.width,
+            )?);
         }
         py.import("shapely")?.getattr("Polygon")?.call1((points,))
     }

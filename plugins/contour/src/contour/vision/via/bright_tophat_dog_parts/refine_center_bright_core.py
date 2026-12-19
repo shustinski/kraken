@@ -24,7 +24,10 @@ def _stage1_raw_candidates(
     max_area: float,
 ) -> list[_RawStage1]:
     return _native.bright_stage1(
-        gray_u8, tophat_u8, dog_u8, matched_u8, tophat_mask, dog_mask, matched_mask, via_mask, cfg, min_area, max_area
+        (gray_u8, tophat_u8, dog_u8, matched_u8),
+        (tophat_mask, dog_mask, matched_mask, via_mask),
+        cfg,
+        (min_area, max_area),
     )
 
 
@@ -53,7 +56,7 @@ def _raw_from_peak(
     max_area: float,
     pi_v: float,
 ) -> _RawStage1 | None:
-    return _native.bright_raw_peak(cx, cy, val, _response, label, cfg, min_area, max_area, pi_v)
+    return _native.bright_raw_peak((cx, cy, val), _response, label, cfg, (min_area, max_area), pi_v)
 
 
 def _contour_center_from_rect(

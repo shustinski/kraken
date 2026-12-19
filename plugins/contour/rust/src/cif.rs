@@ -1,3 +1,5 @@
+mod exchange;
+mod paint;
 mod parser;
 mod records;
 mod stitch;
@@ -5,6 +7,7 @@ mod topology;
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 type Point = (f64, f64);
+#[pyfunction(name = "cif_distance_squared")]
 fn distance(a: Point, b: Point) -> f64 {
     (a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1)
 }
@@ -17,6 +20,9 @@ fn dedupe(mut points: Vec<Point>) -> Vec<Point> {
 }
 #[pyfunction]
 fn cif_signed_area(points: Vec<Point>) -> f64 {
+    signed_area(&points)
+}
+fn signed_area(points: &[Point]) -> f64 {
     if points.is_empty() {
         return 0.;
     }
@@ -30,6 +36,9 @@ fn cif_signed_area(points: Vec<Point>) -> f64 {
 }
 #[pyfunction]
 fn cif_rightmost(points: Vec<Point>) -> PyResult<usize> {
+    rightmost(&points)
+}
+fn rightmost(points: &[Point]) -> PyResult<usize> {
     if points.is_empty() {
         return Err(PyValueError::new_err("max() arg is an empty sequence"));
     }
@@ -141,6 +150,15 @@ fn cif_slit_candidates(
     window: i64,
     best: Option<f64>,
 ) -> Vec<usize> {
+    slit_candidates(&ring, &order, hole, window, best)
+}
+fn slit_candidates(
+    ring: &[Point],
+    order: &[usize],
+    hole: Point,
+    window: i64,
+    best: Option<f64>,
+) -> Vec<usize> {
     let anchor = order.partition_point(|i| ring[*i].0 < hole.0);
     let window = window.max(1) as usize;
     let selected = &order[anchor.saturating_sub(window)..(anchor + window + 1).min(order.len())];
@@ -203,14 +221,14 @@ fn cif_line(points: Vec<Point>, is_box: bool, width: i64, height: i64) -> PyResu
     if converted.first() != converted.last() {
         converted.push(converted[0]);
     }
-    Ok(format!(
-        "P {};",
-        converted
-            .iter()
-            .map(|p| format!("{} {}", p.0, p.1))
-            .collect::<Vec<_>>()
-            .join(" ")
-    ))
+    use std::fmt::Write;
+    let mut line = String::with_capacity(2 + converted.len() * 10);
+    line.push('P');
+    for (x, y) in converted {
+        write!(&mut line, " {x} {y}").expect("writing to String cannot fail");
+    }
+    line.push(';');
+    Ok(line)
 }
 #[pyfunction]
 fn cif_rotated_box(
@@ -247,6 +265,10 @@ fn cif_rotated_box(
         .collect()
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(distance, m)?)?;
+    exchange::register(m)?;
+    m.add_function(wrap_pyfunction!(oriented, m)?)?;
+    paint::register(m)?;
     records::register(m)?;
     m.add_function(wrap_pyfunction!(cif_split_rings, m)?)?;
     m.add_function(wrap_pyfunction!(cif_trace_cycle, m)?)?;
@@ -280,7 +302,8 @@ use std::collections::{HashMap, HashSet};
 type Ring = Vec<Point>;
 type Detour = (f64, Point, Ring, usize, usize);
 type Detours = HashMap<i64, HashMap<usize, Vec<Detour>>>;
-fn point_key(p: Point) -> (u64, u64) {
+type VertexKey = (u64, u64);
+fn point_key(p: Point) -> VertexKey {
     (
         if p.0 == 0. { 0 } else { p.0.to_bits() },
         if p.1 == 0. { 0 } else { p.1.to_bits() },
@@ -290,19 +313,55 @@ fn duplicate(points: &[Point]) -> bool {
     let mut seen = HashSet::new();
     points.iter().any(|p| !seen.insert(point_key(*p)))
 }
-#[pyfunction]
-pub(crate) fn cif_split_rings(
-    py: Python<'_>,
-    points: Ring,
-    metrics: &Bound<'_, PyAny>,
-    collapse: &Bound<'_, PyAny>,
-) -> PyResult<(Ring, Vec<Ring>)> {
-    let open = dedupe(points);
-    if !duplicate(&open) {
-        return Ok((open, vec![]));
+pub(crate) fn recovered_outline(ring: Ring) -> Ring {
+    let cleaned = cif_spikes(ring.clone());
+    let collapsed = crate::geometry::ring_collapse(cleaned.clone(), true, 3);
+    if collapsed.len() >= 3 {
+        collapsed
+    } else if cleaned.len() >= 3 {
+        cleaned
+    } else {
+        ring
     }
+}
+
+#[pyfunction]
+pub(crate) fn cif_split_rings(py: Python<'_>, points: Ring) -> PyResult<(Ring, Vec<Ring>)> {
+    let mut outer = dedupe(points);
+    let mut holes = Vec::new();
+    // Do not recurse through a potentially unbounded number of nested slits.
+    while duplicate(&outer) {
+        py.check_signals()?;
+        let Some((hole, remainder)) = split_one(&outer) else {
+            break;
+        };
+        holes.push(hole);
+        outer = remainder;
+    }
+    // Match the collapse order of the recursive reader. Once stable,
+    // additional passes cannot change the same outline.
+    fn collapse(mut ring: Ring, passes: usize) -> Ring {
+        for _ in 0..passes {
+            let next = recovered_outline(ring.clone());
+            if next == ring {
+                break;
+            }
+            ring = next;
+        }
+        ring
+    }
+    let outer = collapse(outer, holes.len());
+    let holes = holes
+        .into_iter()
+        .enumerate()
+        .map(|(i, h)| collapse(h, i + 1))
+        .collect();
+    Ok((outer, holes))
+}
+
+fn split_one(open: &[Point]) -> Option<(Ring, Ring)> {
     let n = open.len();
-    let mut returns: HashMap<((u64, u64), (u64, u64)), Vec<usize>> = HashMap::new();
+    let mut returns: HashMap<(VertexKey, VertexKey), Vec<usize>> = HashMap::new();
     for i in 1..n.saturating_sub(1) {
         returns
             .entry((point_key(open[i]), point_key(open[i + 1])))
@@ -333,8 +392,8 @@ pub(crate) fn cif_split_rings(
                 if hole.len() < 3 || outer.len() < 3 {
                     continue;
                 }
-                let ha: f64 = metrics.call1((&hole,))?.get_item(0)?.extract()?;
-                let oa: f64 = metrics.call1((&outer,))?.get_item(0)?.extract()?;
+                let ha = signed_area(&hole).abs();
+                let oa = signed_area(&outer).abs();
                 if ha > oa {
                     std::mem::swap(&mut hole, &mut outer);
                 }
@@ -345,18 +404,9 @@ pub(crate) fn cif_split_rings(
             }
         }
     }
-    if let Some((_, hole, outer)) = best {
-        let (base, remaining) = cif_split_rings(py, outer, metrics, collapse)?;
-        let base = collapse.call1((base,))?.extract()?;
-        let mut holes = vec![];
-        for ring in std::iter::once(hole).chain(remaining) {
-            holes.push(collapse.call1((ring,))?.extract()?);
-        }
-        Ok((base, holes))
-    } else {
-        Ok((open, vec![]))
-    }
+    best.map(|(_, hole, outer)| (hole, outer))
 }
+
 fn trace(
     path: &mut Ring,
     points: &Ring,
@@ -422,43 +472,48 @@ fn cif_select_slit(
     hole: Ring,
     targets: Vec<(i64, Ring)>,
     parent: &Bound<'_, PyAny>,
-    boundary: &Bound<'_, PyAny>,
+    boundary: &CifBoundaryIndex,
     line_string: &Bound<'_, PyAny>,
     window: i64,
 ) -> PyResult<Option<Slit>> {
-    let anchor = cif_rightmost(hole.clone())?;
-    let mut order = vec![anchor];
-    order.extend((0..hole.len()).filter(|i| *i != anchor));
     let indexed: Vec<_> = targets
-        .into_iter()
-        .filter(|(_, ring)| ring.len() >= 3)
-        .map(|(key, ring)| {
-            let mut x: Vec<usize> = (0..ring.len()).collect();
-            x.sort_by(|a, b| ring[*a].0.total_cmp(&ring[*b].0));
-            (key, ring, x)
-        })
+        .iter()
+        .filter(|(_, r)| r.len() >= 3)
+        .map(|(key, ring)| indexed_ring(*key, ring))
         .collect();
+    select_slit(&hole, &indexed, parent, boundary, line_string, window)
+}
+
+type IndexedRing<'a> = (i64, &'a [Point], Vec<usize>);
+
+fn indexed_ring(key: i64, ring: &[Point]) -> IndexedRing<'_> {
+    let mut x: Vec<usize> = (0..ring.len()).collect();
+    x.sort_by(|a, b| ring[*a].0.total_cmp(&ring[*b].0));
+    (key, ring, x)
+}
+
+fn select_slit(
+    hole: &[Point],
+    indexed: &[IndexedRing<'_>],
+    parent: &Bound<'_, PyAny>,
+    boundary: &CifBoundaryIndex,
+    line_string: &Bound<'_, PyAny>,
+    window: i64,
+) -> PyResult<Option<Slit>> {
+    let anchor = rightmost(hole)?;
+    let order = std::iter::once(anchor).chain((0..hole.len()).filter(|i| *i != anchor));
     let mut best: Option<(f64, Slit)> = None;
     for hi in order {
         let hp = hole[hi];
-        for (key, ring, x) in &indexed {
-            let ranked = cif_slit_candidates(
-                ring.clone(),
-                x.clone(),
-                hp,
-                window,
-                best.as_ref().map(|b| b.0),
-            );
+        for (key, ring, x) in indexed {
+            let ranked = slit_candidates(ring, x, hp, window, best.as_ref().map(|b| b.0));
             for i in ranked {
                 let target = ring[i];
                 let dist = distance(hp, target);
                 if best.as_ref().is_some_and(|b| dist >= b.0) {
                     break;
                 }
-                if boundary
-                    .call_method1("crosses", (hp, target))?
-                    .is_truthy()?
-                {
+                if boundary.crosses(hp, target)? {
                     continue;
                 }
                 let line = line_string.call1((vec![target, hp],))?;
@@ -473,9 +528,10 @@ fn cif_select_slit(
     Ok(best.map(|b| b.1))
 }
 
+#[pyfunction]
 fn oriented(points: Ring, positive: bool) -> Ring {
     let mut ring = dedupe(points);
-    if ring.len() >= 3 && (cif_signed_area(ring.clone()) > 0.) != positive {
+    if ring.len() >= 3 && (signed_area(&ring) > 0.) != positive {
         ring.reverse();
     }
     ring
@@ -486,7 +542,7 @@ fn cif_encode_holes(
     points: Ring,
     parent_id: i64,
     holes: Vec<(i64, Ring)>,
-    select: &Bound<'_, PyAny>,
+    window: i64,
     note_phase: &Bound<'_, PyAny>,
     note_target: &Bound<'_, PyAny>,
 ) -> PyResult<Ring> {
@@ -502,12 +558,13 @@ fn cif_encode_holes(
         .map(|(id, points)| (id, oriented(points, false)))
         .filter(|(_, p)| p.len() >= 3)
         .collect();
+    let max_x = |ring: &Ring| ring.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
     holes.sort_by(|a, b| {
-        let ax = a.1[cif_rightmost(a.1.clone()).unwrap()].0;
-        let bx = b.1[cif_rightmost(b.1.clone()).unwrap()].0;
-        bx.partial_cmp(&ax).unwrap_or(std::cmp::Ordering::Equal)
+        max_x(&b.1)
+            .partial_cmp(&max_x(&a.1))
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
-    let encoded: Vec<Ring> = holes.iter().map(|h| h.1.clone()).collect();
+    let (ids, encoded): (Vec<_>, Vec<_>) = holes.into_iter().unzip();
     let shapely = py.import("shapely")?;
     let geometry = py.import("shapely.geometry")?;
     let kwargs = PyDict::new(py);
@@ -517,17 +574,13 @@ fn cif_encode_holes(
         .call((&outer,), Some(&kwargs))?,))?;
     shapely.getattr("prepare")?.call1((&solid,))?;
     let mut detours: Detours = HashMap::new();
-    let mut linked = Vec::new();
-    for (i, (id, ring)) in holes.iter().enumerate() {
+    let boundary = CifBoundaryIndex::new(&solid)?;
+    let line_string = geometry.getattr("LineString")?;
+    let mut indexed = vec![indexed_ring(-1, &outer)];
+    for (i, ring) in encoded.iter().enumerate() {
+        let id = ids[i];
         let slit_start = timer.call0()?;
-        let linked_rings: Vec<_> = linked
-            .iter()
-            .map(|idx: &usize| (*idx, encoded[*idx].clone()))
-            .collect();
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("outer", &outer)?;
-        kwargs.set_item("linked_hole_rings", linked_rings)?;
-        let selected: Option<Slit> = select.call((ring, &solid), Some(&kwargs))?.extract()?;
+        let selected = select_slit(ring, &indexed, &solid, &boundary, &line_string, window)?;
         note_phase.call1(("cif_hole_vertex_slit_search", slit_start))?;
         let (key, anchor, insert, vertex, slit) = selected.ok_or_else(|| {
             PyValueError::new_err(format!(
@@ -551,7 +604,7 @@ fn cif_encode_holes(
             .entry(edge)
             .or_default()
             .push((parameter, anchor, slit, i, vertex));
-        linked.push(i);
+        indexed.push(indexed_ring(i as i64, ring));
     }
     let mut path = vec![outer[0]];
     let mut canonical = None;

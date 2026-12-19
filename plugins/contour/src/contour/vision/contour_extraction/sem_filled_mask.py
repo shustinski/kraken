@@ -17,7 +17,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-import cv2
 import numpy as np
 
 from contour._native import backend
@@ -80,11 +79,7 @@ def _sauvola_bin(gray: np.ndarray, window: int, k: float, dark_foreground: bool)
 
 
 def _adaptive(gray: np.ndarray, method: int, block: int, c: int, invert: bool) -> np.ndarray:
-    b = _odd(block)
-    raw = cv2.adaptiveThreshold(gray, 255, method, cv2.THRESH_BINARY, b, c)
-    if invert:
-        raw = cv2.bitwise_not(raw)
-    return raw
+    return backend.sem_adaptive(gray, method, block, c, invert)
 
 
 def _canny_closed_fill(gray: np.ndarray, dark_fg: bool) -> np.ndarray:

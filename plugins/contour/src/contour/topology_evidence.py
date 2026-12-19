@@ -13,7 +13,9 @@ from math import isfinite
 from typing import Literal
 
 import numpy as np
-from shapely import Geometry, LineString, Polygon, STRtree
+from shapely import Geometry, LineString, Polygon
+
+from contour._native import backend
 
 type Layers = Mapping[str, Mapping[int, Polygon]]
 type XY = tuple[float, float]
@@ -59,8 +61,6 @@ class MaskObservation:
             raise ValueError("validity must be a boolean mask on the foreground grid")
 
     def occupancy(self, patch: Polygon) -> float | None:
-        from contour._native import backend
-
         return backend.mask_occupancy(self, patch)
 
 
@@ -75,30 +75,22 @@ class ReferenceDifference:
 
     @property
     def xy(self) -> XY:
-        point = self.patch.representative_point()
-        return (point.x, point.y)
+        return backend.representative_xy(self.patch)
 
 
 class _IndexedLayers:
     def __init__(self, layers: Layers):
         self.layers = layers
-        self.ids = {layer: tuple(shapes) for layer, shapes in layers.items()}
-        self.trees = {layer: STRtree(list(shapes.values())) for layer, shapes in layers.items()}
+        self.ids, self.trees = backend.evidence_indices(layers)
 
     def hits(self, layer: str, clip: Geometry) -> tuple[int, ...]:
-        from contour._native import backend
-
         return backend.indexed_hits(self, layer, clip)
 
     def crop(self, layer: str, clip: Geometry) -> Geometry:
-        from contour._native import backend
-
         return backend.indexed_crop(self, layer, clip)
 
 
 def _parts(shape: Geometry) -> Iterable[Polygon]:
-    from contour._native import backend
-
     yield from backend.topology_parts(shape)
 
 
@@ -107,14 +99,10 @@ _WANTS_ABSENT = {"extra_metal", "narrow_bridge", "point_touch", "extra_via"}
 
 
 def _context_iou(current: Mapping[str, Geometry], other: Mapping[str, Geometry], mask: Polygon | None) -> float | None:
-    from contour._native import backend
-
     return backend.context_iou(current, other, mask)
 
 
 def _match(name, source_type, fill, context_iou, wants_present, orientation=None):
-    from contour._native import backend
-
     return backend.evidence_match(name, source_type, fill, context_iou, wants_present, orientation)
 
 
@@ -145,7 +133,7 @@ class TopologyEvidence:
         )
         self._masks = [s for s in observations if isinstance(s, MaskObservation)]
         self._cells = tuple(cells)
-        self._cell_tree = STRtree([c.bounds for c in cells])
+        self._cell_tree = backend.cell_tree(self._cells)
         self._pattern_groups: dict[str, tuple[PatternGroup, ...]] = {}
         self._pins = tuple(pins)
         self._radius = context_radius
@@ -153,42 +141,28 @@ class TopologyEvidence:
     def reference_differences(
         self, *, cancelled: Callable[[], bool] | None = None, exemplar_layers: Layers | None = None
     ) -> Iterable[ReferenceDifference]:
-        from contour._native import backend
-
         yield from backend.reference_differences_iter(self, cancelled, exemplar_layers)
 
     def peer_differences(
         self, *, cancelled: Callable[[], bool] | None = None, exemplar_layers: Layers | None = None
     ) -> Iterable[ReferenceDifference]:
-        from contour._native import backend
-
         yield from backend.peer_differences_iter(self, cancelled, exemplar_layers)
 
     def assess(self, kind: str, layer: str, patch: Polygon, *, cancelled: Callable[[], bool] | None = None) -> dict:
-        from contour._native import backend
-
         return backend.evidence_assess(self, kind, layer, patch, cancelled)
 
     def _groups(self, template, cancelled):
-        from contour._native import backend
-
         return backend.evidence_groups(self, template, cancelled)
 
     def _cell_matches(self, layer, patch, wants_present, window, cancelled):
-        from contour._native import backend
-
         yield from backend.cell_matches(self, layer, patch, wants_present, window, cancelled)
 
 
 def _rotations():
-    from contour._native import backend
-
     yield from backend.evidence_rotations()
 
 
 def _orientations(source: Polygon, target: Polygon):
-    from contour._native import backend
-
     yield from backend.orientations(source, target)
 
 
@@ -198,8 +172,6 @@ def _check_cancelled(cancelled: Callable[[], bool] | None):
 
 
 def _anchor_key(layer: str, shape: Geometry):
-    from contour._native import backend
-
     return backend.evidence_anchor_key(layer, shape)
 
 
@@ -212,14 +184,10 @@ def find_cell_instances(
     exemplar_layers: Layers | None = None,
     covered: Callable[[Polygon], bool] | None = None,
 ) -> list[CellInstance]:
-    from contour._native import backend
-
     return backend.find_cell_instances(layers, exemplar, limit, cancelled, exemplar_layers, covered)
 
 
 def transfer_pins(exemplar: CellInstance, peer: CellInstance, pins: Iterable[FunctionPin]) -> tuple[FunctionPin, ...]:
-    from contour._native import backend
-
     return backend.transfer_pins(exemplar, peer, pins)
 
 
@@ -240,6 +208,4 @@ def systematic_seam_offsets(
     distance: float,
     tolerance: float,
 ) -> list[dict]:
-    from contour._native import backend
-
     return backend.seam_offsets(shifts, seams, distance, tolerance)

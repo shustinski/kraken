@@ -1,9 +1,10 @@
 """pipeline_mixin: editor image region selected."""
+
 from __future__ import annotations
+
 from contour.widget_parts._imports import (
     blurred_via_preset_payload,
     built_in_via_presets,
-    cv2,
     noisy_traces_via_preset_payload,
     np,
 )
@@ -46,20 +47,16 @@ class EditorImageRegionSelectedMixin:
             self._on_extraction_settings_changed()
 
     def _normalize_via_template_images(self, payload: list[object]) -> list[np.ndarray]:
+        from contour._native.backend import via_template_image
+
         templates: list[np.ndarray] = []
         for item in payload:
             try:
-                image: np.ndarray = np.asarray(item, dtype=np.uint8)
-            except (TypeError, ValueError):
+                image = via_template_image(item)
+            except TypeError, ValueError:
                 continue
-            if image.ndim == 3:
-                if image.shape[2] >= 3:
-                    image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-                else:
-                    image = image[:, :, 0]
-            if image.ndim != 2 or image.shape[0] < 2 or image.shape[1] < 2:
-                continue
-            templates.append(image.copy())
+            if image is not None:
+                templates.append(image)
         return templates
 
     def _on_editor_image_region_selected(self, x_coord: float, y_coord: float, width: float, height: float) -> None:
@@ -68,25 +65,15 @@ class EditorImageRegionSelectedMixin:
         image = self._workspace.current_display_image()
         if image is None:
             return
-        data = np.asarray(image)
-        if data.size == 0:
+        from contour._native.backend import via_template_crop
+
+        template = via_template_crop(image, (x_coord, y_coord, width, height))
+        if template is None:
             return
-        left = max(0, int(np.floor(x_coord)))
-        top = max(0, int(np.floor(y_coord)))
-        right = min(data.shape[1], int(np.ceil(x_coord + width)))
-        bottom = min(data.shape[0], int(np.ceil(y_coord + height)))
-        if right - left < 2 or bottom - top < 2:
-            return
-        template = data[top:bottom, left:right].copy()
-        if template.ndim == 3:
-            if template.shape[2] >= 3:
-                template = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
-            else:
-                template = template[:, :, 0]
         self._ensure_via_template_metadata()
         similarity = self._via_template_min_scores[-1] if self._via_template_min_scores else 0.6
         diameter = self._via_template_diameters[-1] if self._via_template_diameters else 8
-        self._via_template_images.append(template.astype(np.uint8, copy=False))
+        self._via_template_images.append(template)
         self._via_template_min_scores.append(float(similarity))
         self._via_template_diameters.append(max(1, int(diameter)))
         self._refresh_via_template_list()
@@ -97,8 +84,8 @@ class EditorImageRegionSelectedMixin:
                 "Добавлен шаблон контакта {width}x{height}. Всего шаблонов: {count}."
                 if self._ui_language == "ru"
                 else "Added contact template {width}x{height}. Total templates: {count}.",
-                width=right - left,
-                height=bottom - top,
+                width=template.shape[1],
+                height=template.shape[0],
                 count=len(self._via_template_images),
             )
         )
@@ -135,11 +122,7 @@ class EditorImageRegionSelectedMixin:
 
     def _load_user_via_presets(self) -> dict[str, dict[str, object]]:
         return {
-            name: {
-                str(key): value
-                for key, value in payload.items()
-                if str(key).startswith("heuristic_")
-            }
+            name: {str(key): value for key, value in payload.items() if str(key).startswith("heuristic_")}
             for name, payload in self._via_preset_settings_store.load().items()
         }
 
@@ -161,8 +144,4 @@ class EditorImageRegionSelectedMixin:
 
     def _current_via_preset_payload(self) -> dict[str, object]:
         payload = self._current_contour_settings().to_dict()
-        return {
-            key: value
-            for key, value in payload.items()
-            if key.startswith("heuristic_")
-        }
+        return {key: value for key, value in payload.items() if key.startswith("heuristic_")}

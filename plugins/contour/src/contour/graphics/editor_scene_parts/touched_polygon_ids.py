@@ -1,5 +1,8 @@
 """editor_scene: touched polygon ids."""
+
 from __future__ import annotations
+
+from contour._native import backend as _native
 from contour.domain import PolygonData, compute_polygon_metrics, integer_points
 from contour.graphics.brush_vector import (
     QUAD_SEGS_BRUSH_DEFAULT,
@@ -25,7 +28,7 @@ class TouchedPolygonIdsMixin:
         touched_ids: set[int] = set()
         try:
             tool_shape = tool_geometry(points, thickness, quad_segs=QUAD_SEGS_BRUSH_DEFAULT)
-            buffered_tool = tool_shape.buffer(1e-7)
+            buffered_tool = _native.clipboard_buffered(tool_shape)
         except Exception:
             return touched_ids
 
@@ -33,7 +36,6 @@ class TouchedPolygonIdsMixin:
             return touched_ids
 
         for polygon_id in candidate_ids:
-
             polygon = self._polygons.get(polygon_id)
 
             if polygon is None or not _bboxes_intersect(shape_bbox, polygon.bbox):
@@ -41,9 +43,8 @@ class TouchedPolygonIdsMixin:
             polygon_region = polygon_footprint_geom(polygon.points)
 
             if polygon_region.is_empty:
-
                 continue
-            if polygon_region.intersects(buffered_tool):
+            if _native.clipboard_intersects(polygon_region, buffered_tool):
                 touched_ids.add(polygon_id)
         return touched_ids
 

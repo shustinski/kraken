@@ -1,3 +1,11 @@
+type StitchedWindow<'py> = ((i64, i64), (i64, i64), Bound<'py, PyAny>);
+type StitchedDelta<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PySet>,
+    Bound<'py, PyDict>,
+);
 use pyo3::{
     prelude::*,
     types::{PyDict, PyList, PySet, PySlice, PyTuple},
@@ -275,6 +283,7 @@ fn stitched_raster_result<'py>(
     .call_method1("astype", (np.getattr("uint8")?,))
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(stitched_removed_manifest, m)?)?;
     m.add_function(wrap_pyfunction!(stitched_validate_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(stitched_window, m)?)?;
     m.add_function(wrap_pyfunction!(stitched_clip_families, m)?)?;
@@ -322,7 +331,7 @@ fn stitched_window<'py>(
     active: &Bound<'py, PyAny>,
     neighbor: Option<&Bound<'py, PyAny>>,
     window_size: i64,
-) -> PyResult<((i64, i64), (i64, i64), Bound<'py, PyAny>)> {
+) -> PyResult<StitchedWindow<'py>> {
     let active_shape = poses
         .get_item(active)?
         .ok_or_else(|| {
@@ -492,13 +501,7 @@ fn stitched_delta<'py>(
     baseline_vias: &Bound<'py, PyDict>,
     origin: (i64, i64),
     sources: &Bound<'py, PyAny>,
-) -> PyResult<(
-    Bound<'py, PyAny>,
-    Bound<'py, PyAny>,
-    Bound<'py, PyAny>,
-    Bound<'py, PySet>,
-    Bound<'py, PyDict>,
-)> {
+) -> PyResult<StitchedDelta<'py>> {
     let shapely = py.import("shapely")?;
     let affinity = py.import("shapely.affinity")?;
     let edited = shapely.call_method1("union_all", (stitched_families(py, polygons)?.values(),))?;
@@ -600,4 +603,27 @@ fn stitched_via_pieces<'py>(
         }
     }
     Ok((pieces, keys))
+}
+#[pyfunction]
+fn stitched_removed_manifest<'py>(
+    baseline: &Bound<'py, PyDict>,
+    removed: &Bound<'py, PyAny>,
+    origin: (i64, i64),
+) -> PyResult<Bound<'py, PyDict>> {
+    let py = baseline.py();
+    let affinity = py.import("shapely.affinity")?;
+    let geometry = py.import("shapely.geometry")?;
+    let kw = PyDict::new(py);
+    kw.set_item("xoff", origin.0)?;
+    kw.set_item("yoff", origin.1)?;
+    let result = PyDict::new(py);
+    for key in removed.try_iter()? {
+        let key = key?;
+        let shape = baseline
+            .get_item(&key)?
+            .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(key.to_string()))?;
+        let moved = affinity.call_method("translate", (shape,), Some(&kw))?;
+        result.set_item(key.str()?, geometry.call_method1("mapping", (moved,))?)?;
+    }
+    Ok(result)
 }

@@ -118,39 +118,7 @@ def _build_modern_via_vectorization_mask(
             prepared = prepare_bright_via_candidates(gray, bright_config)
             _bounded_cache_set(heavy_key, prepared)
         bright = score_bright_via_candidates(prepared, bright_config)
-        accepted = [
-            ViaDetection(
-                x=float(det.center[0]),
-                y=float(det.center[1]),
-                bbox=det.bbox,
-                score=float(det.final_score),
-                diameter_estimate=float((det.bbox[2] + det.bbox[3]) * 0.5),
-                contrast=float(det.brightness_score),
-                prominence=float(det.tophat_response + det.dog_response) * 0.5,
-                compactness=float(det.circularity),
-                aspect=float(det.aspect),
-                polarity_hypothesis="bright",
-                reject_reason=det.hard_reason or None,
-            )
-            for det in bright.detections
-        ]
-        rejected = [
-            ViaDetection(
-                x=float(det.center[0]),
-                y=float(det.center[1]),
-                bbox=det.bbox,
-                score=float(det.final_score),
-                diameter_estimate=float((det.bbox[2] + det.bbox[3]) * 0.5),
-                contrast=float(det.brightness_score),
-                prominence=float(det.tophat_response + det.dog_response) * 0.5,
-                compactness=float(det.circularity),
-                aspect=float(det.aspect),
-                polarity_hypothesis="bright",
-                reject_reason=det.hard_reason or det.status,
-            )
-            for det in bright.candidates
-            if det not in bright.detections
-        ]
+        accepted, rejected = backend.bright_records(bright, ViaDetection)
         result = DetectionResult(
             method=VIA_SEARCH_MODE_BRIGHT_TOPHAT_DOG,
             accepted=accepted,
@@ -161,50 +129,4 @@ def _build_modern_via_vectorization_mask(
     else:
         result = detect_vias_heuristic(gray, heuristic_config_from_settings(settings))
     mask = backend.raster_detections(gray.shape[:2], result.accepted)
-    debug_candidates = []
-    idx = 0
-    for det in result.accepted:
-        debug_candidates.append(
-            ContourDebugCandidate(
-                contour_index=idx,
-                bbox=det.bbox,
-                area=float(det.bbox[2] * det.bbox[3]),
-                perimeter=float(2.0 * (det.bbox[2] + det.bbox[3])),
-                roundness=float(det.compactness * 100.0),
-                accepted=True,
-                reason=f"accepted:{mode}",
-                source=mode,
-                score=float(det.score),
-                template_index=getattr(det, "template_index", None),
-                metrics=dict(getattr(det, "features", {}) or {}),
-            )
-        )
-        idx += 1
-    for det in result.below_threshold:
-        debug_candidates.append(
-            ContourDebugCandidate(
-                contour_index=idx,
-                bbox=det.bbox,
-                area=0.0,
-                accepted=False,
-                reason="below_threshold",
-                source=mode,
-                score=float(det.score),
-            )
-        )
-        idx += 1
-    for det in result.rejected:
-        st = str(det.reject_reason or "hard_reject")
-        debug_candidates.append(
-            ContourDebugCandidate(
-                contour_index=idx,
-                bbox=det.bbox,
-                area=0.0,
-                accepted=False,
-                reason=f"rejected:{st}",
-                source=mode,
-                score=float(getattr(det, "score", 0.0)),
-            )
-        )
-        idx += 1
-    return mask, debug_candidates
+    return mask, backend.detection_rows(result, mode, ContourDebugCandidate)

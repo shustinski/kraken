@@ -139,7 +139,7 @@ pub fn boundary_run(
     let labels = graph::boundary_labels(py, &regions, &edges, &label_config)?.into_bound(py);
     let metal = network::boundary_rasterize(py, &ids, &labels)?.into_bound(py);
     let debug = network::boundary_debug(
-        py, &features, &network, &ids, &labels, &metal, &cores, &substrate,
+        &features, &network, &ids, &labels, &metal, &cores, &substrate,
     )?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("barrier_network", network)?;

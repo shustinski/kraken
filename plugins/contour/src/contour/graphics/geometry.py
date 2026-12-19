@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import math
-from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from math import atan2, cos, hypot, pi, sin
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF
@@ -23,53 +20,23 @@ from ..domain.polygon_ring import (
 
 
 def _distance_to_segment(point: tuple[float, float], start: tuple[float, float], end: tuple[float, float]) -> float:
-    px, py = point
-    x1, y1 = start
-    x2, y2 = end
-    dx = x2 - x1
-    dy = y2 - y1
-    if dx == 0 and dy == 0:
-        return hypot(px - x1, py - y1)
-    t_value = ((px - x1) * dx + (py - y1) * dy) / float(dx * dx + dy * dy)
-    t_value = max(0.0, min(1.0, t_value))
-    proj_x = x1 + t_value * dx
-    proj_y = y1 + t_value * dy
-    return hypot(px - proj_x, py - proj_y)
+    return _native.clipboard_distance(point, start, end)
 
 
 def _points_different(first: tuple[float, float], second: tuple[float, float]) -> bool:
-    return hypot(first[0] - second[0], first[1] - second[1]) > 1e-6
+    return _native.clipboard_points_different([first], [second])
 
 
 def _polygon_points_different(first: list[tuple[float, float]], second: list[tuple[float, float]]) -> bool:
-    if len(first) != len(second):
-        return True
-    return any(_points_different(p0, p1) for p0, p1 in zip(first, second, strict=False))
+    return _native.clipboard_points_different(first, second)
 
 
 def _polygon_data_rect(polygon: PolygonData) -> QRectF:
-    if polygon.points:
-        x_values = [point[0] for point in polygon.points]
-        y_values = [point[1] for point in polygon.points]
-        return QRectF(
-            min(x_values),
-            min(y_values),
-            max(x_values) - min(x_values),
-            max(y_values) - min(y_values),
-        ).normalized()
-    x_coord, y_coord, width, height = polygon.bbox
-    return QRectF(float(x_coord), float(y_coord), float(width), float(height)).normalized()
+    return QRectF(*_native.clipboard_points_rect(polygon.points, polygon.bbox)).normalized()
 
 
 def _polygons_center(polygons: list[PolygonData]) -> QPointF:
-    if not polygons:
-        return QPointF(0.0, 0.0)
-    boxes = [polygon.bbox for polygon in polygons]
-    x_min = min(box[0] for box in boxes)
-    y_min = min(box[1] for box in boxes)
-    x_max = max(box[0] + box[2] for box in boxes)
-    y_max = max(box[1] + box[3] for box in boxes)
-    return QPointF((x_min + x_max) / 2.0, (y_min + y_max) / 2.0)
+    return QPointF(*_native.clipboard_center([polygon.bbox for polygon in polygons]))
 
 
 def _path_for_polygon(polygon: PolygonData) -> QPainterPath:
@@ -77,11 +44,7 @@ def _path_for_polygon(polygon: PolygonData) -> QPainterPath:
     if not polygon.points:
         return path
     if polygon.shape_hint == "box" or polygon.category == "via":
-        x_values = [point[0] for point in polygon.points]
-        y_values = [point[1] for point in polygon.points]
-        path.addEllipse(
-            QRectF(min(x_values), min(y_values), max(x_values) - min(x_values), max(y_values) - min(y_values))
-        )
+        path.addEllipse(_polygon_data_rect(polygon))
         return path
     path.moveTo(polygon.points[0][0], polygon.points[0][1])
     for x_coord, y_coord in polygon.points[1:]:
@@ -111,15 +74,7 @@ def _bbox_distance_squared(
     first: tuple[int, int, int, int],
     second: tuple[int, int, int, int],
 ) -> float:
-    first_left, first_top, first_width, first_height = first
-    second_left, second_top, second_width, second_height = second
-    first_right = first_left + first_width
-    first_bottom = first_top + first_height
-    second_right = second_left + second_width
-    second_bottom = second_top + second_height
-    dx = max(float(first_left - second_right), float(second_left - first_right), 0.0)
-    dy = max(float(first_top - second_bottom), float(second_top - first_bottom), 0.0)
-    return dx * dx + dy * dy
+    return _native.clipboard_bbox_distance(first, second)
 
 
 def _color_distance_squared(first: str, second: str) -> int:
@@ -135,93 +90,20 @@ def _color_distance_squared(first: str, second: str) -> int:
     )
 
 
-_PALETTE_RGB_DISTANCES: dict[tuple[str, str], int] = {
-    (first, second): _color_distance_squared(first, second)
-    for first in _CONTRAST_OBJECT_PALETTE
-    for second in _CONTRAST_OBJECT_PALETTE
-}
-_PALETTE_INDICES = {color: index for index, color in enumerate(_CONTRAST_OBJECT_PALETTE)}
-
-
 def _grid_cells_for_bbox(
     bbox: tuple[int, int, int, int],
     cell_size: float,
     *,
     margin: float = 0.0,
 ) -> Iterator[tuple[int, int]]:
-    left, top, width, height = bbox
-    right = float(left) + float(width)
-    bottom = float(top) + float(height)
-    x0 = math.floor((float(left) - margin) / cell_size)
-    x1 = math.floor((right + margin) / cell_size)
-    y0 = math.floor((float(top) - margin) / cell_size)
-    y1 = math.floor((bottom + margin) / cell_size)
-    for cx in range(x0, x1 + 1):
-        for cy in range(y0, y1 + 1):
-            yield cx, cy
+    yield from _native.clipboard_grid(bbox, cell_size, margin)
 
 
 def _contrasting_object_colors(
     polygons: Iterable[PolygonData],
     frame_size: tuple[float, float],
 ) -> dict[int, str]:
-    """Assign deterministic colors that contrast between nearby conductors."""
-
-    polygon_list = list(polygons)
-    conductors = {
-        polygon.id: polygon
-        for polygon in polygon_list
-        if not polygon.is_hole and str(polygon.category or "") == "conductor"
-    }
-    if not conductors:
-        return {}
-
-    frame_width, frame_height = frame_size
-    proximity = max(12.0, min(64.0, hypot(float(frame_width), float(frame_height)) * 0.01))
-    proximity_squared = proximity * proximity
-    neighbors: dict[int, set[int]] = {polygon_id: set() for polygon_id in conductors}
-    cell_size = proximity
-    grid: dict[tuple[int, int], list[int]] = defaultdict(list)
-    for polygon_id, polygon in conductors.items():
-        for cell in _grid_cells_for_bbox(polygon.bbox, cell_size, margin=proximity):
-            grid[cell].append(polygon_id)
-    for polygon_id, polygon in conductors.items():
-        candidate_ids: set[int] = set()
-        for cell in _grid_cells_for_bbox(polygon.bbox, cell_size, margin=proximity):
-            candidate_ids.update(grid[cell])
-        for other_id in candidate_ids:
-            if other_id == polygon_id:
-                continue
-            if _bbox_distance_squared(polygon.bbox, conductors[other_id].bbox) > proximity_squared:
-                continue
-            neighbors[polygon_id].add(other_id)
-            neighbors[other_id].add(polygon_id)
-
-    palette_rgb_distances = _PALETTE_RGB_DISTANCES
-    palette_indices = _PALETTE_INDICES
-    root_colors: dict[int, str] = {}
-    coloring_order = sorted(conductors, key=lambda polygon_id: (-len(neighbors[polygon_id]), polygon_id))
-    for polygon_id in coloring_order:
-        neighbor_colors = [
-            root_colors[neighbor_id] for neighbor_id in neighbors[polygon_id] if neighbor_id in root_colors
-        ]
-        preferred_index = (int(polygon_id) * 7) % len(_CONTRAST_OBJECT_PALETTE)
-        if not neighbor_colors:
-            root_colors[polygon_id] = _CONTRAST_OBJECT_PALETTE[preferred_index]
-            continue
-        root_colors[polygon_id] = max(
-            _CONTRAST_OBJECT_PALETTE,
-            key=lambda color: (
-                min(palette_rgb_distances[color, neighbor_color] for neighbor_color in neighbor_colors),
-                -((palette_indices[color] - preferred_index) % len(_CONTRAST_OBJECT_PALETTE)),
-            ),
-        )
-
-    result = dict(root_colors)
-    for polygon in polygon_list:
-        if polygon.is_hole and polygon.parent_id in root_colors:
-            result[polygon.id] = root_colors[polygon.parent_id]
-    return result
+    return _native.clipboard_colors(list(polygons), frame_size, list(_CONTRAST_OBJECT_PALETTE))
 
 
 def _stable_layer_color(layer_index: int) -> str:
@@ -232,40 +114,15 @@ def _stable_layer_color(layer_index: int) -> str:
 
 
 def _snap_to_45(start: QPointF, target: QPointF) -> QPointF:
-    dx = target.x() - start.x()
-    dy = target.y() - start.y()
-    if abs(dx) < 1e-6 and abs(dy) < 1e-6:
-        return QPointF(target)
-    angle = atan2(dy, dx)
-    snapped_angle = round(angle / (pi / 4.0)) * (pi / 4.0)
-    distance = hypot(dx, dy)
-    return QPointF(start.x() + cos(snapped_angle) * distance, start.y() + sin(snapped_angle) * distance)
+    return QPointF(*_native.clipboard_snap((start.x(), start.y()), (target.x(), target.y())))
 
 
 def _centered_rect(center: QPointF, width: float, height: float) -> QRectF:
-    safe_width = max(1.0, float(width))
-    safe_height = max(1.0, float(height))
-    return QRectF(
-        center.x() - safe_width / 2.0,
-        center.y() - safe_height / 2.0,
-        safe_width,
-        safe_height,
-    )
+    return QRectF(*_native.clipboard_centered((center.x(), center.y()), width, height))
 
 
 def _measurement_label_position(start: QPointF, end: QPointF) -> QPointF:
-    dx = end.x() - start.x()
-    dy = end.y() - start.y()
-    midpoint = QPointF((start.x() + end.x()) / 2.0, (start.y() + end.y()) / 2.0)
-    distance = hypot(dx, dy)
-    if distance < 1e-6:
-        return QPointF(midpoint.x() + 6.0, midpoint.y() - 16.0)
-    normal_x = -dy / distance
-    normal_y = dx / distance
-    if normal_y > 0:
-        normal_x *= -1.0
-        normal_y *= -1.0
-    return QPointF(midpoint.x() + normal_x * 14.0, midpoint.y() + normal_y * 14.0)
+    return QPointF(*_native.clipboard_label((start.x(), start.y()), (end.x(), end.y())))
 
 
 def _bbox_from_points(points: list[tuple[float, float]], padding: int = 0) -> tuple[int, int, int, int]:
@@ -281,8 +138,7 @@ def _bboxes_intersect(first: tuple[int, int, int, int], second: tuple[int, int, 
 
 
 def _polygon_reference_point(polygon: PolygonData) -> tuple[float, float]:
-    x_coord, y_coord, width, height = polygon.bbox
-    return float(x_coord) + float(width) / 2.0, float(y_coord) + float(height) / 2.0
+    return _native.clipboard_center([polygon.bbox])
 
 
 def _polygon_contains_point(polygon: PolygonData, point: tuple[float, float]) -> bool:
@@ -290,15 +146,7 @@ def _polygon_contains_point(polygon: PolygonData, point: tuple[float, float]) ->
 
 
 def _smallest_containing_polygon(polygon: PolygonData, candidates: list[PolygonData]) -> PolygonData | None:
-    point = _polygon_reference_point(polygon)
-    containing = [
-        candidate
-        for candidate in candidates
-        if candidate.id != polygon.id and _polygon_contains_point(candidate, point)
-    ]
-    if not containing:
-        return None
-    return min(containing, key=lambda candidate: candidate.area)
+    return _native.clipboard_smallest(polygon, candidates)
 
 
 def resolve_hover_polygon_id(
@@ -327,15 +175,9 @@ def resolve_conductor_hover_target_id(
 
 
 def _clip_bbox_to_scene(bbox: tuple[int, int, int, int], scene_rect: QRectF) -> tuple[int, int, int, int]:
-    scene_left = int(np.floor(scene_rect.left()))
-    scene_top = int(np.floor(scene_rect.top()))
-    scene_right = int(np.ceil(scene_rect.right()))
-    scene_bottom = int(np.ceil(scene_rect.bottom()))
-    x_coord = max(scene_left, bbox[0])
-    y_coord = max(scene_top, bbox[1])
-    right = min(scene_right, bbox[0] + bbox[2])
-    bottom = min(scene_bottom, bbox[1] + bbox[3])
-    return x_coord, y_coord, max(1, right - x_coord), max(1, bottom - y_coord)
+    return _native.clipboard_clip_bbox(
+        bbox, (scene_rect.left(), scene_rect.top(), scene_rect.right(), scene_rect.bottom())
+    )
 
 
 def _fill_polygon_on_mask(

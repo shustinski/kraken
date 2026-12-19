@@ -26,5 +26,5 @@ def _segment_candidate(
     from contour._native.backend import via_segment_candidate
 
     return via_segment_candidate(
-        patch, int(pcx), int(pcy), int(diameter), offset, str(hypothesis), config, enforce_rejections
+        patch, (int(pcx), int(pcy)), (int(diameter), offset), str(hypothesis), config, enforce_rejections
     )

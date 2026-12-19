@@ -22,7 +22,7 @@ def _verify_peak(
     bright: bool,
     isolation: _IsolationContext,
 ) -> _ViaCandidate | None:
-    return _native.legacy_verify(gray, gradient, blob_response, ring_response, cx, cy, radii, bright, isolation)
+    return _native.legacy_verify((gray, gradient, blob_response, ring_response), (cx, cy), radii, bright, isolation)
 
 
 if TYPE_CHECKING:

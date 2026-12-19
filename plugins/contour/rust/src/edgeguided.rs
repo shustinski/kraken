@@ -199,7 +199,12 @@ fn edge_mask<'py>(
         return zeros(py, image, "uint8");
     }
     let nonzero = e.get_item(np.call_method1("greater", (&e, 0))?)?;
-    let percentile = number(py, p, "edge_percentile", 80.)?.min(99.).max(1.);
+    let raw = number(py, p, "edge_percentile", 80.)?;
+    let percentile = if raw.is_nan() {
+        99.
+    } else {
+        raw.clamp(1., 99.)
+    };
     let threshold = if nonzero.getattr("size")?.extract::<usize>()? > 0 {
         np.call_method1("percentile", (nonzero, percentile))?
             .extract::<f64>()?

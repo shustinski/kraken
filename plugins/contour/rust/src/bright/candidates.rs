@@ -1,3 +1,18 @@
+pub(super) type BrightStage1Responses<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+);
+pub(super) type BrightStage1Masks<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+);
+pub(super) type BrightStage1AreaLimits = (f64, f64);
+pub(super) type BrightRawPeakPeak = (f64, f64, f64);
+pub(super) type BrightRawPeakAreaLimits = (f64, f64);
 use super::filters::*;
 use super::numeric::*;
 use super::*;
@@ -342,16 +357,15 @@ pub fn bright_raw_contour(
 #[pyfunction]
 pub fn bright_raw_peak(
     py: Python<'_>,
-    cx: f64,
-    cy: f64,
-    value: f64,
+    peak: BrightRawPeakPeak,
     _response: &Bound<'_, PyAny>,
     label: &str,
     cfg: &Bound<'_, PyAny>,
-    minimum: f64,
-    maximum: f64,
+    area_limits: BrightRawPeakAreaLimits,
     pi: f64,
 ) -> PyResult<Py<PyAny>> {
+    let (cx, cy, value) = peak;
+    let (minimum, maximum) = area_limits;
     let d = (number(cfg, "diameter_min")? + number(cfg, "diameter_max")?) * 0.5;
     let r = (d * 0.5).max(1.);
     let side = d.round_ties_even().max(2.) as i64;
@@ -474,18 +488,22 @@ pub fn bright_fixed_bbox(center: Point, diameter: f64, shape: Vec<i64>) -> Bbox 
 #[pyfunction]
 pub fn bright_stage1(
     py: Python<'_>,
-    gray: &Bound<'_, PyAny>,
-    tophat: &Bound<'_, PyAny>,
-    dog: &Bound<'_, PyAny>,
-    matched: &Bound<'_, PyAny>,
-    tophat_mask: &Bound<'_, PyAny>,
-    dog_mask: &Bound<'_, PyAny>,
-    matched_mask: &Bound<'_, PyAny>,
-    via_mask: &Bound<'_, PyAny>,
+    responses: BrightStage1Responses<'_>,
+    masks: BrightStage1Masks<'_>,
     cfg: &Bound<'_, PyAny>,
-    minimum: f64,
-    maximum: f64,
+    area_limits: BrightStage1AreaLimits,
 ) -> PyResult<Py<PyAny>> {
+    let (gray, tophat, dog, matched) = responses;
+    let gray = &gray;
+    let tophat = &tophat;
+    let dog = &dog;
+    let matched = &matched;
+    let (tophat_mask, dog_mask, matched_mask, via_mask) = masks;
+    let tophat_mask = &tophat_mask;
+    let dog_mask = &dog_mask;
+    let matched_mask = &matched_mask;
+    let via_mask = &via_mask;
+    let (minimum, maximum) = area_limits;
     let out = PyList::empty(py);
     let np = py.import("numpy")?;
     let kwargs = PyDict::new(py);
@@ -496,14 +514,11 @@ pub fn bright_stage1(
     for (x, y, v) in bright_maxima(py, matched, matched_mask)? {
         let r = bright_raw_peak(
             py,
-            x,
-            y,
-            v,
+            (x, y, v),
             matched,
             "matched_peak",
             cfg,
-            minimum,
-            maximum,
+            (minimum, maximum),
             pi,
         )?
         .into_bound(py);
@@ -536,7 +551,7 @@ pub fn bright_stage1(
         ("gray_peak", &gray_mask, gray),
     ] {
         for (x, y, v) in bright_maxima(py, response, mask)? {
-            let r = bright_raw_peak(py, x, y, v, response, name, cfg, minimum, maximum, pi)?
+            let r = bright_raw_peak(py, (x, y, v), response, name, cfg, (minimum, maximum), pi)?
                 .into_bound(py);
             if !r.is_none() {
                 out.append(r)?;

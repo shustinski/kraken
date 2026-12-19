@@ -27,8 +27,7 @@ def _consolidate_wide_fragments(
         wide_centroids,
         ridge_labels,
         evidence,
-        min_marker_area,
-        wide_interior_radius,
+        (min_marker_area, wide_interior_radius),
     )
 
 

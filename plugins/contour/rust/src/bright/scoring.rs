@@ -1,3 +1,22 @@
+pub(super) type BrightScoreOneScoring = (String, BrightScoreOneDimensions);
+pub(super) type BrightScoreOneImages<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+);
+pub(super) type BrightScoreOneDimensions = (f64, f64, f64, f64);
+pub(super) type BrightCompositeBrightness = (f64, f64, f64);
+pub(super) type BrightCompositeGeometry = (f64, f64, f64, f64, f64);
+pub(super) type BrightCompositeStructure = (f64, f64, f64, f64, f64, f64);
+pub(super) type BrightCompositeContext = (f64, String, f64, f64, f64);
 use super::candidates::*;
 use super::filters::*;
 use super::numeric::*;
@@ -6,26 +25,15 @@ use pyo3::types::PyDict;
 
 #[pyfunction]
 pub fn bright_composite(
-    center_mean: f64,
-    local_contrast: f64,
-    local_peak: f64,
-    area: f64,
-    min_area: f64,
-    max_area: f64,
-    circularity: f64,
-    min_circularity: f64,
-    radial: f64,
-    edge: f64,
-    line: f64,
-    max_asym: f64,
-    max_edge: f64,
-    max_line: f64,
-    metal: f64,
-    mode: &str,
-    distance: f64,
-    annular: f64,
-    isolation: f64,
+    brightness: BrightCompositeBrightness,
+    geometry: BrightCompositeGeometry,
+    structure: BrightCompositeStructure,
+    context: BrightCompositeContext,
 ) -> f64 {
+    let (center_mean, local_contrast, local_peak) = brightness;
+    let (area, min_area, max_area, circularity, min_circularity) = geometry;
+    let (radial, edge, line, max_asym, max_edge, max_line) = structure;
+    let (metal, mode, distance, annular, isolation) = context;
     let bright = bright_clip(center_mean / 255.);
     let contrast = bright_clip(local_contrast / 40.);
     let peak = bright_clip(local_peak / 255.);
@@ -36,7 +44,7 @@ pub fn bright_composite(
     let symmetry = bright_clip(1. - radial / max_asym.max(1e-3));
     let annular = bright_clip(annular / 40.);
     let isolated = bright_clip(isolation);
-    let bonus = match mode {
+    let bonus = match mode.as_str() {
         "soft" => 5. * bright_clip(metal),
         "strict" => 3. * bright_clip(metal),
         _ => 0.,
@@ -129,26 +137,39 @@ pub fn bright_paint(
 pub fn bright_score_one(
     py: Python<'_>,
     raw: &Bound<'_, PyAny>,
-    _gray: &Bound<'_, PyAny>,
-    grayf: &Bound<'_, PyAny>,
-    processed: &Bound<'_, PyAny>,
-    processedf: &Bound<'_, PyAny>,
-    radialf: &Bound<'_, PyAny>,
-    _tophat: &Bound<'_, PyAny>,
-    tophatf: &Bound<'_, PyAny>,
-    _dog: &Bound<'_, PyAny>,
-    dogf: &Bound<'_, PyAny>,
-    metal_mask: &Bound<'_, PyAny>,
-    edge_distance: &Bound<'_, PyAny>,
+    images: BrightScoreOneImages<'_>,
     cfg: &Bound<'_, PyAny>,
-    mode: &str,
-    diameter: f64,
-    radius: f64,
-    min_area: f64,
-    max_area: f64,
+    scoring: BrightScoreOneScoring,
     isolation: &Bound<'_, PyAny>,
     debug: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyAny>> {
+    let (mode, dimensions) = scoring;
+    let mode = mode.as_str();
+    let (
+        _gray,
+        grayf,
+        processed,
+        processedf,
+        radialf,
+        _tophat,
+        tophatf,
+        _dog,
+        dogf,
+        metal_mask,
+        edge_distance,
+    ) = images;
+    let _gray = &_gray;
+    let grayf = &grayf;
+    let processed = &processed;
+    let processedf = &processedf;
+    let radialf = &radialf;
+    let _tophat = &_tophat;
+    let tophatf = &tophatf;
+    let _dog = &_dog;
+    let dogf = &dogf;
+    let metal_mask = &metal_mask;
+    let edge_distance = &edge_distance;
+    let (diameter, radius, min_area, max_area) = dimensions;
     let bbox = raw.getattr("bbox")?.extract::<Bbox>()?;
     let (_, _, w, h) = bbox;
     let contour = raw.getattr("contour")?;
@@ -305,25 +326,23 @@ pub fn bright_score_one(
     let dog = bright_disk_f32(py, dogf, center, (diameter * 0.35).max(1.))?;
     let peak = 0.5 * (top + dog);
     let final_score = bright_composite(
-        center_mean,
-        annular,
-        peak,
-        area,
-        min_area,
-        max_area,
-        circularity,
-        number(cfg, "min_circularity")?,
-        radial,
-        edge,
-        line,
-        number(cfg, "max_radial_asymmetry")?,
-        number(cfg, "max_edge_likeness")?,
-        number(cfg, "max_line_likeness")?,
-        metal,
-        mode,
-        distance,
-        annular,
-        isolation_score,
+        (center_mean, annular, peak),
+        (
+            area,
+            min_area,
+            max_area,
+            circularity,
+            number(cfg, "min_circularity")?,
+        ),
+        (
+            radial,
+            edge,
+            line,
+            number(cfg, "max_radial_asymmetry")?,
+            number(cfg, "max_edge_likeness")?,
+            number(cfg, "max_line_likeness")?,
+        ),
+        (metal, mode.to_owned(), distance, annular, isolation_score),
     );
     let minimum = number(cfg, "diameter_min")?;
     let maximum = number(cfg, "diameter_max")?;

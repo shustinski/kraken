@@ -6,12 +6,11 @@ import hashlib
 import json
 from pathlib import Path
 
-import numpy as np
 from kraken_manager.domain.stitch_plan import LayerStitchRevision
 from kraken_manager.infrastructure.stitching import pixel_transform
 from shapely import box
-from shapely.affinity import affine_transform
 
+from contour._native import backend
 from contour.serializers_parts.load_polygons_cif import load_polygons_cif
 from contour.topology_evidence import GeometryObservation
 
@@ -44,7 +43,7 @@ def overlap_observations(frame, cancelled):
     if current is None or not plan.ready:
         raise ValueError("Сшивка не соответствует загруженной версии кадра")
     reference = next(t for t in plan.tiles if t.frame_id == plan.reference_frame_id)
-    active_inverse = np.linalg.inv(pixel_transform(current, reference))
+    active_inverse = backend.inspection_inverse(pixel_transform(current, reference))
     bounds = box(-0.5, -0.5, current.width - 0.5, current.height - 0.5)
     observations = []
     for tile in plan.tiles:
@@ -56,10 +55,10 @@ def overlap_observations(frame, cancelled):
         relative = f"vectors/{x}_{y}.cif"
         if relative not in versions:
             continue
-        matrix = active_inverse @ pixel_transform(tile, reference)
-        transform = matrix[(0, 0, 1, 1, 0, 1), (0, 1, 0, 1, 2, 2)]
-        footprint = affine_transform(box(-0.5, -0.5, tile.width - 0.5, tile.height - 0.5), transform)
-        if bounds.intersection(footprint).area <= 0:
+        transform, footprint = backend.inspection_neighbor_transform(
+            active_inverse, pixel_transform(tile, reference), (tile.width, tile.height)
+        )
+        if not backend.inspection_overlap(bounds, footprint):
             continue
         path = root / relative
         with path.open("rb") as stream:
@@ -69,9 +68,6 @@ def overlap_observations(frame, cancelled):
         _, dimensions, polygons = load_polygons_cif(path)
         if dimensions and tuple(dimensions) != (tile.width, tile.height):
             raise ValueError(f"{path.name}: размер CIF расходится со сшивкой")
-        layers = {
-            key: {i: affine_transform(shape, transform) for i, shape in items.items()}
-            for key, items in geometry_layers(polygons, "M1").items()
-        }
+        layers = backend.inspection_project_layers(geometry_layers(polygons, "M1"), transform)
         observations.append(GeometryObservation(f"{x}_{y}.cif", layers, footprint))
     return observations

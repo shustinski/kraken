@@ -22,4 +22,4 @@ def _template_match_candidates(
     settings: ContourExtractionSettings,
     bright: bool,
 ) -> list[_ViaCandidate]:
-    return _native.legacy_match(gray, gradient, templates, gate, radii, expected_span, settings, bright)
+    return _native.legacy_match((gray, gradient, templates, gate), (radii, expected_span), settings, bright)

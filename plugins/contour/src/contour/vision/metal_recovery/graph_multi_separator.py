@@ -9,6 +9,9 @@ from typing import Any
 
 import numpy as np
 
+from contour._native import backend as _native_visuals
+from contour.utils import ensure_binary_mask
+
 from .features import MetalStructuralFeatures, float_map_to_u8
 from .gradient_watershed import analyze_metal_presence
 from .material_classifier import classify_partition_material
@@ -62,7 +65,7 @@ def _guarded_otsu_fallback(
         debug_images={
             "metal_msp_paired_rim_core": float_map_to_u8(paired_preview),
             "metal_msp_otsu_fallback": mask,
-            "metal_msp_recovered_ribbons": np.where(recovered_ribbons, 255, 0).astype(np.uint8),
+            "metal_msp_recovered_ribbons": ensure_binary_mask(recovered_ribbons),
         },
         debug_data={
             "backend": "opencv-otsu",
@@ -194,7 +197,7 @@ def _remove_short_separators(separator: np.ndarray, minimum_length: int) -> np.n
 def _absorb_small_regions(labels: np.ndarray, minimum_area: int) -> np.ndarray:
     from contour._native import backend
 
-    if minimum_area <= 1 or int(labels.max()) <= 0:
+    if minimum_area <= 1 or _native_visuals.metal_max_label(labels) <= 0:
         return labels
     return backend.graph_absorb_regions(labels, minimum_area)
 
@@ -284,8 +287,11 @@ def segment_graph_multi_separator(
         initial_material.region_confidence,
         parameters,
     )
+    separator_summary = backend.metal_separator_summary(separator, projected_separators)
     material = (
-        classify_partition_material(labels, features, parameters) if np.any(projected_separators) else initial_material
+        classify_partition_material(labels, features, parameters)
+        if separator_summary["projected_pixels"]
+        else initial_material
     )
     classification_ms = (perf_counter() - classify_started) * 1000.0
     return StrategySegmentation(
@@ -295,10 +301,10 @@ def segment_graph_multi_separator(
         confidence_map=material.confidence_map,
         debug_images={
             "metal_msp_separator_cost": float_map_to_u8(separator_probability),
-            "metal_msp_selected_separators": np.where(separator, 255, 0).astype(np.uint8),
-            "metal_msp_projected_separators": np.where(projected_separators, 255, 0).astype(np.uint8),
-            "metal_msp_remaining_separators": np.where(separator & ~projected_separators, 255, 0).astype(np.uint8),
-            "metal_msp_regions": ((labels.astype(np.uint64) * 37) % 251).astype(np.uint8),
+            "metal_msp_selected_separators": separator_summary["selected"],
+            "metal_msp_projected_separators": separator_summary["projected"],
+            "metal_msp_remaining_separators": separator_summary["remaining"],
+            "metal_msp_regions": _native_visuals.metal_label_preview(labels),
             **material.debug_images,
         },
         debug_data={
@@ -307,11 +313,11 @@ def segment_graph_multi_separator(
             "solver": solver_name,
             "iterations": iterations,
             "objective": objective,
-            "separator_pixels": int(np.count_nonzero(separator)),
-            "projected_separator_pixels": int(np.count_nonzero(projected_separators)),
-            "remaining_separator_pixels": int(np.count_nonzero(separator & ~projected_separators)),
+            "separator_pixels": separator_summary["selected_pixels"],
+            "projected_separator_pixels": separator_summary["projected_pixels"],
+            "remaining_separator_pixels": separator_summary["remaining_pixels"],
             "merged_metal_region_pairs": merged_region_pairs,
-            "region_count": int(labels.max()),
+            "region_count": _native_visuals.metal_max_label(labels),
             "tile_count": tile_count,
             "solver_tile_size": int(parameters.get("solver_tile_size", 384)),
             "solver_tile_overlap": int(parameters.get("solver_tile_overlap", 16)),

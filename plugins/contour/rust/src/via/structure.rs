@@ -1,3 +1,9 @@
+pub(super) type ViaSegmentCandidateExtent = (i64, (i64, i64));
+pub(super) type ViaSegmentCandidateCenter = (usize, usize);
+pub(super) type ViaSegmentBinaryIntensities = (f64, f64, f64);
+pub(super) type ViaLocalStructureGradients<'py> =
+    (Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>);
+pub(super) type ViaLocalStructureCenter = (f64, f64);
 use pyo3::{
     buffer::PyBuffer,
     prelude::*,
@@ -7,7 +13,7 @@ fn percentile(values: &mut [f32], percent: f64) -> f64 {
     if values.is_empty() {
         return 0.;
     }
-    let rank = (values.len() - 1) as f64 * percent.min(100.).max(0.) / 100.;
+    let rank = (values.len() - 1) as f64 * percent.min(100.).clamp(0., 100.) / 100.;
     let lo = rank.floor() as usize;
     let hi = rank.ceil() as usize;
     values.select_nth_unstable_by(lo, |a, b| a.total_cmp(b));
@@ -21,14 +27,16 @@ fn percentile(values: &mut [f32], percent: f64) -> f64 {
 #[pyfunction]
 pub(super) fn via_local_structure(
     py: Python<'_>,
-    gx: &Bound<'_, PyAny>,
-    gy: &Bound<'_, PyAny>,
-    magnitude: &Bound<'_, PyAny>,
-    cx: f64,
-    cy: f64,
+    gradients: ViaLocalStructureGradients<'_>,
+    center: ViaLocalStructureCenter,
     d: f64,
     contrast: f64,
 ) -> PyResult<(f64, f64, f64)> {
+    let (gx, gy, magnitude) = gradients;
+    let gx = &gx;
+    let gy = &gy;
+    let magnitude = &magnitude;
+    let (cx, cy) = center;
     let np = py.import("numpy")?;
     let gx = np.call_method1("ascontiguousarray", (gx,))?;
     let gy = np.call_method1("ascontiguousarray", (gy,))?;
@@ -104,13 +112,12 @@ pub(super) fn via_local_structure(
 fn via_segment_binary<'py>(
     py: Python<'py>,
     patch: &Bound<'py, PyAny>,
-    center: f64,
-    median: f64,
-    contrast: f64,
+    intensities: ViaSegmentBinaryIntensities,
     hypothesis: &str,
     config: &Bound<'py, PyAny>,
     enforce: bool,
 ) -> PyResult<(Bound<'py, PyAny>, f64)> {
+    let (center, median, contrast) = intensities;
     let np = py.import("numpy")?;
     let contiguous = np.call_method1("ascontiguousarray", (patch,))?;
     let buffer = PyBuffer::<u8>::get(&contiguous)?;
@@ -127,7 +134,7 @@ fn via_segment_binary<'py>(
         if pixels.is_empty() {
             return 0.;
         }
-        let rank = (pixels.len() - 1) as f64 * percent.min(100.).max(0.) / 100.;
+        let rank = (pixels.len() - 1) as f64 * percent.min(100.).clamp(0., 100.) / 100.;
         let lo = rank.floor() as usize;
         let hi = rank.ceil() as usize;
         let mut count = 0;
@@ -353,14 +360,14 @@ fn via_background_masks(
 pub(super) fn via_segment_candidate<'py>(
     py: Python<'py>,
     patch: &Bound<'py, PyAny>,
-    pcx: usize,
-    pcy: usize,
-    diameter: i64,
-    offset: (i64, i64),
+    center: ViaSegmentCandidateCenter,
+    extent: ViaSegmentCandidateExtent,
     hypothesis: &str,
     config: &Bound<'py, PyAny>,
     enforce: bool,
 ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
+    let (diameter, offset) = extent;
+    let (pcx, pcy) = center;
     use pyo3::types::PyTuple;
     let np = py.import("numpy")?;
     let cv = py.import("cv2")?;
@@ -498,7 +505,12 @@ pub(super) fn via_segment_candidate<'py>(
         return rejected("low_prominence", contrast, prominence);
     }
     let (binary, threshold) = via_segment_binary(
-        py, patch, center, median, contrast, hypothesis, config, enforce,
+        py,
+        patch,
+        (center, median, contrast),
+        hypothesis,
+        config,
+        enforce,
     )?;
     let kw = PyDict::new(py);
     kw.set_item("connectivity", 8)?;

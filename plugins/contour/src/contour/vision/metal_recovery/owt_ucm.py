@@ -9,6 +9,8 @@ from typing import Any
 
 import numpy as np
 
+from contour._native import backend as _native_visuals
+
 from .bsr_owt_ucm import build_bsr_ucm, cut_bsr_hierarchy
 from .features import MetalStructuralFeatures, float_map_to_u8
 from .gradient_watershed import analyze_metal_presence
@@ -60,7 +62,7 @@ def oriented_watershed_partition(
 def _absorb_small_regions(labels: np.ndarray, minimum_area: int) -> np.ndarray:
     from contour._native import backend
 
-    if minimum_area <= 1 or int(labels.max()) <= 0:
+    if minimum_area <= 1 or _native_visuals.metal_max_label(labels) <= 0:
         return labels
     return backend.graph_absorb_regions(labels, minimum_area)
 
@@ -81,9 +83,9 @@ def build_ucm_hierarchy(
 
 
 def _labels_preview(labels: np.ndarray) -> np.ndarray:
-    if labels.size == 0 or int(labels.max()) <= 0:
-        return np.zeros(labels.shape, dtype=np.uint8)
-    return ((labels.astype(np.uint64) * 37) % 251).astype(np.uint8)
+    from contour._native import backend
+
+    return backend.metal_label_preview(labels)
 
 
 def segment_owt_ucm(
@@ -124,8 +126,8 @@ def segment_owt_ucm(
         debug_data={
             "backend": "Berkeley OWT-UCM (AGPL-3.0-or-later)",
             "hierarchy": hierarchy,
-            "initial_region_count": int(initial.labels.max()),
-            "selected_region_count": int(selected.max()),
+            "initial_region_count": _native_visuals.metal_max_label(initial.labels),
+            "selected_region_count": _native_visuals.metal_max_label(selected),
             "hierarchy_level": float(parameters.get("hierarchy_level", 0.2)),
         },
         timings_ms={

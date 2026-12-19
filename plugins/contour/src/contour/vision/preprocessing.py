@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-import cv2
 import numpy as np
 
 from .._native import backend
@@ -59,11 +58,7 @@ def metal_preprocess_config_from_settings(settings: Any) -> PreprocessConfig:
 
 
 def _auto_odd_kernel(gray: np.ndarray, sigma_fraction: float) -> int:
-    side = round(min(gray.shape[0], gray.shape[1]) * float(sigma_fraction))
-    side = max(15, min(side, 201))
-    if side % 2 == 0:
-        side += 1
-    return side
+    return backend.sem_kernel(gray.shape[:2], sigma_fraction)
 
 
 def flatten_illumination(gray: np.ndarray, sigma_fraction: float) -> np.ndarray:
@@ -71,10 +66,7 @@ def flatten_illumination(gray: np.ndarray, sigma_fraction: float) -> np.ndarray:
 
 
 def apply_clahe(gray: np.ndarray, *, clip: float, grid: int) -> np.ndarray:
-    g = ensure_uint8(gray)
-    tile = max(2, int(grid))
-    clahe = cv2.createCLAHE(clipLimit=float(clip), tileGridSize=(tile, tile))
-    return clahe.apply(g)
+    return backend.sem_clahe(ensure_uint8(gray), clip, grid)
 
 
 def denoise(gray: np.ndarray, level: NoiseLevel) -> np.ndarray:

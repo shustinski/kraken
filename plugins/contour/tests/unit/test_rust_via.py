@@ -118,9 +118,9 @@ def test_native_local_structure_zero_and_uniform_gradients():
 
     assert hasattr(backend, "via_local_structure")
     zero = np.zeros((15, 15), np.float32)
-    assert backend.via_local_structure(zero, zero, zero, 7.0, 7.0, 6.0, 10.0) == (0.0, 0.0, 0.0)
+    assert backend.via_local_structure((zero, zero, zero), (7.0, 7.0), 6.0, 10.0) == (0.0, 0.0, 0.0)
     one = np.ones_like(zero)
-    coherence, snr, sharpness = backend.via_local_structure(one, zero, one, 7.0, 7.0, 6.0, 10.0)
+    coherence, snr, sharpness = backend.via_local_structure((one, zero, one), (7.0, 7.0), 6.0, 10.0)
     assert coherence == pytest.approx(1.0, abs=1e-6)
     assert snr == pytest.approx(1 / 3)
     assert sharpness == pytest.approx(0.025)
@@ -135,7 +135,7 @@ def test_native_segmentation_threshold_keeps_seed_clamp():
     patch = np.full((9, 9), 100, np.uint8)
     patch[3:6, 3:6] = 200
     config = HeuristicViaDetectorConfig()
-    mask, threshold = backend.via_segment_binary(patch, 200.0, 100.0, 100.0, "bright", config, True)
+    mask, threshold = backend.via_segment_binary(patch, (200.0, 100.0, 100.0), "bright", config, True)
     assert threshold == 151.0
     assert np.count_nonzero(mask) == 9
 
@@ -167,7 +167,7 @@ def test_native_segment_candidate_keeps_rejection_reason():
 
     assert hasattr(backend, "via_segment_candidate")
     segment, rejection = backend.via_segment_candidate(
-        np.full((15, 15), 200, np.uint8), 7, 7, 6, (10, 20), "bright", HeuristicViaDetectorConfig(), True
+        np.full((15, 15), 200, np.uint8), (7, 7), (6, (10, 20)), "bright", HeuristicViaDetectorConfig(), True
     )
     assert segment is None
     assert rejection.reject_reason == "hard:low_contrast"
@@ -183,9 +183,12 @@ def test_native_score_one_preserves_outside_and_rejection():
     patch = np.full((15, 15), 200, np.uint8)
     gradient = np.zeros_like(patch, dtype=np.float32)
     args = (patch, -1, 7, 6, (0, 0), "bright", HeuristicViaDetectorConfig(), gradient, gradient, gradient, [6], True)
-    assert backend.via_score_one(*args) is None
+    assert backend.via_score_one(args[0], args[1:5], args[5], args[6], args[7:10], (args[10], args[11])) is None
     args = (patch, 7, 7, 6, (0, 0), "bright", HeuristicViaDetectorConfig(), gradient, gradient, gradient, [6], True)
-    assert backend.via_score_one(*args).reject_reason == "hard:low_contrast"
+    assert (
+        backend.via_score_one(args[0], args[1:5], args[5], args[6], args[7:10], (args[10], args[11])).reject_reason
+        == "hard:low_contrast"
+    )
 
 
 def test_native_via_size_helpers_preserve_fixed_limits_and_invalid_empty():
@@ -205,11 +208,8 @@ def test_native_via_rejects_mismatched_gradient_shapes_without_panic():
 
     with pytest.raises(ValueError, match="shape"):
         backend.via_local_structure(
-            np.zeros((1, 1), np.float32),
-            np.zeros((1, 1), np.float32),
-            np.zeros((4, 4), np.float32),
-            1.0,
-            1.0,
+            (np.zeros((1, 1), np.float32), np.zeros((1, 1), np.float32), np.zeros((4, 4), np.float32)),
+            (1.0, 1.0),
             3.0,
             10.0,
         )
@@ -233,7 +233,7 @@ def test_native_binary_detection_keeps_components_and_background():
     assert hasattr(backend, "via_binary_components")
     mask = np.zeros((30, 30), np.uint8)
     mask[4:9, 5:10] = 255
-    foreground, parts = backend.via_binary_components(mask, 4.0, 8.0, 0.35, 2.0, 0.25, 4.0, 0.0)
+    foreground, parts = backend.via_binary_components(mask, (4.0, 8.0), (0.35, 2.0), (0.25, 4.0), 0.0)
     assert np.array_equal(mask, foreground)
     assert len(parts) == 1 and parts[0].bbox == (5, 4, 5, 5)
     assert backend.via_looks_binary(mask)

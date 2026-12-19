@@ -1,4 +1,5 @@
 """serializers: save polygons cif."""
+
 from __future__ import annotations
 
 import csv
@@ -6,15 +7,15 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
-from contour.domain import PolygonData, compute_polygon_metrics
-from contour.serializers_parts.boundary_vertices_by_distance import _polygon_to_cif_line
-from contour.serializers_parts.connected_cif_families import _connected_cif_families
+from contour._native import backend
+from contour.domain import PolygonData
 from contour.serializers_parts.cv_object_polygon import (
     _cv_coord,
+    _note_cif_phase_timing,
+    _note_cif_slit_target,
     invalidate_cif_parse_cache,
 )
-from contour.serializers_parts.encode_parent_holes_link import _encode_parent_with_holes_link_path
-from contour.serializers_parts.module_state import CIF_CUTOUT_DISPLAY_MARKER
+from contour.serializers_parts.module_state import _BOUNDARY_SNAP_NEIGHBOR_WINDOW, CIF_CUTOUT_DISPLAY_MARKER
 
 
 def save_polygons_cif(
@@ -36,61 +37,23 @@ def save_polygons_cif(
     ]
     if cutout_display:
         lines.append(CIF_CUTOUT_DISPLAY_MARKER)
-    sorted_polygons = sorted(polygons, key=lambda item: item.id)
-    holes_by_parent: dict[int, list[PolygonData]] = {}
-    orphan_holes: list[PolygonData] = []
-    for polygon in sorted_polygons:
-        if not polygon.is_hole:
-            continue
-        if polygon.parent_id is None:
-            orphan_holes.append(polygon)
-        else:
-            holes_by_parent.setdefault(int(polygon.parent_id), []).append(polygon)
-    for polygon in sorted_polygons:
-        if polygon.is_hole:
-            continue
-        save_families: list[tuple[PolygonData, list[PolygonData]]] = [(polygon, [])]
-        if polygon.category != "via" and polygon.shape_hint != "box":
-            holes = holes_by_parent.get(int(polygon.id), [])
-            if holes:
-                save_families = _connected_cif_families(polygon, holes)
-        for family_outer, family_holes in save_families:
-            save_polygon = family_outer
-            if family_holes:
-                linked_points = _encode_parent_with_holes_link_path(family_outer, family_holes)
-                area, perimeter, bbox = compute_polygon_metrics(linked_points)
-                save_polygon = PolygonData(
-                    id=family_outer.id,
-                    points=linked_points,
-                    is_hole=False,
-                    parent_id=None,
-                    category=family_outer.category,
-                    shape_hint=family_outer.shape_hint,
-                    area=area,
-                    perimeter=perimeter,
-                    bbox=bbox,
-                )
-            line = _polygon_to_cif_line(save_polygon, image_width=width, image_height=height)
-            if line:
-                lines.append(line)
-    for hole in orphan_holes:
-        clone = hole.clone()
-        clone.is_hole = False
-        clone.parent_id = None
-        line = _polygon_to_cif_line(clone, image_width=width, image_height=height)
-        if line:
-            lines.append(line)
-    lines.extend(["DF;", "E"])
+    body = backend.cif_body(
+        polygons, (width, height), _BOUNDARY_SNAP_NEIGHBOR_WINDOW, _note_cif_phase_timing, _note_cif_slit_target
+    )
     # Publish only a complete file: a worker terminated mid-write (batch
     # pause) leaves the previous CIF, or none, never a truncated one.
     temporary = output.with_name(f".{output.name}.{uuid4().hex}.part")
     try:
-        temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.write("\n".join(lines) + "\n")
+            stream.write(body)
+            stream.write("DF;\nE\n")
         os.replace(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
     invalidate_cif_parse_cache([output])
     return output
+
 
 def save_polygons_csv(path: str | Path, image_path: str, polygons: list[PolygonData]) -> Path:
     output = Path(path)
@@ -137,6 +100,7 @@ def save_polygons_csv(path: str | Path, image_path: str, polygons: list[PolygonD
                     ]
                 )
     return output
+
 
 def save_polygons_txt(path: str | Path, image_path: str, polygons: list[PolygonData]) -> Path:
     output = Path(path)

@@ -4,10 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import cv2
 import numpy as np
-
-from contour.utils import ensure_uint8
 
 
 def _connected_with_stats(
@@ -65,15 +62,9 @@ def _acute_angle_delta(first: float, second: float) -> float:
 
 
 def _label_overlay(labels: np.ndarray) -> np.ndarray:
-    color = np.zeros((*labels.shape, 3), dtype=np.uint8)
-    positive = labels > 0
-    if not np.any(positive):
-        return color
-    hsv = np.zeros((*labels.shape, 3), dtype=np.uint8)
-    hsv[:, :, 0] = ((labels.astype(np.int32) * 37) % 180).astype(np.uint8)
-    hsv[:, :, 1] = 255
-    hsv[:, :, 2] = np.where(positive, 220, 0).astype(np.uint8)
-    return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    from contour._native import backend
+
+    return backend.metal_label_overlay(labels, False)
 
 
 def _draw_links(
@@ -83,15 +74,9 @@ def _draw_links(
     *,
     reason: str | None = None,
 ) -> np.ndarray:
-    canvas = cv2.cvtColor(ensure_uint8(base), cv2.COLOR_GRAY2BGR)
-    canvas = (canvas.astype(np.float32) * 0.55).astype(np.uint8)
-    for link in links:
-        if reason is not None and link.reason != reason:
-            continue
-        cv2.line(canvas, link.point_a, link.point_b, color, 1, lineType=cv2.LINE_AA)
-        cv2.circle(canvas, link.point_a, 1, color, -1)
-        cv2.circle(canvas, link.point_b, 1, color, -1)
-    return canvas
+    from contour._native import backend
+
+    return backend.metal_draw_links(base, links, color, reason)
 
 
 def _render_debug(

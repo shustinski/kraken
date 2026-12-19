@@ -1,6 +1,9 @@
 """navigation_mixin: schedule visible thumbnail loads."""
+
 from __future__ import annotations
+
 from typing import Any
+
 from contour.widget_parts._imports import (
     THUMBNAIL_MAX_ACTIVE_DECODES,
     QSize,
@@ -36,24 +39,13 @@ class ScheduleVisibleThumbnailLoadsMixin:
     def _visible_thumbnail_indexes(self: Any) -> list[int]:
         if not self._frame_matrix_thumbnails_enabled() or not hasattr(self, "thumbnail_grid"):
             return []
-        columns = max(1, self._thumbnail_columns())
-        first_row, last_row = self._visible_thumbnail_rows()
-        count = self.thumbnail_grid.count()
-        indexes: set[int] = set()
-        for row in range(first_row, last_row + 1):
-            start = row * columns
-            end = min(count, start + columns)
-            indexes.update(range(start, end))
+        from contour._native.backend import frame_visible_indexes
+
         current = self._workspace.current_image_path
-        if current:
-            center = getattr(self, "_thumbnail_path_to_row", {}).get(self._normalized_path(current))
-            if center is not None:
-                current_row = center // columns
-                for row in range(max(0, current_row - 2), current_row + 3):
-                    start = row * columns
-                    end = min(count, start + columns)
-                    indexes.update(range(start, end))
-        return sorted(index for index in indexes if 0 <= index < count)
+        center = getattr(self, "_thumbnail_path_to_row", {}).get(self._normalized_path(current)) if current else None
+        return frame_visible_indexes(
+            self.thumbnail_grid.count(), self._thumbnail_columns(), self._visible_thumbnail_rows(), center
+        )
 
     def _schedule_visible_thumbnail_loads(self: Any) -> None:
         if self._thumbnail_loading_blocked() or not hasattr(self, "thumbnail_grid"):

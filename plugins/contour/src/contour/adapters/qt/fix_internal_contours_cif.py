@@ -7,6 +7,8 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QRunnable, pyqtSignal
 
+from contour._native import backend
+
 from ...application.fix_internal_contours import (
     InternalContourFixStats,
     fix_internal_contour_display,
@@ -64,26 +66,25 @@ def run_fix_internal_contours_batch(
 ) -> FixInternalContoursCifJobSummary:
     """Process CIF items on the Qt GUI thread (requires QPainter for analysis)."""
 
-    checked_cif_files = 0
-    checked_families = 0
-    fixed_cif_files = 0
-    fixed_families = 0
-    fixed_hole_regions = 0
-    skipped_klayout_keyholes = 0
-    unchanged_cif_files = 0
-    saved_count = 0
+    return _run_repair(items, run_id, cancel_event, None)
+
+
+def _run_repair(
+    items: tuple[FixInternalContoursCifWorkItem, ...],
+    run_id: int,
+    cancel_event: threading.Event | None,
+    signals: FixInternalContoursCifSignals | None,
+) -> FixInternalContoursCifJobSummary:
     failed: list[str] = []
-    cancelled = False
-    for item in items:
-        if cancel_event is not None and cancel_event.is_set():
-            cancelled = True
-            break
+    total = len(items)
+
+    def process(item: FixInternalContoursCifWorkItem) -> FixInternalContoursCifItemResult:
         try:
-            result = _fix_internal_contours_work_item(item, run_id)
+            return _fix_internal_contours_work_item(item, run_id)
         except Exception as exc:
             _LOGGER.exception("Internal-contour repair failed for %s", item.cif_path)
             failed.append(f"{Path(item.cif_path).name}: {exc}")
-            result = FixInternalContoursCifItemResult(
+            return FixInternalContoursCifItemResult(
                 run_id=run_id,
                 stem=item.stem,
                 cif_path=item.cif_path,
@@ -93,31 +94,32 @@ def run_fix_internal_contours_batch(
                 changed=False,
                 error=str(exc),
             )
-        checked_cif_files += 1
-        checked_families += result.checked_families
-        skipped_klayout_keyholes += result.skipped_klayout_keyholes
-        if result.changed:
-            fixed_cif_files += 1
-            fixed_families += result.fixed_families
-            fixed_hole_regions += result.fixed_hole_regions
-            saved_count += 1
-        else:
-            unchanged_cif_files += 1
-        del result
+
+    def publish(index: int, result: FixInternalContoursCifItemResult) -> None:
+        if signals is not None:
+            if result.changed or result.error:
+                signals.item_finished.emit(result)
+            signals.progress.emit(run_id, index, total)
+
+    if signals is not None:
+        signals.progress.emit(run_id, 0, total)
+    files, checked, changed, fixed, holes, skipped, unchanged, cancelled = backend.repair_cif_batch(
+        items, process, cancel_event, publish if signals is not None else None
+    )
     return FixInternalContoursCifJobSummary(
         run_id=run_id,
         stats=InternalContourFixStats(
-            checked_cif_files=checked_cif_files,
-            checked_families=checked_families,
-            fixed_cif_files=fixed_cif_files,
-            fixed_families=fixed_families,
-            fixed_hole_regions=fixed_hole_regions,
-            skipped_klayout_keyholes=skipped_klayout_keyholes,
-            unchanged_cif_files=unchanged_cif_files,
+            checked_cif_files=files,
+            checked_families=checked,
+            fixed_cif_files=changed,
+            fixed_families=fixed,
+            fixed_hole_regions=holes,
+            skipped_klayout_keyholes=skipped,
+            unchanged_cif_files=unchanged,
             failed=tuple(failed),
             cancelled=cancelled,
         ),
-        saved_count=saved_count,
+        saved_count=changed,
     )
 
 
@@ -137,71 +139,14 @@ class FixInternalContoursCifRunnable(QRunnable):
         self._run_id = int(run_id)
 
     def run(self) -> None:
-        total = len(self._items)
-        checked_cif_files = 0
-        checked_families = 0
-        fixed_cif_files = 0
-        fixed_families = 0
-        fixed_hole_regions = 0
-        skipped_klayout_keyholes = 0
-        unchanged_cif_files = 0
-        saved_count = 0
-        failed: list[str] = []
-        cancelled = False
-        self._signals.progress.emit(self._run_id, 0, total)
         try:
-            for index, item in enumerate(self._items, start=1):
-                if self._cancel_event.is_set():
-                    cancelled = True
-                    break
-                try:
-                    result = _fix_internal_contours_work_item(item, self._run_id)
-                except Exception as exc:
-                    _LOGGER.exception("Internal-contour repair failed for %s", item.cif_path)
-                    failed.append(f"{Path(item.cif_path).name}: {exc}")
-                    result = FixInternalContoursCifItemResult(
-                        run_id=self._run_id,
-                        stem=item.stem,
-                        cif_path=item.cif_path,
-                        image_path=item.image_path,
-                        polygons=(),
-                        image_size=item.image_size,
-                        changed=False,
-                        error=str(exc),
-                    )
-                checked_cif_files += 1
-                checked_families += result.checked_families
-                skipped_klayout_keyholes += result.skipped_klayout_keyholes
-                if result.changed:
-                    fixed_cif_files += 1
-                    fixed_families += result.fixed_families
-                    fixed_hole_regions += result.fixed_hole_regions
-                    saved_count += 1
-                else:
-                    unchanged_cif_files += 1
-                if result.changed or result.error:
-                    self._signals.item_finished.emit(result)
-                self._signals.progress.emit(self._run_id, index, total)
-            if self._cancel_event.is_set():
-                cancelled = True
-        finally:
-            self._signals.finished.emit(
-                FixInternalContoursCifJobSummary(
-                    run_id=self._run_id,
-                    stats=InternalContourFixStats(
-                        checked_cif_files=checked_cif_files,
-                        checked_families=checked_families,
-                        fixed_cif_files=fixed_cif_files,
-                        fixed_families=fixed_families,
-                        fixed_hole_regions=fixed_hole_regions,
-                        skipped_klayout_keyholes=skipped_klayout_keyholes,
-                        unchanged_cif_files=unchanged_cif_files,
-                        failed=tuple(failed),
-                        cancelled=cancelled,
-                    ),
-                    saved_count=saved_count,
-                )
+            summary = _run_repair(self._items, self._run_id, self._cancel_event, self._signals)
+        except Exception as exc:
+            _LOGGER.exception("CIF batch aborted")
+            summary = FixInternalContoursCifJobSummary(
+                run_id=self._run_id, stats=InternalContourFixStats(failed=(str(exc),))
             )
+        self._signals.finished.emit(summary)
 
 
 def _fix_internal_contours_work_item(

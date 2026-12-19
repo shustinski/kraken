@@ -101,8 +101,8 @@ pub(super) fn structural_remap<'py>(
         pyo3::exceptions::PyValueError::new_err("Expected writable contiguous parents")
     })?;
     let mut roots = vec![0i32; p.len()];
-    for i in 1..roots.len() {
-        roots[i] = find(p, i)? as i32;
+    for (i, root) in roots.iter_mut().enumerate().skip(1) {
+        *root = find(p, i)? as i32;
     }
     let mut values = lb.to_vec(py)?;
     for v in &mut values {

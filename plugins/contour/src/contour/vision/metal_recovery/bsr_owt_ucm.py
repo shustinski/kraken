@@ -44,36 +44,12 @@ def _boundary_records(
 
 def build_bsr_ucm(labels: np.ndarray, oriented_channels: np.ndarray) -> BsrUcmResult:
     """Run BSR dynamic mean-boundary agglomeration on an OWT partition."""
-    labels = np.asarray(labels, dtype=np.int32)
-    channels = np.asarray(oriented_channels, dtype=np.float32)
-    if channels.ndim != 3 or channels.shape[1:] != labels.shape:
-        raise ValueError("oriented_channels must have shape (orientation, height, width)")
-    pairs, totals_lengths, pixel_groups = _boundary_records(labels, channels)
-    if pairs.size == 0:
-        return BsrUcmResult(np.zeros(labels.shape, dtype=np.float32), ())
-
-    maximum_label = int(labels.max())
     from contour._native import backend
 
-    areas = np.bincount(labels.ravel(), minlength=maximum_label + 1).astype(np.int64)
-    raw_levels, raw_hierarchy = backend.bsr_agglomerate(pairs, totals_lengths, areas)
-
-    normalized_levels = _bsr_normalize(raw_levels)
-    ucm = backend.bsr_paint_levels(labels.shape, normalized_levels, pixel_groups)
-    hierarchy_values = _bsr_normalize(np.asarray([item[3] for item in raw_hierarchy], dtype=np.float64))
+    ucm, merges = backend.bsr_build(labels, oriented_channels)
     hierarchy = tuple(
-        {
-            "left": first,
-            "right": second,
-            "merged": merged,
-            "saliency": float(level),
-            "area": area,
-        }
-        for (first, second, merged, _raw_level, area), level in zip(
-            raw_hierarchy,
-            hierarchy_values,
-            strict=True,
-        )
+        {"left": first, "right": second, "merged": merged, "saliency": level, "area": area}
+        for first, second, merged, level, area in merges
     )
     return BsrUcmResult(ucm=ucm, hierarchy=hierarchy)
 

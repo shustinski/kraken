@@ -1,35 +1,30 @@
 """structural_watershed: debug images."""
-from __future__ import annotations
-from typing import TYPE_CHECKING
-import cv2
-import numpy as np
-from contour.utils import ensure_binary_mask, ensure_uint8
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from contour._native import backend
+from contour.utils import ensure_binary_mask, ensure_uint8
 from contour.vision.metal_recovery.structural_watershed_parts.geodesic_label_competition import (
     _label_boundary_map,
     _to_u8,
 )
 
+
 def _orientation_overlay(orientation: np.ndarray, coherence: np.ndarray) -> np.ndarray:
-    hsv = np.empty((*orientation.shape, 3), dtype=np.uint8)
-    angle = np.mod(orientation, np.pi)
-    hsv[:, :, 0] = np.clip(angle * (179.0 / np.pi), 0, 179).astype(np.uint8)
-    hsv[:, :, 1] = 255
-    hsv[:, :, 2] = np.clip(coherence * 255.0, 0, 255).astype(np.uint8)
-    return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    from contour._native import backend
+
+    return backend.metal_orientation_overlay(orientation, coherence)
+
 
 def _label_overlay(labels: np.ndarray) -> np.ndarray:
-    color = np.zeros((*labels.shape, 3), dtype=np.uint8)
-    positive = labels > 0
-    if not np.any(positive):
-        return color
-    hue = ((labels.astype(np.int32) * 37) % 180).astype(np.uint8)
-    hsv = np.zeros((*labels.shape, 3), dtype=np.uint8)
-    hsv[:, :, 0] = hue
-    hsv[:, :, 1] = 255
-    hsv[:, :, 2] = np.where(positive, 220, 0).astype(np.uint8)
-    hsv[labels < 0] = (0, 0, 255)
-    return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    from contour._native import backend
+
+    return backend.metal_label_overlay(labels, True)
+
 
 def _empty_debug(empty: np.ndarray) -> dict[str, np.ndarray]:
     empty_f32 = empty.astype(np.float32)
@@ -68,6 +63,7 @@ def _empty_debug(empty: np.ndarray) -> dict[str, np.ndarray]:
         "metal_structural_band_groups_rejected": empty_bgr,
     }
 
+
 def _debug_images(
     features: _StructuralFeatures,
     *,
@@ -83,8 +79,8 @@ def _debug_images(
 ) -> dict[str, np.ndarray]:
     return {
         "metal_structural_denoised": ensure_uint8(features.denoised),
-        "metal_structural_gx": cv2.convertScaleAbs(features.gradient_x),
-        "metal_structural_gy": cv2.convertScaleAbs(features.gradient_y),
+        "metal_structural_gx": backend.metal_abs_gradient(features.gradient_x),
+        "metal_structural_gy": backend.metal_abs_gradient(features.gradient_y),
         "metal_structural_gradient_magnitude": _to_u8(features.magnitude),
         "metal_structural_orientation": _orientation_overlay(
             features.structure_orientation,
@@ -106,6 +102,7 @@ def _debug_images(
         "metal_structural_gy_f32": features.gradient_y,
         "metal_structural_instance_labels_i32": instance_labels.astype(np.int32, copy=False),
     }
+
 
 if TYPE_CHECKING:
     from contour.vision.metal_recovery.structural_watershed_parts.extract_structural_features import _StructuralFeatures

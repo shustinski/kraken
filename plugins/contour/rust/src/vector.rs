@@ -21,6 +21,16 @@ pub(crate) mod width;
 
 pub(super) fn contour_points(py: Python<'_>, contour: &Bound<'_, PyAny>) -> PyResult<Vec<Point>> {
     use pyo3::buffer::PyBuffer;
+    // OpenCV tracing returns contiguous int32 contours. Convert as we read
+    // instead of allocating a second, float64 array for each contour.
+    if let Ok(buffer) = PyBuffer::<i32>::get(contour) {
+        if let Some(values) = buffer.as_slice(py) {
+            return Ok(values
+                .chunks_exact(2)
+                .map(|v| (f64::from(v[0].get()), f64::from(v[1].get())))
+                .collect());
+        }
+    }
     let np = py.import("numpy")?;
     let array = np
         .getattr("ascontiguousarray")?

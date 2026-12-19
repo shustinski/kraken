@@ -6,7 +6,7 @@ use pyo3::{
     buffer::PyBuffer,
     exceptions::PyValueError,
     prelude::*,
-    types::{PyByteArray, PyDict, PySlice},
+    types::{PyDict, PySlice},
 };
 
 pub(crate) fn gray<'py>(
@@ -48,6 +48,21 @@ pub(crate) fn binary_mask<'py>(
                 .call_method1("astype", (np.getattr("uint8")?,));
         }
     } else {
+        // A normalized mask is common at successive processing stages.
+        // Check in blocks to vectorize byte comparisons and exit early
+        // on grayscale data. The public result must own its storage.
+        if let Ok(buf) = PyBuffer::<u8>::get(&image) {
+            if let Some(data) = buf.as_slice(py) {
+                if data.chunks(4096).all(|chunk| {
+                    chunk
+                        .iter()
+                        .fold(0u8, |bits, p| bits | u8::from(!matches!(p.get(), 0 | 255)))
+                        == 0
+                }) {
+                    return image.call_method0("copy");
+                }
+            }
+        }
         // Two nonzero grey levels both belong to the foreground. Otsu
         // alone would discard the smaller one.
         let hist = cv.call_method1(
@@ -97,12 +112,36 @@ pub(crate) fn component_area<'py>(
             }
         })
         .collect();
-    // Only the lookup table crosses into NumPy. Index the result in one pass.
-    let table = np.call_method1(
-        "frombuffer",
-        (PyByteArray::new(py, &keep), np.getattr("uint8")?),
-    )?;
-    table.get_item(labels)
+    label_mask(&np, &labels, &keep)
+}
+
+/// Apply a byte lookup table to OpenCV component IDs directly. NumPy's
+/// advanced indexing would convert the table and widen the indices.
+pub(crate) fn label_mask<'py>(
+    np: &Bound<'py, PyModule>,
+    labels: &Bound<'py, PyAny>,
+    table: &[u8],
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = np.py();
+    let ids = PyBuffer::<i32>::get(labels)?;
+    let ids = ids
+        .as_slice(py)
+        .ok_or_else(|| PyValueError::new_err("Expected contiguous component labels"))?;
+    let out = np.call_method1("empty", (labels.getattr("shape")?, np.getattr("uint8")?))?;
+    let dst = PyBuffer::<u8>::get(&out)?;
+    let dst = dst
+        .as_mut_slice(py)
+        .ok_or_else(|| PyValueError::new_err("Expected writable mask"))?;
+    if ids.len() != dst.len() {
+        return Err(PyValueError::new_err("Component mask size mismatch"));
+    }
+    for (cell, id) in dst.iter().zip(ids) {
+        let value = table
+            .get(id.get() as usize)
+            .ok_or_else(|| PyValueError::new_err("Invalid component label"))?;
+        cell.set(*value);
+    }
+    Ok(out)
 }
 
 #[pyfunction]

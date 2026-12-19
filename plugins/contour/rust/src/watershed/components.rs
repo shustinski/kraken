@@ -1,17 +1,7 @@
 use super::{contiguous, output, pixels};
-use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*, types::PyBytes};
+use pyo3::{buffer::PyBuffer, exceptions::PyValueError, prelude::*};
 
-pub(super) fn lookup<'py>(
-    np: &Bound<'py, PyModule>,
-    labels: &Bound<'py, PyAny>,
-    table: &[u8],
-) -> PyResult<Bound<'py, PyAny>> {
-    np.call_method1(
-        "frombuffer",
-        (PyBytes::new(np.py(), table), np.getattr("uint8")?),
-    )?
-    .get_item(labels)
-}
+use crate::image::label_mask;
 
 #[pyfunction]
 pub(super) fn seeded_components<'py>(
@@ -47,7 +37,7 @@ pub(super) fn seeded_components<'py>(
         .iter()
         .map(|&n| if n >= minimum.max(1) { 255 } else { 0 })
         .collect();
-    lookup(&np, &labels, &table)
+    label_mask(&np, &labels, &table)
 }
 
 #[pyfunction]
@@ -77,7 +67,7 @@ pub(super) fn thin_components<'py>(
             keep[id.get() as usize] = 0;
         }
     }
-    lookup(&np, &labels, &keep)
+    label_mask(&np, &labels, &keep)
 }
 
 #[derive(Default)]
@@ -159,7 +149,7 @@ pub(super) fn rim_seeds<'py>(
         })
         .collect();
     keep[0] = 0;
-    lookup(&np, &labels, &keep)
+    label_mask(&np, &labels, &keep)
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

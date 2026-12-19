@@ -76,3 +76,26 @@ The comparison exits nonzero on a difference.
 .venv/Scripts/python plugins/contour/scripts/benchmark_layer.py tests/test_storage/test_big/img/m1 .test_runtime/m1-current --workers 6 --count 4900 --compare .test_runtime/m1-reference/report.json
 .venv/Scripts/python plugins/contour/scripts/benchmark_layer.py tests/test_storage/test_big/img/m1 .test_runtime/m1-structural --workers 4 --start 1793 --count 48 --structural
 ```
+
+## Profiling worker overhead
+
+Use the same plugin snapshot, CPython interpreter and input range as the
+layer benchmark. The worker profiler runs two-frame requests in one process
+so profiler output covers the actual computation, including garbage
+collection, and excludes pool startup and IPC. The default sample is
+1793–1840. Pass `--structural` to either command for the structural profile.
+
+```powershell
+.venv/Scripts/python plugins/contour/scripts/profile_worker.py tests/test_storage/test_big/img/m1 .test_runtime/worker-profile
+.venv/Scripts/python plugins/contour/scripts/profile_worker.py tests/test_storage/test_big/img/m1 .test_runtime/worker-probe --probe
+```
+
+The first command saves `worker.prof` and `profile.json`. Inspect call counts
+and cumulative time with `python -m pstats`. A PyO3 call can include native
+work that cProfile cannot attribute to individual library calls. The separate
+probe records counts and inclusive nanoseconds at selected Python-visible
+entry points in `probe.json`, including calls made from Rust using the Python
+bindings. It temporarily wraps functions in the profiling process. Aliases
+captured before wrapping and direct native calls are outside the probe.
+Timings overlap and include useful work as well as binding costs. Compare
+CIF hashes and use the uninstrumented layer benchmark for performance claims.

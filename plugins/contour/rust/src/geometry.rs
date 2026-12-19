@@ -76,10 +76,13 @@ fn key(p: Point) -> (u64, u64) {
 }
 #[pyfunction]
 pub(crate) fn polygon_metrics(points: Vec<Point>) -> PyResult<PolygonMetrics> {
+    metrics(&points)
+}
+pub(crate) fn metrics(points: &[Point]) -> PyResult<PolygonMetrics> {
     if points.is_empty() {
         return Ok((0., 0., (0, 0, 0, 0)));
     }
-    for &(x, y) in &points {
+    for &(x, y) in points {
         if !x.is_finite() || !y.is_finite() {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "cannot convert non-finite coordinate to integer",
@@ -472,8 +475,17 @@ impl ContactSpatialIndex {
 
 #[pyfunction]
 pub(crate) fn ring_valid_geos(py: Python<'_>, points: Vec<Point>) -> PyResult<bool> {
+    valid_geos(py, &points)
+}
+
+pub(crate) fn valid_geos(py: Python<'_>, points: &[Point]) -> PyResult<bool> {
     let shapely = py.import("shapely")?;
-    let polygon = shapely.call_method1("polygons", (points,))?;
+    let polygon = if points.is_empty() {
+        shapely.call_method1("polygons", (Vec::<Point>::new(),))?
+    } else {
+        let coords = coordinates::point_array(py, points, "float64", |v| v)?;
+        shapely.call_method1("polygons", (coords,))?
+    };
     Ok(shapely.call_method1("is_valid", (&polygon,))?.is_truthy()?
         && !shapely.call_method1("is_empty", (&polygon,))?.is_truthy()?
         && shapely
@@ -654,7 +666,7 @@ fn offset_conductors<'py>(
 }
 
 mod coordinates;
-pub(crate) use coordinates::{integer_points, normalize_ring};
+pub(crate) use coordinates::{integer_points, normalize_ring, point_array};
 
 #[cfg(test)]
 mod tests {

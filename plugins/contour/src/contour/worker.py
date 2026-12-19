@@ -84,6 +84,7 @@ def _vectorize(frame, *, pipeline, settings, output_directory) -> None:
         save_options=SaveOptions(save_cif=True),
         source_image=image,
         include_images_in_result=False,
+        retain_recognition_base=False,
     )
     if result.error:
         raise RuntimeError(f"Contour failed for {source.name}: {result.error}")

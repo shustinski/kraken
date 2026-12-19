@@ -1,10 +1,8 @@
 use super::{vector_localize, vector_remove_collinear, Point};
 use pyo3::prelude::*;
 
-fn array<'py>(py: Python<'py>, points: Vec<Point>) -> PyResult<Bound<'py, PyAny>> {
-    let np = py.import("numpy")?;
-    np.getattr("asarray")?
-        .call1((points, np.getattr("int32")?))?
+fn array<'py>(py: Python<'py>, points: &[Point]) -> PyResult<Bound<'py, PyAny>> {
+    crate::geometry::point_array(py, points, "int32", |v| v as i32)?
         .call_method1("reshape", (-1, 1, 2))
 }
 
@@ -28,9 +26,9 @@ pub fn vector_filled_iou(
     let a = zeros(py, shape)?;
     let b = zeros(py, shape)?;
     cv.getattr("fillPoly")?
-        .call1((&a, vec![array(py, rings[0].clone())?], 255))?;
+        .call1((&a, vec![array(py, &rings[0])?], 255))?;
     cv.getattr("fillPoly")?
-        .call1((&b, vec![array(py, rings[1].clone())?], 255))?;
+        .call1((&b, vec![array(py, &rings[1])?], 255))?;
     let inter = cv
         .getattr("countNonZero")?
         .call1((cv.getattr("bitwise_and")?.call1((&a, &b))?,))?
@@ -89,6 +87,9 @@ pub fn vector_repair_candidates(
     let closed = cv
         .getattr("morphologyEx")?
         .call1((mask, cv.getattr("MORPH_CLOSE")?, kernel))?;
+    // Both OpenCV chain modes can compact to the exact same rejected
+    // outline. Retain just the last failure for this repair operation.
+    let mut previous_invalid = None;
     for candidate_mask in [mask, &closed] {
         for chain in [1, 2] {
             let contours = cv
@@ -111,9 +112,13 @@ pub fn vector_repair_candidates(
             }
             if let Some(contour) = best {
                 if let Some(candidate) = vector_candidate(&contour, chain)? {
+                    if previous_invalid.as_ref() == Some(&candidate) {
+                        continue;
+                    }
                     if super::finalize::valid(py, &candidate)? {
                         return Ok(Some(candidate));
                     }
+                    previous_invalid = Some(candidate);
                 }
             }
         }
@@ -147,7 +152,7 @@ pub fn vector_repair(
     let (localized, local_shape, offset) = vector_localize(vec![original], shape, 2);
     let mask = zeros(py, local_shape)?;
     let cv = py.import("cv2")?;
-    let contour = array(py, localized[0].clone())?;
+    let contour = array(py, &localized[0])?;
     if has_source {
         cv.getattr("drawContours")?
             .call1((&mask, vec![contour], -1, 255, -1))?;

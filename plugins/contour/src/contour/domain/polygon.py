@@ -72,10 +72,10 @@ class PolygonData:
             object.__setattr__(self, "_description_invalid_reason", _REASON_UNSET)
 
     def __post_init__(self, _points_normalized: bool) -> None:
-        if _points_normalized:
-            self.points = list(self.points)
-            return
-        self.points = integer_points(self.points)
+        # Initialization has no observers. Avoid comparing two full lists
+        # and invalidating an empty cache via the editing setter.
+        points = list(self.points) if _points_normalized else integer_points(self.points)
+        object.__setattr__(self, "points", points)
 
     def description_is_invalid(self) -> bool:
         """True for truly invalid outlines (e.g. self-crossing), not CIF keyhole bridges.
@@ -118,7 +118,7 @@ class PolygonData:
     def clone(self) -> PolygonData:
         cloned = PolygonData(
             id=self.id,
-            points=list(self.points),
+            points=self.points,
             is_hole=self.is_hole,
             parent_id=self.parent_id,
             category=str(self.category),

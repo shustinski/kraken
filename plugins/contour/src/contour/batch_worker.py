@@ -121,6 +121,7 @@ def process_batch_chunk(
             display_settings=display_settings,
             pipeline=pipeline,
             image_loader=image_loader,
+            retain_recognition_base=False,
         )
         return BatchImageMetadata(
             image_path=image_path,

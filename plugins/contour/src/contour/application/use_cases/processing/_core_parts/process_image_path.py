@@ -1,11 +1,27 @@
 """_core: process image path."""
+
 from __future__ import annotations
+
 import io
 import pstats
 from collections.abc import Callable
 from typing import Any
+
 import numpy as np
+
+from contour.application.processing import (
+    BatchFrameTiming,
+    BatchImageResult,
+    ContourExtractionSettings,
+    DisplaySettings,
+    SaveOptions,
+)
+from contour.application.use_cases.processing._core_parts.process_image_path_impl import _process_image_path_impl
 from contour.domain import PolygonData
+from contour.pipeline import PreprocessingPipeline
+from contour.serializers import save_result_bundle
+from contour.utils import load_image_color
+
 from .....infrastructure.profiling import (
     SharedProfile,
     processing_profiling_enabled,
@@ -14,18 +30,7 @@ from .....infrastructure.profiling import (
     try_enable_profiler,
     write_profile_report,
 )
-from contour.pipeline import PreprocessingPipeline
-from contour.serializers import save_result_bundle
-from contour.utils import load_image_color
-from contour.application.processing import (
-    BatchFrameTiming,
-    BatchImageResult,
-    ContourExtractionSettings,
-    DisplaySettings,
-    SaveOptions,
-)
 
-from contour.application.use_cases.processing._core_parts.process_image_path_impl import _process_image_path_impl
 
 def process_image_path(
     image_path: str,
@@ -42,6 +47,7 @@ def process_image_path(
     save_bundle: Callable[..., dict[str, str]] = save_result_bundle,
     include_images_in_result: bool = True,
     passthrough_polygons: list[PolygonData] | None = None,
+    retain_recognition_base: bool = True,
 ) -> BatchImageResult:
     if processing_profiling_enabled():
         profiler = SharedProfile()
@@ -58,6 +64,7 @@ def process_image_path(
                 preprocessed_image=preprocessed_image,
                 pipeline=pipeline,
                 image_loader=image_loader,
+                retain_recognition_base=retain_recognition_base,
                 save_bundle=save_bundle,
                 include_images_in_result=include_images_in_result,
                 passthrough_polygons=passthrough_polygons,
@@ -89,10 +96,12 @@ def process_image_path(
         preprocessed_image=preprocessed_image,
         pipeline=pipeline,
         image_loader=image_loader,
+        retain_recognition_base=retain_recognition_base,
         save_bundle=save_bundle,
         include_images_in_result=include_images_in_result,
         passthrough_polygons=passthrough_polygons,
     )
+
 
 def process_image_path_timed(
     image_path: str,
@@ -104,6 +113,7 @@ def process_image_path_timed(
     *,
     pipeline: PreprocessingPipeline | None = None,
     image_loader: Callable[[str], np.ndarray] = load_image_color,
+    retain_recognition_base: bool = True,
 ) -> tuple[BatchImageResult, BatchFrameTiming]:
     timing = BatchFrameTiming()
     result = _process_image_path_impl(
@@ -115,6 +125,7 @@ def process_image_path_timed(
         display_settings=display_settings,
         pipeline=pipeline,
         image_loader=image_loader,
+        retain_recognition_base=retain_recognition_base,
         include_images_in_result=False,
         timing=timing,
     )

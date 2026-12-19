@@ -146,3 +146,28 @@ pub(crate) fn normalize_ring(mut points: Vec<Point>) -> PyResult<Vec<Point>> {
     }
     Ok(points)
 }
+
+/// Write directly to a NumPy allocation instead of allocating a Python
+/// tuple and two scalar objects per vertex and letting NumPy parse them.
+pub(crate) fn point_array<'py, T: pyo3::buffer::Element + Copy>(
+    py: Python<'py>,
+    points: &[Point],
+    dtype: &str,
+    cast: impl Fn(f64) -> T,
+) -> PyResult<Bound<'py, PyAny>> {
+    use pyo3::{buffer::PyBuffer, exceptions::PyValueError};
+    let np = py.import("numpy")?;
+    let out = np.call_method1("empty", ((points.len(), 2), np.getattr(dtype)?))?;
+    let buffer = PyBuffer::<T>::get(&out)?;
+    let data = buffer
+        .as_mut_slice(py)
+        .ok_or_else(|| PyValueError::new_err("Expected writable coordinate array"))?;
+    if data.len() != points.len() * 2 {
+        return Err(PyValueError::new_err("Coordinate array size mismatch"));
+    }
+    for (row, &(x, y)) in data.chunks_exact(2).zip(points) {
+        row[0].set(cast(x));
+        row[1].set(cast(y));
+    }
+    Ok(out)
+}

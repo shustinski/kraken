@@ -322,7 +322,7 @@ pub(super) fn ridge_regions<'py>(
         })
         .collect();
     table[0] = 0;
-    let mut result = super::components::lookup(&np, &labels, &table)?;
+    let mut result = crate::image::label_mask(&np, &labels, &table)?;
     if let Some(mask) = confirmed {
         result = cv.call_method1("bitwise_or", (mask, result))?;
     }

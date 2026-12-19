@@ -1,4 +1,4 @@
-use super::finalize::vector_finalize;
+use super::finalize::Finalization;
 use super::helpers::*;
 use super::matching::{vector_fixed_via, vector_suppress_vias};
 use super::width::vector_width;
@@ -114,7 +114,6 @@ pub fn vector_extract(
 ) -> PyResult<Py<PyAny>> {
     let module = py.import("contour.contour_extractor")?;
     let cv = py.import("cv2")?;
-    let np = py.import("numpy")?;
     let binary = py
         .import("contour.utils")?
         .getattr("ensure_binary_mask")?
@@ -136,28 +135,26 @@ pub fn vector_extract(
             cv.getattr("CHAIN_APPROX_SIMPLE")?,
         ),
     )?;
-    let found =
-        cv.getattr("findContours")?
-            .call1((binary.call_method0("copy")?, &retrieval, &chain))?;
+    let found = cv
+        .getattr("findContours")?
+        .call1((&binary, &retrieval, &chain))?;
     let contours = found.get_item(0)?;
     let hierarchy = found.get_item(1)?;
     let output = PyList::empty(py);
     if contours.len()? == 0 {
         return Ok(output.into_any().unbind());
     }
-    py.import("contour.application.preview_cancellation")?
-        .getattr("raise_if_preview_cancelled")?
-        .call0()?;
-    let use_dense = chain.extract::<i32>()?
-        == cv.getattr("CHAIN_APPROX_SIMPLE")?.extract::<i32>()?
-        && number(config, "epsilon")? > 0.;
+    let cancel = py
+        .import("contour.application.preview_cancellation")?
+        .getattr("raise_if_preview_cancelled")?;
+    cancel.call0()?;
+    let chain_id = chain.extract::<i32>()?;
+    let epsilon_setting = number(config, "epsilon")?;
+    let use_dense =
+        chain_id == cv.getattr("CHAIN_APPROX_SIMPLE")?.extract::<i32>()? && epsilon_setting > 0.;
     let dense = if use_dense {
         cv.getattr("findContours")?
-            .call1((
-                binary.call_method0("copy")?,
-                &retrieval,
-                cv.getattr("CHAIN_APPROX_NONE")?,
-            ))?
+            .call1((&binary, &retrieval, cv.getattr("CHAIN_APPROX_NONE")?))?
             .get_item(0)?
     } else {
         py.None().into_bound(py)
@@ -182,77 +179,90 @@ pub fn vector_extract(
         }
         depths.push(depth);
     }
-    let via = config.getattr("object_type")?.extract::<String>()? == "via"
-        || config.getattr("output_mode")?.extract::<String>()? == "box";
+    // Config is fixed for a frame. Extract filters once outside the contour loop.
+    let finalization = Finalization::read(config)?;
+    let via = finalization.via;
+    let has_children = parents.iter().any(|p| *p >= 0);
+    let minimum = MinimumSize::read(config, has_children)?;
+    let limit = |name: &str| -> PyResult<f64> {
+        Ok(config
+            .getattr(name)?
+            .extract::<Option<f64>>()?
+            .unwrap_or(f64::INFINITY))
+    };
+    let max_area = limit("max_area")?;
+    let max_perimeter = limit("max_perimeter")?;
+    let max_width = limit("max_bbox_width")?;
+    let max_height = limit("max_bbox_height")?;
+    let max_aspect = limit("max_aspect_ratio")?;
+    let max_depth = limit("max_hierarchy_depth")?;
+    let hole_ratio = config
+        .getattr("max_hole_area_ratio")?
+        .extract::<Option<f64>>()?;
+    let need_parent_area = has_children && hole_ratio.is_some();
+    let min_solidity = number(config, "min_solidity")?;
+    let min_extent = number(config, "min_extent")?;
+    let min_width = number(config, "min_polygon_width_px")?;
+    let min_depth = number(config, "min_hierarchy_depth")?;
+    let min_aspect = number(config, "min_aspect_ratio")?;
+    let min_points = 3.max(config.getattr("min_points")?.extract::<i64>()?) as usize;
+    let exclude_border = config.getattr("exclude_border_touching")?.is_truthy()?;
+    let relative = config.getattr("epsilon_relative")?.is_truthy()?;
+    let preserve = config.getattr("preserve_corners")?.extract::<bool>()?;
     let mut areas = HashMap::new();
     let mut kept: Vec<(usize, i64, Vec<Point>, f64, f64, Bbox)> = Vec::new();
     for (i, contour) in contours.try_iter()?.enumerate() {
         let contour = contour?;
         if i & 7 == 0 {
-            py.import("contour.application.preview_cancellation")?
-                .getattr("raise_if_preview_cancelled")?
-                .call0()?;
+            cancel.call0()?;
         }
         if contour.is_none() || contour.len()? < 3 {
             continue;
         }
-        areas.insert(
-            i,
-            cv.getattr("contourArea")?
-                .call1((&contour,))?
-                .extract::<f64>()?
-                .abs(),
-        );
-        if vector_cannot_pass(py, &contour, config, depths[i] % 2 != 0)? {
+        if need_parent_area {
+            areas.insert(
+                i,
+                cv.getattr("contourArea")?
+                    .call1((&contour,))?
+                    .extract::<f64>()?
+                    .abs(),
+            );
+        }
+        if minimum.rejects(&cv, &contour, depths[i] % 2 != 0)? {
             continue;
         }
-        let raw = vector_raw(
-            py,
-            &contour,
-            i,
-            chain.extract()?,
-            &dense,
-            use_dense,
-            aligned,
-        )?
-        .into_bound(py);
-        let mut epsilon = number(config, "epsilon")?;
-        if config.getattr("epsilon_relative")?.is_truthy()? {
+        let raw = vector_raw(py, &contour, i, chain_id, &dense, use_dense, aligned)?.into_bound(py);
+        let mut epsilon = epsilon_setting;
+        if relative {
             epsilon *= cv
                 .getattr("arcLength")?
                 .call1((&raw, true))?
                 .extract::<f64>()?;
         }
         let approx = if epsilon > 0. {
-            vector_adaptive(
-                py,
-                &raw,
-                epsilon,
-                config.getattr("preserve_corners")?.extract()?,
-            )?
-            .into_bound(py)
+            vector_adaptive(py, &raw, epsilon, preserve)?.into_bound(py)
         } else {
             contour.clone()
         };
         let coords = contour_points(py, &approx)?;
-        let Some(points) = vector_finalize(py, coords, &raw, (h, w), config)? else {
+        let Some(points) = finalization.apply(py, coords, &raw, (h, w), config)? else {
             continue;
         };
-        if points.len() < (3.max(config.getattr("min_points")?.extract::<i64>()?) as usize) {
+        if points.len() < min_points {
             continue;
         }
-        let (area, perimeter, bbox) = crate::geometry::polygon_metrics(points.clone())?;
+        let (area, perimeter, bbox) = crate::geometry::metrics(&points)?;
         let (x, y, bw, bh) = bbox;
         if area <= 0.
             || perimeter <= 0.
-            || (number(config, "min_area")? > 0. && area < number(config, "min_area")?)
-            || exceeds(config, "max_area", area)?
-            || perimeter < number(config, "min_perimeter")?
-            || exceeds(config, "max_perimeter", perimeter)?
-            || (bw as f64) < number(config, "min_bbox_width")?
-            || exceeds(config, "max_bbox_width", bw as f64)?
-            || (bh as f64) < number(config, "min_bbox_height")?
-            || exceeds(config, "max_bbox_height", bh as f64)?
+            || area < minimum.area
+            || area > max_area
+            || perimeter < minimum.perimeter
+            || perimeter > max_perimeter
+            || (bw as f64) < minimum.width
+            || bw as f64 > max_width
+            || (bh as f64) < minimum.height
+            || bh as f64 > max_height
         {
             continue;
         }
@@ -276,72 +286,74 @@ pub fn vector_extract(
             }
         }
         let aspect = bw as f64 / bh.max(1) as f64;
-        if aspect < number(config, "min_aspect_ratio")?
-            || exceeds(config, "max_aspect_ratio", aspect)?
-        {
+        if aspect < min_aspect || aspect > max_aspect {
             continue;
         }
-        if config.getattr("exclude_border_touching")?.is_truthy()?
-            && (x <= 0 || y <= 0 || x + bw >= w || y + bh >= h)
-        {
+        if exclude_border && (x <= 0 || y <= 0 || x + bw >= w || y + bh >= h) {
             continue;
         }
         let depth = depths[i];
         let parent = parents[i];
         let hole = depth % 2 != 0;
-        if (depth as f64) < number(config, "min_hierarchy_depth")?
-            || exceeds(config, "max_hierarchy_depth", depth as f64)?
-        {
+        if (depth as f64) < min_depth || depth as f64 > max_depth {
             continue;
         }
-        let arr = np
-            .getattr("asarray")?
-            .call1((&points, np.getattr("float32")?))?
-            .call_method1("reshape", (-1, 1, 2))?;
-        let hull = cv.getattr("convexHull")?.call1((arr,))?;
-        let hull_area = if !hull.is_none() && hull.len()? >= 3 {
-            cv.getattr("contourArea")?
-                .call1((hull,))?
-                .extract::<f64>()?
-                .abs()
-        } else {
-            0.
-        };
-        let solidity = if hull_area > 0. { area / hull_area } else { 0. };
-        if solidity < number(config, "min_solidity")?
-            || area / ((bw * bh).max(1) as f64) < number(config, "min_extent")?
-        {
+        if min_solidity > 0. {
+            let arr = crate::geometry::point_array(py, &points, "float32", |v| v as f32)?
+                .call_method1("reshape", (-1, 1, 2))?;
+            let hull = cv.getattr("convexHull")?.call1((arr,))?;
+            let hull_area = if !hull.is_none() && hull.len()? >= 3 {
+                cv.getattr("contourArea")?
+                    .call1((hull,))?
+                    .extract::<f64>()?
+                    .abs()
+            } else {
+                0.
+            };
+            let solidity = if hull_area > 0. { area / hull_area } else { 0. };
+            if solidity < min_solidity {
+                continue;
+            }
+        }
+        if area / ((bw * bh).max(1) as f64) < min_extent {
             continue;
         }
-        if hole && area < number(config, "min_inner_hole_area")? {
+        if hole && area < minimum.inner {
             continue;
         }
         if hole && parent != -1 {
             let pa = *areas.get(&(parent as usize)).unwrap_or(&0.);
-            if pa > 0. && exceeds(config, "max_hole_area_ratio", area / pa)? {
+            if pa > 0. && hole_ratio.is_some_and(|limit| area / pa > limit) {
                 continue;
             }
         }
-        if number(config, "min_polygon_width_px")? > 0. && !hole {
+        if min_width > 0. && !hole {
             let width = vector_width(py, &binary, &contour, 20.)?.0;
-            if width < number(config, "min_polygon_width_px")? {
+            if width < min_width {
                 continue;
             }
         }
         kept.push((i, parent, points, area, perimeter, out_bbox));
     }
     let ids: HashMap<usize, usize> = kept.iter().enumerate().map(|(i, k)| (k.0, i + 1)).collect();
+    let polygon_type = py.import("contour.domain")?.getattr("PolygonData")?;
     for (j, (i, parent, points, area, perimeter, bbox)) in kept.into_iter().enumerate() {
         let (points, area, perimeter, bbox) = if via {
             let points = vector_box_points(bbox);
-            let (area, perimeter, bbox) = crate::geometry::polygon_metrics(points.clone())?;
+            let (area, perimeter, bbox) = crate::geometry::metrics(&points)?;
             (points, area, perimeter, bbox)
         } else {
             (points, area, perimeter, bbox)
         };
         let kwargs = PyDict::new(py);
         kwargs.set_item("id", j + 1)?;
-        kwargs.set_item("points", points)?;
+        // Finalization returned integer pixel coordinates. Do not send
+        // floats through the Python constructor and back into Rust again.
+        kwargs.set_item(
+            "points",
+            PyList::new(py, points.iter().map(|&(x, y)| (x as i64, y as i64)))?,
+        )?;
+        kwargs.set_item("_points_normalized", true)?;
         kwargs.set_item("is_hole", !via && depths[i] % 2 != 0)?;
         kwargs.set_item(
             "parent_id",
@@ -356,11 +368,7 @@ pub fn vector_extract(
         kwargs.set_item("area", area)?;
         kwargs.set_item("perimeter", perimeter)?;
         kwargs.set_item("bbox", bbox)?;
-        output.append(
-            py.import("contour.domain")?
-                .getattr("PolygonData")?
-                .call((), Some(&kwargs))?,
-        )?;
+        output.append(polygon_type.call((), Some(&kwargs))?)?;
     }
     if via {
         vector_suppress_vias(py, &output)

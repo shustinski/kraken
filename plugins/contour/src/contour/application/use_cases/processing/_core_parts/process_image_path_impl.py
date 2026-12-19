@@ -58,6 +58,7 @@ def _process_image_path_impl(
     include_images_in_result: bool = True,
     passthrough_polygons: list[PolygonData] | None = None,
     timing: BatchFrameTiming | None = None,
+    retain_recognition_base: bool = True,
 ) -> BatchImageResult:
     frame_started = perf_counter()
     raise_if_preview_cancelled()
@@ -189,11 +190,12 @@ def _process_image_path_impl(
             debug_gradient_maps = dict(base_metal_maps)
     if include_images_in_result and metal_debug_extra and "mask" not in debug_gradient_maps:
         debug_gradient_maps["mask"] = ensure_binary_mask(mask)
-    recognition_base = [polygon.clone() for polygon in polygons]
-    polygons = offset_conductor_polygons(
-        recognition_base,
-        float(getattr(contour_settings, "metal_conductor_size_offset_px", 0.0) or 0.0),
-    )
+    # Worker-only exports never edit the result. Preserve an independent
+    # unmodified base for interactive callers, including the timed API.
+    offset = float(getattr(contour_settings, "metal_conductor_size_offset_px", 0.0) or 0.0)
+    recognition_base = [polygon.clone() for polygon in polygons] if retain_recognition_base else []
+    if retain_recognition_base or offset != 0.0:
+        polygons = offset_conductor_polygons(polygons, offset)
     saved_files = {}
     if output_directory:
         phase_started = perf_counter()

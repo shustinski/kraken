@@ -192,11 +192,7 @@ fn weak_core<'py>(
             }
         })
         .collect();
-    let table = np.call_method1(
-        "frombuffer",
-        (pyo3::types::PyBytes::new(py, &keep), np.getattr("uint8")?),
-    )?;
-    table.get_item(labels)
+    crate::image::label_mask(&np, &labels, &keep)
 }
 
 #[pyfunction]

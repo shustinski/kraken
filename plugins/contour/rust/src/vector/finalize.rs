@@ -10,7 +10,7 @@ pub(super) fn integer_points(_py: Python<'_>, points: Vec<Point>) -> PyResult<Ve
 }
 pub(super) fn valid(py: Python<'_>, points: &[Point]) -> PyResult<bool> {
     if points.len() >= 16 {
-        crate::geometry::ring_valid_geos(py, points.to_vec())
+        crate::geometry::valid_geos(py, points)
     } else {
         Ok(crate::geometry::ring_valid_small(points.to_vec()))
     }
@@ -60,10 +60,7 @@ pub fn vector_repair_invalid(
     let epsilon = config.getattr("epsilon")?.extract::<f64>()?;
     let angle = config.getattr("min_polygon_angle")?.extract::<f64>()?;
     if epsilon > 0. {
-        let np = py.import("numpy")?;
-        let arr = np
-            .getattr("asarray")?
-            .call1((&repaired, np.getattr("float32")?))?
+        let arr = crate::geometry::point_array(py, &repaired, "float32", |v| v as f32)?
             .call_method1("reshape", (-1, 1, 2))?;
         let epsilon = if config.getattr("epsilon_relative")?.is_truthy()? {
             epsilon
@@ -103,6 +100,42 @@ pub fn vector_repair_invalid(
     }
     Ok(Some(candidate))
 }
+pub(super) struct Finalization {
+    pub via: bool,
+    compress_axes: bool,
+    angle: f64,
+}
+impl Finalization {
+    pub fn read(config: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let object = config.getattr("object_type")?;
+        let boxed = config.getattr("output_mode")?.eq("box")?;
+        Ok(Self {
+            via: object.eq("via")? || boxed,
+            compress_axes: object.eq("conductor")? && !boxed,
+            angle: config.getattr("min_polygon_angle")?.extract()?,
+        })
+    }
+    pub fn apply(
+        &self,
+        py: Python<'_>,
+        points: Vec<Point>,
+        raw: &Bound<'_, PyAny>,
+        shape: (i64, i64),
+        config: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<Vec<Point>>> {
+        let mut points = clean(integer_points(py, points)?, self.angle);
+        if self.compress_axes {
+            points = vector_dedupe(vector_compress_axes(points, 0.5), 0.35);
+        }
+        if points.len() < 3 {
+            return Ok(None);
+        }
+        if self.via || valid(py, &points)? {
+            return Ok(Some(points));
+        }
+        vector_repair_invalid(py, points, raw, shape, config)
+    }
+}
 #[pyfunction]
 pub fn vector_finalize(
     py: Python<'_>,
@@ -111,20 +144,7 @@ pub fn vector_finalize(
     shape: (i64, i64),
     config: &Bound<'_, PyAny>,
 ) -> PyResult<Option<Vec<Point>>> {
-    let angle = config.getattr("min_polygon_angle")?.extract::<f64>()?;
-    let mut points = clean(integer_points(py, points)?, angle);
-    let object = config.getattr("object_type")?.extract::<String>()?;
-    let mode = config.getattr("output_mode")?.extract::<String>()?;
-    if object == "conductor" && mode != "box" {
-        points = vector_dedupe(vector_compress_axes(points, 0.5), 0.35);
-    }
-    if points.len() < 3 {
-        return Ok(None);
-    }
-    if object == "via" || mode == "box" || valid(py, &points)? {
-        return Ok(Some(points));
-    }
-    vector_repair_invalid(py, points, raw, shape, config)
+    Finalization::read(config)?.apply(py, points, raw, shape, config)
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vector_meets_angle, m)?)?;

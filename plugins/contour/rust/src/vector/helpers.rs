@@ -57,6 +57,79 @@ pub fn vector_raw(
     }
     super::matching::vector_match_dense(py, contour, index, dense)
 }
+pub(super) struct MinimumSize {
+    pub area: f64,
+    pub inner: f64,
+    pub perimeter: f64,
+    pub width: f64,
+    pub height: f64,
+}
+impl MinimumSize {
+    pub fn read(config: &Bound<'_, PyAny>, has_holes: bool) -> PyResult<Self> {
+        Ok(Self {
+            area: number(config, "min_area")?,
+            inner: if has_holes {
+                number(config, "min_inner_hole_area")?
+            } else {
+                0.
+            },
+            perimeter: number(config, "min_perimeter")?,
+            width: number(config, "min_bbox_width")?,
+            height: number(config, "min_bbox_height")?,
+        })
+    }
+    pub fn rejects(
+        &self,
+        cv: &Bound<'_, PyModule>,
+        contour: &Bound<'_, PyAny>,
+        hole: bool,
+    ) -> PyResult<bool> {
+        let min_area = if hole {
+            self.area.max(0.).max(self.inner)
+        } else {
+            self.area.max(0.)
+        };
+        if min_area > 0. {
+            let hull = cv.getattr("convexHull")?.call1((contour,))?;
+            let upper = cv
+                .getattr("contourArea")?
+                .call1((&hull,))?
+                .extract::<f64>()?
+                .abs()
+                + cv.getattr("arcLength")?
+                    .call1((hull, true))?
+                    .extract::<f64>()?
+                + 4.;
+            if upper < min_area {
+                return Ok(true);
+            }
+        }
+        let min_perimeter = self.perimeter;
+        if min_perimeter > 0.
+            && cv
+                .getattr("arcLength")?
+                .call1((contour, true))?
+                .extract::<f64>()?
+                * 1.5
+                + 4.
+                < min_perimeter
+        {
+            return Ok(true);
+        }
+        let mw = self.width;
+        let mh = self.height;
+        if mw > 0. || mh > 0. {
+            let (_, _, w, h) = cv
+                .getattr("boundingRect")?
+                .call1((contour,))?
+                .extract::<Bbox>()?;
+            if ((w + 2) as f64) < mw || ((h + 2) as f64) < mh {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
 #[pyfunction]
 pub fn vector_cannot_pass(
     py: Python<'_>,
@@ -64,50 +137,7 @@ pub fn vector_cannot_pass(
     config: &Bound<'_, PyAny>,
     hole: bool,
 ) -> PyResult<bool> {
-    let cv = py.import("cv2")?;
-    let mut min_area = number(config, "min_area")?.max(0.);
-    if hole {
-        min_area = min_area.max(number(config, "min_inner_hole_area")?);
-    }
-    if min_area > 0. {
-        let hull = cv.getattr("convexHull")?.call1((contour,))?;
-        let upper = cv
-            .getattr("contourArea")?
-            .call1((&hull,))?
-            .extract::<f64>()?
-            .abs()
-            + cv.getattr("arcLength")?
-                .call1((hull, true))?
-                .extract::<f64>()?
-            + 4.;
-        if upper < min_area {
-            return Ok(true);
-        }
-    }
-    let min_perimeter = number(config, "min_perimeter")?;
-    if min_perimeter > 0.
-        && cv
-            .getattr("arcLength")?
-            .call1((contour, true))?
-            .extract::<f64>()?
-            * 1.5
-            + 4.
-            < min_perimeter
-    {
-        return Ok(true);
-    }
-    let mw = number(config, "min_bbox_width")?;
-    let mh = number(config, "min_bbox_height")?;
-    if mw > 0. || mh > 0. {
-        let (_, _, w, h) = cv
-            .getattr("boundingRect")?
-            .call1((contour,))?
-            .extract::<Bbox>()?;
-        if ((w + 2) as f64) < mw || ((h + 2) as f64) < mh {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    MinimumSize::read(config, hole)?.rejects(&py.import("cv2")?, contour, hole)
 }
 #[pyfunction]
 pub fn vector_box_points(b: Bbox) -> Vec<Point> {

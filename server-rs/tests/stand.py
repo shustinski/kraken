@@ -309,7 +309,19 @@ def recovery(c, client, pid, a, b, la, lb, env):
     return generation
 
 
-def interrupt_write(c, client, pid, a, b, la, lb, generation, env):
+def wait_for_lock(db, db_name):
+    until = time.monotonic() + 7
+    while time.monotonic() < until:
+        db.execute("SELECT pg_stat_clear_snapshot()")
+        if db.execute(
+            "SELECT 1 FROM pg_stat_activity WHERE usename=%s AND wait_event_type='Lock'", (db_name,)
+        ).fetchone():
+            return
+        time.sleep(0.03)
+    raise TimeoutError("worker did not reach SQL barrier")
+
+
+def interrupt_write(c, client, pid, a, b, la, generation, env):
     """Hold a row, observe the worker actually blocked in SQL, then kill just that worker."""
     db_name = f"krp_{str(a.id).replace('-', '')}_g{generation}"
     headers = {"Idempotency-Key": "interrupted", "If-Match": "3", "X-Kraken-Project-Generation": str(generation)}
@@ -319,16 +331,7 @@ def interrupt_write(c, client, pid, a, b, la, lb, generation, env):
         ) as db:
             db.execute("SELECT * FROM project FOR UPDATE")
             pending = pool.submit(c.put, frame(a, la), content=image(98), headers=headers)
-            until = time.monotonic() + 7
-            while time.monotonic() < until:
-                db.execute("SELECT pg_stat_clear_snapshot()")
-                if db.execute(
-                    "SELECT 1 FROM pg_stat_activity WHERE usename=%s AND wait_event_type='Lock'", (db_name,)
-                ).fetchone():
-                    break
-                time.sleep(0.03)
-            else:
-                raise TimeoutError("worker did not reach SQL barrier")
+            wait_for_lock(db, db_name)
             pb = child(pid, b)
             prior = client.get_project(b.id)
             changed = client.rename_project(
@@ -357,6 +360,79 @@ def interrupt_write(c, client, pid, a, b, la, lb, generation, env):
     print("PASS killed writer inside transaction, B advanced, retry committed once", flush=True)
 
 
+def lost_ack(c, client, pid, a, la, generation, env):
+    """Delay the catalog ack until after the project has committed and the HTTP client has left."""
+    name = f"krp_{str(a.id).replace('-', '')}_g{generation}"
+    conn = dict(host=env["PGHOST"], port=env["PGPORT"], user=env["PGUSER"], password=env["PGPASSWORD"])
+    headers = {"Idempotency-Key": "lost-ack", "If-Match": "4", "X-Kraken-Project-Generation": str(generation)}
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(**conn, dbname="kraken_system") as catalog_db:
+        with psycopg.connect(**conn, dbname=name) as project_db:
+            project_db.execute("SELECT * FROM project FOR UPDATE")
+            pending = pool.submit(c.put, frame(a, la), content=image(84), headers=headers, timeout=2)
+            wait_for_lock(project_db, name)
+            catalog_db.execute("SELECT id FROM projects WHERE id=%s FOR UPDATE", (str(a.id),))
+            project_db.commit()
+            try:
+                pending.result()
+            except httpx.ReadTimeout:
+                (receipt,) = project_db.execute("SELECT reply FROM commands WHERE request_key='lost-ack'").fetchall()
+                assert receipt[0]["revision"] == 5
+            else:
+                raise AssertionError("HTTP response was not held by the catalog barrier")
+            proc = child(pid, a)
+            proc.kill()
+            proc.wait(8)
+    retry = c.put(frame(a, la), content=image(84), headers=headers)
+    assert retry.status_code == 200 and retry.json() == receipt[0], retry.text
+    assert c.put(frame(a, la), content=image(85), headers=headers).status_code == 409
+    assert client.get_project(a.id).revision == 5 and c.get(frame(a, la)).content == image(84)
+    print("PASS lost HTTP ack after database commit, new worker returned original receipt", flush=True)
+
+
+def interrupted_create(c, env, payload):
+    # Inject a failure in the very last step, after the role, DB and files exist.
+    with psycopg.connect(
+        host=env["PGHOST"],
+        port=env["PGPORT"],
+        user=env["PGUSER"],
+        password=env["PGPASSWORD"],
+        dbname="kraken_system",
+        autocommit=True,
+    ) as db:
+        db.execute("""
+            CREATE FUNCTION reject_publish() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'publication barrier'; END $$;
+            CREATE TRIGGER fail_publish BEFORE UPDATE ON projects
+            FOR EACH ROW WHEN (NEW.ready AND NOT OLD.ready) EXECUTE FUNCTION reject_publish()
+        """)
+        assert c.post("/api/v1/projects", **payload).status_code == 503
+        db.execute("DROP TRIGGER fail_publish ON projects")
+        project, generation = db.execute("SELECT id,generation FROM projects WHERE NOT ready").fetchone()
+        assert generation == 1
+        assert len(c.get("/api/v1/projects").json()["items"]) == 2
+        return str(project)
+
+
+def resume_create(c, payload, project):
+    conflict = {**payload, "json": {**payload["json"], "name": "other"}}
+    assert c.post("/api/v1/projects", **conflict).status_code == 409
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda _: c.post("/api/v1/projects", **payload), range(4)))
+    for result in results:
+        assert result.status_code == 201, result.text
+        assert result.json() == results[0].json() and result.json()["project_id"] == project
+    assert len(c.get("/api/v1/projects").json()["items"]) == 3
+    assert c.get(f"/api/v1/projects/{project}").json()["name"] == payload["json"]["name"]
+    assert c.get(f"/api/v2/projects/{project}/context").json()["generation"] == 2
+    updated = c.patch(
+        f"/api/v1/projects/{project}",
+        headers={"Idempotency-Key": "edit", "If-Match": "0", "X-Kraken-Project-Generation": "2"},
+        json={"name": "После повтора"},
+    )
+    assert updated.status_code == 200 and updated.json()["revision"] == 1, updated.text
+    print("PASS interrupted creation resumed after restart, original UUID, four identical responses", flush=True)
+
+
 def main():
     assert __debug__ and SERVER.is_file(), f"Build the server first: {SERVER}"
     with tempfile.TemporaryDirectory() as directory, cluster(Path(directory)) as env:
@@ -372,13 +448,19 @@ def main():
             a, b = catalog(c, client)
             la, lb = isolation(c, client, pid, a, b, env)
             generation = recovery(c, client, pid, a, b, la, lb, env)
-            interrupt_write(c, client, pid, a, b, la, lb, generation, env)
+            interrupt_write(c, client, pid, a, b, la, generation, env)
         with serve(env) as (c, url, pid):
             client = login(c, url)
             assert len(client.list_projects()) == 2
             assert not children(pid)
             assert c.get(f"/api/v2/projects/{a.id}/context").json()["generation"] == generation
             assert c.get(frame(a, la)).content == image(98)
+            lost_ack(c, client, pid, a, la, generation, env)
+            payload = {"headers": {"Idempotency-Key": "publish"}, "json": {"name": "recovery", "width": 8, "height": 8}}
+            pending = interrupted_create(c, env, payload)
+        with serve(env) as (c, url, pid):
+            login(c, url)
+            resume_create(c, payload, pending)
             print("PASS cold restart with restored project and preserved registry", flush=True)
 
 

@@ -238,20 +238,37 @@ async fn create(
             &[&id, &user.id, &key, &body, &doc],
         )
         .await?;
-    if inserted == 0 {
-        let row=app.system.query_one("SELECT request_body,original,ready FROM projects WHERE owner_id=$1 AND request_key=$2",&[&user.id,&key]).await?;
+    let (id, doc) = if inserted == 0 {
+        let row = app.system.query_one(
+            "SELECT request_body,original,id FROM projects WHERE owner_id=$1 AND request_key=$2",
+            &[&user.id, &key],
+        ).await?;
         if row.get::<_, Value>(0) != body {
             return Err(CONFLICT);
         }
-        if !row.get::<_, bool>(2) {
-            return Err(BUSY);
-        }
-        return Ok((StatusCode::CREATED, Json(row.get(1))));
-    }
-    db::provision(&app.system, app.installation, id, 1, Some(&doc)).await?;
-    app.system
-        .execute("UPDATE projects SET ready=true WHERE id=$1", &[&id])
+        (row.get(2), row.get(1))
+    } else {
+        (id, doc)
+    };
+    // A retry keeps the reserved UUID but cannot trust partially created
+    // databases or paths. Never attach or delete them. Only publish once.
+    let _slot = app.workers.lock(id).await;
+    let attempt = app
+        .system
+        .query_opt(
+            "UPDATE projects SET generation=next_generation, next_generation=next_generation+1
+         WHERE id=$1 AND NOT ready RETURNING generation",
+            &[&id],
+        )
         .await?;
+    if let Some(row) = attempt {
+        let g: i64 = row.get(0);
+        db::provision(&app.system, app.installation, id, g, Some(&doc)).await?;
+        app.system.query_one(
+            "UPDATE projects SET ready=true WHERE id=$1 AND generation=$2 AND NOT ready RETURNING id",
+            &[&id, &g],
+        ).await?;
+    }
     Ok((StatusCode::CREATED, Json(doc)))
 }
 

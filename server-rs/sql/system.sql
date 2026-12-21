@@ -17,9 +17,10 @@ CREATE TABLE projects (
     request_body jsonb NOT NULL,
     original jsonb NOT NULL,
     summary jsonb NOT NULL,
-    generation bigint NOT NULL DEFAULT 1 CHECK (generation > 0),
-    next_generation bigint NOT NULL DEFAULT 2 CHECK (next_generation > generation),
+    generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
+    next_generation bigint NOT NULL DEFAULT 1 CHECK (next_generation > generation),
     ready boolean NOT NULL DEFAULT false,
+    CHECK (NOT ready OR generation > 0),
     dirty boolean NOT NULL DEFAULT false,
     UNIQUE(owner_id, request_key)
 );

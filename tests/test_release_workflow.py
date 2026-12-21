@@ -90,6 +90,18 @@ def test_public_runtime_version_matches_project():
     assert __version__ == application_version() == expected
 
 
+def test_frozen_version_uses_current_bundle_even_with_previous_install_metadata(tmp_path, monkeypatch):
+    from kraken_core import version
+
+    package = tmp_path / "kraken_core"
+    package.mkdir()
+    (package / "pyproject.toml").write_text('[project]\nversion = "0.3.1"\n')
+    monkeypatch.setattr(version, "__file__", str(package / "version.py"))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(version, "version", lambda _: "0.2.0")
+    assert version.application_version() == "0.3.1"
+
+
 def test_prepare_rolls_back_if_fragment_cannot_be_removed(checkout, monkeypatch):
     from scripts.release import main
 

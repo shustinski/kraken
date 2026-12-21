@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,11 @@ def test_scan_api_requires_authentication_and_valid_directory():
     result = client.post(url, json={"directory": "server-only-source"}, headers=headers)
     assert result.status_code == 200
     assert result.json()["directory"] == "server-only-source"
+    streamed = client.post(
+        url, json={"directory": "server-only-source"}, headers={**headers, "Accept": "application/x-ndjson"}
+    )
+    assert streamed.headers["content-type"].startswith("application/x-ndjson")
+    assert json.loads(streamed.text.splitlines()[-1])["result"] == result.json()
 
 
 def test_remote_scan_never_falls_back_to_local_scanner(tmp_path, monkeypatch):
@@ -63,6 +69,8 @@ def test_remote_scan_never_falls_back_to_local_scanner(tmp_path, monkeypatch):
     calls = []
 
     def call(method, path, **kwargs):
+        assert kwargs["accept"] == "application/x-ndjson"
+        assert kwargs["timeout"] == 600
         calls.append((method, path))
         return server.scan_layer_source(
             str(project.id), kwargs["payload"]["directory"], CommandContext(str(session.principal.id), "scan", None)
@@ -82,10 +90,15 @@ def test_remote_scan_never_falls_back_to_local_scanner(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("source_location", ["local", "server"])
 def test_layer_link_dialog_defers_server_path_validation(qtbot, monkeypatch, source_location):
+    from PyQt6.QtWidgets import QLabel
+
     dialog = LayerCreationDialog(maximum_frames=100, scanner=lambda *_args: None, source_location=source_location)
     qtbot.addWidget(dialog)
     dialog.name_edit.setText("Metal")
     dialog.tabs.setCurrentWidget(dialog.manual_tab)
+
+    hints = " ".join(label.text() for label in dialog.manual_tab.findChildren(QLabel))
+    assert ("копирует" in hints) == (source_location == "server")
     dialog.manual_images.edit.setText("server-only-images")
     calls = []
 
@@ -102,6 +115,83 @@ def test_layer_link_dialog_defers_server_path_validation(qtbot, monkeypatch, sou
         assert calls == ["server-only-images"]
         assert dialog.result() == dialog.DialogCode.Rejected
         assert dialog.validation_label.text()
+
+
+def test_external_layer_keeps_connection_alive_during_server_copy():
+    import time
+
+    class Services(InMemoryServerServices):
+        def create_external_layer(self, project_id, payload, context):
+            time.sleep(0.3)
+            return {"layer": payload["name"], "key": context.idempotency_key}
+
+    client = TestClient(create_app(services=Services(), development=True))
+    headers = {"Authorization": "Bearer developer", "Idempotency-Key": "attach"}
+    url = "/api/v1/projects/project/layers/external"
+    response = client.post(url, json={"name": "M1"}, headers={**headers, "Accept": "application/x-ndjson"})
+    assert response.status_code == 201
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert "progress" in events[0]
+    assert events[-1] == {"result": {"layer": "M1", "key": "attach"}}
+    assert client.post(url, json={"name": "M1"}, headers=headers).json() == events[-1]["result"]
+
+
+def test_manual_server_copy_returns_to_qt_before_completion(qtbot, monkeypatch):
+    from threading import Event, get_ident
+    from types import SimpleNamespace
+
+    from PyQt6.QtWidgets import QDialog, QMessageBox, QProgressDialog, QWidget
+
+    from kraken_hub.presentation.qt.parts.add_layer import AddLayerMixin
+
+    shell = QWidget()
+    qtbot.addWidget(shell)
+    shell.show()
+    entered, release = Event(), Event()
+    finished, failures = [], []
+    gui_thread = get_ident()
+    project = SimpleNamespace(id="project", frame_count=2)
+
+    def attach(**kwargs):
+        assert get_ident() != gui_thread
+        assert kwargs["image_directory"] == "server-only"
+        entered.set()
+        assert release.wait(5)
+        return "M1", None, None
+
+    def fill(dialog):
+        dialog.tabs.setCurrentWidget(dialog.manual_tab)
+        dialog.name_edit.setText("M1")
+        dialog.manual_images.edit.setText("server-only")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(LayerCreationDialog, "exec", fill)
+    monkeypatch.setattr(QMessageBox, "information", lambda *_: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: failures.append(args[-1]))
+    controller = SimpleNamespace(
+        service=SimpleNamespace(
+            get_project=lambda _: project,
+            project_workspace=lambda _: object(),
+            is_remote_project=lambda _: True,
+            list_layers=lambda _: (),
+            create_external_layer=attach,
+        ),
+        session=SimpleNamespace(principal=object()),
+        shell=shell,
+        _background_workers=set(),
+        _show_created_layer=lambda *args: finished.append((args[-1], get_ident())),
+    )
+    try:
+        AddLayerMixin._add_layer(controller, object(), project.id)
+        qtbot.waitUntil(entered.is_set, timeout=2000)
+        assert shell.findChild(QProgressDialog, "layerImportProgress").isVisible()
+        assert not finished
+    finally:
+        release.set()
+        qtbot.waitUntil(lambda: not controller._background_workers)
+    assert not failures
+    assert finished == [("M1", gui_thread)]
 
 
 def test_layer_import_stream_reports_processing_and_final_result():

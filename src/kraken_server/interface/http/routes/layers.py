@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 from datetime import datetime
 from uuid import uuid4
@@ -78,34 +79,51 @@ def register(ctx: HttpContext) -> None:
     ) -> dict[str, Any]:
         return {"binding": backend.layer_file_summary(project_id, layer_id)}
 
+    async def run_file_operation(operation, accept: str, initial: str, status_code: int):
+        # Older clients expect a single JSON object. A streaming client also receives
+        # periodic status records while the server scans or copies a large directory.
+        if accept != "application/x-ndjson":
+            async with heavy_operations:
+                return await run_in_threadpool(operation)
+
+        def perform(_progress, _cancelled):
+            return operation()
+
+        records = progress_lines(perform, heavy_operations, initial=initial)
+        return ctx.StreamingResponse(records, status_code=status_code, media_type="application/x-ndjson")
+
     @app.post(f"{API_PREFIX}/projects/{{project_id}}/layers/scan")
-    def scan_layer_source(
+    async def scan_layer_source(
         project_id: str,
         payload: dict[str, Any],
         actor: SessionPrincipal = Depends(shared_mutation_actor),
-    ) -> dict[str, Any]:
+        accept: str = Header(default="application/json"),
+    ) -> Any:
         directory = payload.get("directory")
         if not isinstance(directory, str) or not directory.strip():
             raise ValidationError("A source directory is required")
         operation = getattr(backend, "scan_layer_source", None)
         if operation is None:
             raise HTTPException(status_code=503, detail="Server source scanning is unavailable")
-        return operation(project_id, directory, CommandContext(actor.principal_id, str(uuid4()), None))
+        context = CommandContext(actor.principal_id, str(uuid4()), None)
+        return await run_file_operation(
+            partial(operation, project_id, directory, context), accept, "Сканирование папки на сервере…", 200
+        )
 
     @app.post(f"{API_PREFIX}/projects/{{project_id}}/layers/external", status_code=201)
-    def create_external_layer(
+    async def create_external_layer(
         project_id: str,
         payload: dict[str, Any],
         actor: SessionPrincipal = Depends(shared_mutation_actor),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    ) -> dict[str, Any]:
+        accept: str = Header(default="application/json"),
+    ) -> Any:
         operation = getattr(backend, "create_external_layer", None)
         if operation is None:
             raise HTTPException(status_code=503, detail="Сервер не принимает файловые слои")
-        return operation(
-            project_id,
-            payload,
-            command_context(actor, idempotency_key, None, revision_required=False),
+        context = command_context(actor, idempotency_key, None, revision_required=False)
+        return await run_file_operation(
+            partial(operation, project_id, payload, context), accept, "Размещение файлов слоя на сервере…", 201
         )
 
     @app.post(f"{API_PREFIX}/projects/{{project_id}}/layers/import", status_code=201)

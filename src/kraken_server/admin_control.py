@@ -10,6 +10,11 @@ import threading
 def run_controlled(config: object) -> None:
     import uvicorn
 
+    # The frozen interpreter may ignore PYTHONIOENCODING. Admin reads both pipes as UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
     server = uvicorn.Server(config)
 
     def control() -> None:

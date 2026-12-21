@@ -107,6 +107,61 @@ def verify_project(service, receipt: dict) -> None:
             raise RuntimeError("Managed deployment viewport returned a stale or different artifact")
 
 
+def _has_reference_image(matrix, x: int, y: int, digest: str) -> bool:
+    """Reference JPEGs have no known colour. Require pixels for this particular slot."""
+    raster = matrix._raster_pages.image(x, y)
+    if raster is not None and raster[0] == digest and not raster[1].isNull():
+        return True
+    span = matrix._mosaic_tile_cells()
+    column, row = x - 1, matrix._row_for_y(y)
+    tx, ty = column // span, row // span
+    key = (tx, ty, span, matrix._mosaic_revision, matrix.orientation().value)
+    pixmap = matrix._mosaic_images.get(key)
+    if pixmap is None or pixmap.isNull():
+        return False
+    # Edge tiles are clipped to the matrix. Empty slots in a valid tile are transparent.
+    width = min(span, matrix.matrix_width - tx * span)
+    height = min(span, matrix.matrix_height - ty * span)
+    px = int((column % span + 0.5) * pixmap.width() / width)
+    py = int((row % span + 0.5) * pixmap.height() / height)
+    return pixmap.toImage().pixelColor(px, py).alpha() > 0
+
+
+def _workspace_problem(matrix, expected_cells: list[dict]) -> str | None:
+    from PyQt6.QtGui import QColor
+
+    viewport = None
+    for expected in expected_cells:
+        x, y = expected["x"], expected["y"]
+        cell = matrix.cell_data(x, y)
+        payload = cell.payload or {}
+        if payload.get("artifact_version_id") != expected["vector_version_id"]:
+            return f"({x}, {y}) missing or stale vector version"
+        if payload.get("asset_sha256") != expected["image_sha256"]:
+            return f"({x}, {y}) missing or stale raster hash"
+        color = expected["diagnostic_color"]
+        if cell.thumbnail is not None and not cell.thumbnail.isNull():
+            # Individual thumbnails are painted with opacity, so compare the original pixels.
+            image = cell.thumbnail.toImage()
+            actual = image.pixelColor(image.width() // 2, image.height() // 2)
+        elif color:
+            # Mosaics and raster pages draw directly into the view without filling cell.thumbnail.
+            if viewport is None:
+                viewport = matrix.viewport().grab().toImage()
+            center = matrix.mapFromScene(matrix.scene_rect_for_frame(x, y).center())
+            point = center * viewport.devicePixelRatio()
+            if not viewport.valid(point):
+                return f"({x}, {y}) outside the viewport"
+            actual = viewport.pixelColor(point)
+        elif not _has_reference_image(matrix, x, y, expected["image_sha256"]):
+            return f"({x}, {y}) missing reference image"
+        else:
+            continue
+        if color and actual != QColor(color):
+            return f"({x}, {y}) expected {color}, rendered {actual.name()}"
+    return None
+
+
 def verify_workspace(app, controller, receipt: dict, screenshot: Path) -> None:
     workspace = controller._workspace
     item = workspace.layer_model.layer_by_id(receipt["layer_id"])
@@ -114,34 +169,22 @@ def verify_workspace(app, controller, receipt: dict, screenshot: Path) -> None:
         raise RuntimeError("Deployment layer is absent from the actual workspace")
     controller._select_layer(workspace, receipt["project_id"], item)
     matrix = workspace.matrix_view
-    errors = []
-    matrix.errorOccurred.connect(errors.append)
+    errors: list[str] = []
+    connection = matrix.errorOccurred.connect(errors.append)
     deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        app.processEvents()
-        if errors:
-            raise RuntimeError(f"Managed matrix background/thumbnail failure: {errors}")
-        ready = True
-        for expected in receipt["expected"]:
-            cell = matrix.cell_data(expected["x"], expected["y"])
-            payload = cell.payload or {}
-            if (payload.get("artifact_version_id") != expected["vector_version_id"]
-                    or payload.get("asset_sha256") != expected["image_sha256"]
-                    or cell.thumbnail is None or cell.thumbnail.isNull()):
-                ready = False
+    try:
+        while True:
+            app.processEvents()
+            if errors:
+                raise RuntimeError(f"Managed matrix background/thumbnail failure: {errors}")
+            problem = "matrix still loading" if matrix._loading else _workspace_problem(matrix, receipt["expected"])
+            if problem is None:
                 break
-        if ready and not matrix._loading:
-            break
-        time.sleep(0.01)
-    else:
-        raise RuntimeError("Actual workspace failed to show managed heads and raster thumbnails")
-    for expected in receipt["expected"]:
-        if expected["diagnostic_color"]:
-            from PyQt6.QtGui import QColor
-
-            image = matrix.cell_data(expected["x"], expected["y"]).thumbnail.toImage()
-            if image.pixelColor(image.width() // 2, image.height() // 2) != QColor(expected["diagnostic_color"]):
-                raise RuntimeError("Managed thumbnail pixels differ from the diagnostic source")
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Managed matrix verification timed out: {problem}")
+            time.sleep(0.05)
+    finally:
+        matrix.errorOccurred.disconnect(connection)
     from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QWidget
 

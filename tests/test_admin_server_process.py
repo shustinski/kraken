@@ -33,11 +33,15 @@ def test_server_readiness_logs_stop_and_restart(qtbot, monkeypatch, tmp_path):
     monkeypatch.setattr("kraken_admin.presentation.qt.server_process.ServerConfig.load", lambda _: config)
     script = (
         "import uvicorn\n"
+        "import sys\n"
+        "sys.stderr.reconfigure(encoding='cp1251', errors='backslashreplace')\n"
         "from fastapi import FastAPI\n"
         "from kraken_server.admin_control import run_controlled\n"
         "app=FastAPI()\n"
         "@app.get('/api/v1/health')\n"
-        "def health(): return {'status':'ok'}\n"
+        "def health():\n"
+        "    print('Сервер запущен → 200', file=sys.stderr, flush=True)\n"
+        "    return {'status':'ok'}\n"
         f"run_controlled(uvicorn.Config(app,host='127.0.0.1',port={port}))\n"
     )
     monkeypatch.setattr("kraken_admin.presentation.qt.server_process.server_command", lambda _: (sys.executable, ["-u", "-c", script]))
@@ -54,6 +58,7 @@ def test_server_readiness_logs_stop_and_restart(qtbot, monkeypatch, tmp_path):
             runtime.stop()
             qtbot.waitUntil(lambda: not runtime.running, timeout=10000)
         assert "KRAKEN_ADMIN_READY" in "".join(output)
+        assert "Сервер запущен → 200" in "".join(output)
         assert "Application shutdown complete" in "".join(output)
     finally:
         if runtime.running:

@@ -8,7 +8,7 @@ analysis = Analysis(
     pathex=[".."],
     binaries=[],
     datas=(copy_metadata("kraken") + collect_data_files("kraken_core") + collect_data_files("kraken_hub") + collect_data_files("kraken_manager")
-           + [("../plugins/contour/THIRD_PARTY_NOTICES.md", "contour")]
+           + [("../pyproject.toml", "kraken_core"), ("../plugins/contour/THIRD_PARTY_NOTICES.md", "contour")]
            + collect_data_files("contour", includes=["resources/ui_texts_*.json", "ui/icons/*.svg"])),
     hiddenimports=(
         collect_submodules("kraken_core")

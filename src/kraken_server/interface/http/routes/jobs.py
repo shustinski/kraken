@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from uuid import UUID
 
@@ -52,6 +53,9 @@ def register(ctx: HttpContext) -> None:
             raise HTTPException(status_code=503, detail="Server agent queue is not configured")
         try:
             capabilities = agent_gateway.record_presence(agent, payload)
+        except PermissionError as exc:
+            logging.getLogger(__name__).warning("Регистрация вычислителя %r отклонена: %s", agent.name, exc)
+            raise
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"registered": True, "capabilities": capabilities}

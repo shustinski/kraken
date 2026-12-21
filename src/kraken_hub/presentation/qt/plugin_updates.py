@@ -47,6 +47,7 @@ class PluginRow:
     selected: QCheckBox
     versions: QLabel
     open_button: QPushButton
+    action_button: QPushButton
     state: PluginRelease | None = None
 
 
@@ -65,7 +66,7 @@ class PluginUpdatesPanel(QScrollArea):
         layout = QVBoxLayout(host)
         actions = QHBoxLayout()
         self.check_button = QPushButton("Проверить обновления")
-        self.install_button = QPushButton("Обновить выбранные")
+        self.install_button = QPushButton("Установить или обновить выбранные")
         self.check_button.clicked.connect(self.refresh)
         self.install_button.clicked.connect(self.install_selected)
         actions.addWidget(self.check_button)
@@ -79,12 +80,11 @@ class PluginUpdatesPanel(QScrollArea):
             frame = QFrame()
             frame.setObjectName("pluginInventoryRow")
             line = QHBoxLayout(frame)
-            selected = QCheckBox()
+            selected = QCheckBox(item.metadata.display_name)
             selected.setAccessibleName(f"Выбрать {item.metadata.display_name}")
             selected.toggled.connect(self.update_actions)
-            line.addWidget(selected)
-            description = QLabel(item.metadata.display_name)
-            description.setToolTip(
+            line.addWidget(selected, 1)
+            selected.setToolTip(
                 "\n".join(
                     filter(
                         None,
@@ -95,14 +95,16 @@ class PluginUpdatesPanel(QScrollArea):
                     )
                 )
             )
-            line.addWidget(description, 1)
             versions = QLabel("Версии ещё не проверены")
             versions.setWordWrap(True)
             line.addWidget(versions, 2)
+            action = QPushButton("Установить")
+            action.clicked.connect(partial(self.install_one, item.metadata.id))
+            line.addWidget(action)
             button = QPushButton("Открыть")
             button.clicked.connect(partial(self.open_plugin, item.metadata.id))
             line.addWidget(button)
-            self.rows[item.metadata.id] = PluginRow(item, selected, versions, button)
+            self.rows[item.metadata.id] = PluginRow(item, selected, versions, button, action)
             layout.addWidget(frame)
         layout.addStretch()
         self.setWidgetResizable(True)
@@ -137,7 +139,10 @@ class PluginUpdatesPanel(QScrollArea):
                     self.launch_plugin and item.metadata.enabled and is_plugin_launchable(item) and not self.installing
                 )
             )
-            row.selected.setEnabled(bool(not busy and row.state and row.state.selectable))
+            available = bool(row.state and row.state.selectable)
+            row.selected.setEnabled(available and not self.installing)
+            row.action_button.setEnabled(available and not busy)
+            row.action_button.setText("Обновить" if item.installed else "Установить")
         self.update_actions()
 
     def update_actions(self):
@@ -151,7 +156,18 @@ class PluginUpdatesPanel(QScrollArea):
             return
         self.installing = False
         self.source = self.server_url() if self.server_url else ""
+        for row in self.rows.values():
+            row.state = None
+            row.selected.setChecked(False)
         self.queue = deque(self.rows)
+        self.next_item()
+
+    def install_one(self, plugin_id: str, checked: bool = False) -> None:
+        state = self.rows[plugin_id].state
+        if self.tasks.busy or state is None or not state.selectable:
+            return
+        self.queue = deque([plugin_id])
+        self.installing = True
         self.next_item()
 
     def install_selected(self):
@@ -185,10 +201,12 @@ class PluginUpdatesPanel(QScrollArea):
     def received(self, row: PluginRow, result: LocalPlugin | PluginRelease) -> None:
         if isinstance(result, LocalPlugin):
             assert row.state is not None
-            state = replace(row.state, local=result, status="Обновлено")
+            status = "Обновлено" if row.state.local.installed else "Установлено"
+            state = replace(row.state, local=result, status=status)
         else:
             state = result
         row.state = state
+        row.versions.setToolTip(state.source)
         local = state.local
         row.inventory = PluginInventoryItem(local.plugin, local.installed)
         if self.inventory_changed:

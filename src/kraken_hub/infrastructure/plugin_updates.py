@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from importlib import metadata
@@ -40,7 +41,7 @@ def local_plugin(plugin: PluginMetadata) -> LocalPlugin:
     if source_plugins_only():
         registrations: list[PluginMetadata] = []
     else:
-        registrations = scan_plugin_directory(registered_plugins_dir()) + scan_windows_plugin_registry()
+        registrations = scan_windows_plugin_registry() + scan_plugin_directory(registered_plugins_dir())
     for entry in registrations:
         if entry.id == plugin.id and Path(entry.executable_for().path).is_file():
             return LocalPlugin(
@@ -48,6 +49,9 @@ def local_plugin(plugin: PluginMetadata) -> LocalPlugin:
             )
     if plugin.executable_for().path:
         return LocalPlugin(plugin, Path(plugin.executable_for().path).is_file())
+    if getattr(sys, "frozen", False) and not source_plugins_only():
+        # Python packages included with Desktop are not standalone applications.
+        return LocalPlugin(plugin, False)
     if plugin.source_dir:
         source = load_plugin_metadata_from_directory(Path(plugin.source_dir))
         if source and source.id == plugin.id and source.version != "0.0.0":
@@ -87,13 +91,15 @@ def check_release(plugin: PluginMetadata, server_url: str) -> PluginRelease:
         return PluginRelease(local, "", None, "Источник не настроен")
     info = fetch_update_info(source)
     if info is None:
-        return PluginRelease(local, source, None, "Манифест недоступен")
+        return PluginRelease(local, source, None, "Нет сведений о выпуске. Проверьте публикацию и доступ к серверу.")
     release = select_platform_release(info)
     if not release or current_platform() not in plugin.platforms:
         return PluginRelease(local, source, None, "Нет выпуска для этой системы")
     if not release.download_url or not re.fullmatch("[0-9a-f]{64}", release.sha256):
         return PluginRelease(local, source, None, "В манифесте отсутствует установщик или SHA-256")
-    if not local.installed:
+    if not plugin.enabled:
+        status = "Плагин отключён в каталоге"
+    elif not local.installed:
         status = "Доступна установка"
     elif not local.version:
         status = "Установленная версия неизвестна"

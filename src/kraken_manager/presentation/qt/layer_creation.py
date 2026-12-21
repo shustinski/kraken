@@ -328,7 +328,9 @@ class LayerCreationDialog(QDialog):
     def _build_manual_tab(self) -> None:
         layout = QFormLayout(self.manual_tab)
         hint = QLabel(
-            "Kraken запомнит абсолютные пути. Файлы не копируются и внешние папки не удаляются.",
+            "Сервер скопирует папки в хранилище проекта. Папки, которые уже находятся внутри проекта, останутся на месте."
+            if self.source_location == "server"
+            else "Kraken запомнит абсолютные пути. Файлы не копируются и внешние папки не удаляются.",
             self.manual_tab,
         )
         hint.setWordWrap(True)
@@ -408,7 +410,7 @@ class LayerCreationDialog(QDialog):
             return
         self.scan_result = None
         self.scan_button.setEnabled(False)
-        self.scan_state.setText("Сканирование…")
+        self.scan_state.setText("Сканирование на сервере…" if self.source_location == "server" else "Сканирование…")
         self.validation_label.clear()
         thread = _ScanThread(self.scanner, directory, self.maximum_frames, self)
         thread.succeeded.connect(self._scan_succeeded)

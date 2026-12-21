@@ -126,7 +126,7 @@ def test_expired_unpublished_compute_attempt_releases_output_ids_but_retains_che
     assert queue.checkpoint_blob(job.job_id, digest, current).size_bytes == 10
 
 
-def test_authenticated_presence_and_machine_list(queue):
+def test_authenticated_presence_and_machine_list(queue, caplog):
     class Tokens:
         def resolve(self, token):
             return AGENT if token == "kat_test" else None
@@ -146,6 +146,10 @@ def test_authenticated_presence_and_machine_list(queue):
         capabilities = [NEURAL, "dataset.model.train.v1"]
         registration = client.post(url, headers=headers, json=presence("pc", "neuralimage", capabilities=capabilities))
         assert registration.json()["capabilities"] == [NEURAL]
+        conflict = client.post(url, headers=headers, json=presence("other-pc", "neuralimage", capabilities=capabilities))
+        assert conflict.status_code == 403
+        assert "already bound to another computer" in caplog.text
+        assert "kat_test" not in caplog.text
         assert client.post(
             "/api/v1/agent/lease",
             headers=headers,

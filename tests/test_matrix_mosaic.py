@@ -115,6 +115,33 @@ def test_local_matrix_mosaic_reads_a_prepared_tile(tmp_path):
     assert service.matrix_mosaic("project", layer_id="layer", x1=1, y1=1, x2=2, y2=1) == payload
 
 
+def test_unselected_hub_layer_does_not_queue_a_minimap_request(qapp):
+    from kraken_hub.presentation.qt.matrix_source import KrakenMatrixDataSource
+
+    source = KrakenMatrixDataSource(object(), project_id="project")
+    view = FrameMatrixWidget(2, 2, data_source=source, thumbnail_store=MemoryThumbnailStore())
+    try:
+        view.set_session(MatrixSession("project", 2, 2))
+        view._apply_viewport_result(source.load_viewport(view._current_viewport_request()))
+        assert not view._mosaic_futures
+        source.set_context(layer_id="selected", representation_ids=())
+        assert callable(view._mosaic_loader())
+        source.set_context(layer_id="", representation_ids=())
+        assert view._mosaic_loader() is None
+    finally:
+        view.close()
+
+
+def test_invalid_mosaic_layer_rejected_before_scheduling():
+    from kraken_server.persistent_services_parts.matrix_viewport import MatrixViewportMixin
+    from kraken_server.services import ValidationError
+
+    service = MatrixViewportMixin()
+    with pytest.raises(ValidationError, match="layer_id"):
+        service.matrix_mosaic("project", layer_id="", x1=1, y1=1, x2=2, y2=2)
+    assert not getattr(service, "_prepared_pyramids", {})
+
+
 def test_widget_requests_one_mosaic_for_the_visible_tile(qapp):
     calls: list[tuple[int, int, int, int]] = []
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import threading
 from collections import OrderedDict
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 
@@ -231,10 +232,17 @@ class KrakenMatrixDataSource:
             reused_detail_tiles=frozenset(reused),
         )
 
-    def load_mosaic(self, *, x1: int, y1: int, x2: int, y2: int, orientation: str) -> bytes:
+    @property
+    def load_mosaic(self):
+        """Only offer a loader for a selected layer. Bind its context before queuing work."""
         with self._lock:
-            layer_id = self._layer_id
-            representation_ids = self._representation_ids
+            if not self._layer_id:
+                return None
+            return partial(self._load_mosaic, self._layer_id, self._representation_ids)
+
+    def _load_mosaic(
+        self, layer_id: str, representation_ids: tuple[str, ...], *, x1: int, y1: int, x2: int, y2: int, orientation: str
+    ) -> bytes:
         started = perf_counter()
         outcome = "error"
         size = 0

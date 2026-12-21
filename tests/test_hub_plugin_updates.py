@@ -8,6 +8,65 @@ from kraken_hub.infrastructure import plugin_updates
 from kraken_hub.presentation.qt.parts.deletion_reason_dialog import _plugin_panel
 
 
+def test_frozen_hub_offers_install_and_update_from_published_catalog(qtbot, monkeypatch, tmp_path):
+    import sys
+
+    from kraken_admin.infrastructure.update_publication import publish_update
+    from kraken_core.plugins import PluginExecutable, load_plugin_catalog
+    from kraken_hub.composition.app import bundled_catalog_path
+
+    root = tmp_path / "api/v1/updates"
+    installer = tmp_path / "setup.exe"
+    installer.write_bytes(b"test fixture")
+    for product, version in (("contour", "0.11.0"), ("neuralimage", "6.4.0")):
+        publish_update(root, product, "stable", version, installer, "Обновление")
+    apps = load_plugin_catalog(bundled_catalog_path())
+    existing = tmp_path / "Contour-0.10.1.exe"
+    existing.touch()
+    registration = PluginMetadata(
+        "contour", "Contour", version="0.10.1", executables={"windows": PluginExecutable(path=str(existing))}
+    )
+    registrations = [registration]
+    monkeypatch.setattr(plugin_updates, "scan_windows_plugin_registry", lambda: registrations)
+    monkeypatch.setattr(plugin_updates, "scan_plugin_directory", lambda _: [])
+    monkeypatch.setattr(plugin_updates, "source_plugins_only", lambda: False)
+    monkeypatch.setattr(plugin_updates, "current_platform", lambda: "windows")
+    monkeypatch.setattr("kraken_core.updater.current_platform", lambda: "windows")
+    monkeypatch.setattr("kraken_core.plugins.current_platform", lambda: "windows")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(plugin_updates.metadata, "version", lambda _: "6.4.0")
+    panel = _plugin_panel([PluginInventoryItem(app) for app in apps], server_url=lambda: tmp_path.as_posix())
+    qtbot.addWidget(panel)
+    panel.show()
+    qtbot.waitUntil(lambda: all(row.state is not None for row in panel.rows.values()) and not panel.tasks.busy)
+    for key, action in (("neuralimage", "Установить"), ("contour", "Обновить")):
+        row = panel.rows[key]
+        assert row.selected.isEnabled(), row.versions.text()
+        assert row.action_button.text() == action
+        assert row.action_button.isEnabled()
+        row.selected.click()
+        assert panel.install_button.isEnabled()
+    assert not panel.rows["krona"].selected.isEnabled()
+
+    def install(path):
+        assert path.read_bytes() == installer.read_bytes()
+        installed = tmp_path / "NeuralImage-6.4.0.exe"
+        installed.touch()
+        registrations.append(
+            PluginMetadata(
+                "neuralimage", "NeuralImage", version="6.4.0",
+                executables={"windows": PluginExecutable(path=str(installed))},
+            )
+        )
+
+    monkeypatch.setattr(plugin_updates, "run_installer", install)
+    panel.rows["neuralimage"].action_button.click()
+    qtbot.waitUntil(lambda: not panel.tasks.busy)
+    assert panel.rows["neuralimage"].state.local.version == "6.4.0"
+    assert not panel.rows["neuralimage"].action_button.isEnabled()
+    assert panel.rows["contour"].selected.isChecked()
+
+
 def test_local_plugin_reports_source_when_source_plugins_only(tmp_path, monkeypatch):
     registered = tmp_path / "registered"
     contour = registered / "contour"

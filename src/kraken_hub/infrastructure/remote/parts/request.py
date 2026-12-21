@@ -13,7 +13,7 @@ from kraken_core.transfer_progress import FileProgress
 from kraken_hub.infrastructure.remote.parts.extract_review_archive import RemoteServerError
 
 
-def read_progress_result(stream: BinaryIO, progress: FileProgress, *, line_limit: int = -1) -> Any:
+def read_progress_result(stream: BinaryIO, progress: FileProgress | None, *, line_limit: int = -1) -> Any:
     """Leave the stream positioned after the result, ready for any binary payload."""
     while line := stream.readline(line_limit):
         if not line.endswith(b"\n"):
@@ -23,7 +23,8 @@ def read_progress_result(stream: BinaryIO, progress: FileProgress, *, line_limit
             raise RemoteServerError(str(event["error"]), status=event.get("status"))
         if "result" in event:
             return event["result"]
-        progress(*event["progress"])
+        if progress is not None:
+            progress(*event["progress"])
     raise RemoteServerError("Сервер прервал операцию до подтверждения результата")
 
 
@@ -60,7 +61,7 @@ class RequestMixin:
             with urllib.request.urlopen(
                 request, timeout=self.timeout if timeout is None else timeout
             ) as response:
-                if progress is not None and response.headers.get_content_type() == "application/x-ndjson":
+                if response.headers.get_content_type() == "application/x-ndjson":
                     return read_progress_result(response, progress)
                 raw = response.read()
                 if not raw:

@@ -138,7 +138,9 @@ class RepresentationMixin:
 
         del maximum_frames  # The server applies the project's authoritative frame limit.
         payload = self._call(
-            "POST", f"/api/v1/projects/{project_id}/layers/scan", payload={"directory": str(directory)}
+            "POST", f"/api/v1/projects/{project_id}/layers/scan", payload={"directory": str(directory)},
+            accept="application/x-ndjson",
+            timeout=600,
         )
         return LayerSourceScan(
             selected_root=payload["selected_root"], working_directory=payload["working_directory"],
@@ -176,6 +178,8 @@ class RepresentationMixin:
                 "prv_directory": None if not prv_directory else str(prv_directory),
             },
             idempotency_key=idempotency_key,
+            accept="application/x-ndjson",
+            timeout=600,  # Older servers return one JSON response after the entire copy.
         )
         return _workspace_layer_result(self, project.id, payload)
 

@@ -541,6 +541,7 @@ def test_remote_external_layer_is_created_on_the_server(tmp_path: Path) -> None:
     assert posted[2]["name"] == "Metal"
     assert posted[2]["type"] == "metal"
     assert posted[3]["Idempotency-Key"] == "external-layer"
+    assert posted[3]["Accept"] == "application/x-ndjson"
 
 
 def test_server_external_layer_uses_the_server_project(tmp_path: Path) -> None:

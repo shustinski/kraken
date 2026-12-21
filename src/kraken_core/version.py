@@ -8,12 +8,17 @@ from pathlib import Path
 
 def application_version() -> str:
     package = Path(__file__).resolve().parent
-    if not getattr(sys, "frozen", False) and package.parent.name == "src":
+    if getattr(sys, "frozen", False):
+        # In-place upgrades can leave several kraken-*.dist-info directories.
+        # The Desktop and Server bundles overwrite this one fixed path.
+        project = package / "pyproject.toml"
+    elif package.parent.name == "src":
         project = package.parent.parent / "pyproject.toml"
-        if project.is_file():
-            with project.open("rb") as file:
-                return tomllib.load(file)["project"]["version"]
-    # Both PyInstaller specs include the distribution metadata from the build environment.
+    else:
+        return version("kraken")
+    if project.is_file():
+        with project.open("rb") as file:
+            return tomllib.load(file)["project"]["version"]
     return version("kraken")
 
 

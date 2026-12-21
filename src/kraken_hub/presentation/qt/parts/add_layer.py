@@ -1,8 +1,12 @@
 """manager_app: add layer."""
 from __future__ import annotations
+from functools import partial
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
+
+from PyQt6.QtCore import QThread, Qt
+
 from kraken_manager.domain.project import LayerType
 from kraken_manager.presentation.qt import (
     LayerCreationDialog,
@@ -12,6 +16,8 @@ from kraken_hub.presentation.qt.parts.layer_create_thread import _LayerCreateThr
 
 
 class AddLayerMixin:
+    _background_workers: set[QThread]
+
     def _add_layer(self, workspace, project_id) -> None:
         from PyQt6.QtWidgets import (
             QDialog,
@@ -97,47 +103,49 @@ class AddLayerMixin:
             return
         order = len(self.service.list_layers(project.id)) + 1
         operation_id = str(uuid4())
-        if dialog.mode == "manual":
-            try:
-                layer, _binding, _representation = self.service.create_external_layer(
-                    principal=self.session.principal,
-                    project=project,
-                    name=dialog.layer_name,
-                    layer_type=dialog.layer_type,
-                    order=order,
-                    image_directory=dialog.manual_images.text(),
-                    ssc_directory=dialog.manual_ssc.text() or None,
-                    prv_directory=dialog.manual_prv.text() or None,
-                    idempotency_key=operation_id,
+        layer_name = dialog.layer_name
+        layer_type = dialog.layer_type
+        principal = self.session.principal
+        manual = dialog.mode == "manual"
+        if manual:
+            total_files = 0
+            attach = partial(
+                self.service.create_external_layer,
+                principal=principal,
+                project=project,
+                name=layer_name,
+                layer_type=layer_type,
+                order=order,
+                image_directory=dialog.manual_images.text(),
+                ssc_directory=dialog.manual_ssc.text() or None,
+                prv_directory=dialog.manual_prv.text() or None,
+                idempotency_key=operation_id,
+            )
+            if not is_remote:
+                try:
+                    layer, _binding, _representation = attach()
+                except Exception as exc:
+                    QMessageBox.warning(dialog, "Не удалось добавить слой", str(exc))
+                    return
+                self._show_created_layer(workspace, project.id, layer)
+                QMessageBox.information(
+                    self.shell, "Слой создан", "Внешние каталоги проверены и привязаны. Файлы не копировались."
                 )
-            except Exception as exc:
-                QMessageBox.warning(dialog, "Не удалось добавить слой", str(exc))
                 return
-            self._show_created_layer(workspace, project.id, layer)
-            remote = bool(
-                getattr(self.service, "is_remote_project", lambda _id: False)(project.id)
-            )
-            QMessageBox.information(
-                self.shell,
-                "Слой создан",
-                "Файлы размещены в хранилище сервера. Папка, которая уже лежала "
-                "внутри этого проекта, оставлена на месте."
-                if remote
-                else "Внешние каталоги проверены и привязаны. Файлы не копировались.",
-            )
-            return
+        else:
+            scan = dialog.scan_result
+            if scan is None:
+                self._error("Результат сканирования потерян. Выполните сканирование ещё раз.")
+                return
+            total_files = max(1, scan.total_files)
+            conversion = dialog.conversion_settings()
 
-        scan = dialog.scan_result
-        if scan is None:
-            self._error("Результат сканирования потерян. Выполните сканирование ещё раз.")
-            return
-        conversion = dialog.conversion_settings()
         cancelled = Event()
         progress_dialog = QProgressDialog(
-            "Подготовка импорта…",
+            f"Сервер проверяет и размещает файлы слоя «{layer_name}»…" if manual else "Подготовка импорта…",
             "Отменить",
             0,
-            max(1, scan.total_files),
+            total_files,
             self.shell,
         )
         progress_dialog.setObjectName("layerImportProgress")
@@ -145,13 +153,15 @@ class AddLayerMixin:
         progress_dialog.setMinimumDuration(0)
         progress_dialog.setAutoClose(False)
         progress_dialog.setAutoReset(False)
-        progress_dialog.canceled.connect(cancelled.set)
-
-        layer_name = dialog.layer_name
-        layer_type = dialog.layer_type
-        principal = self.session.principal
+        if manual:
+            progress_dialog.setCancelButton(None)
+            progress_dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        else:
+            progress_dialog.canceled.connect(cancelled.set)
 
         def perform(*, progress, cancelled):
+            if manual:
+                return attach()
             return self.service.create_layer_from_disk(
                 principal=principal,
                 project=project,
@@ -166,6 +176,7 @@ class AddLayerMixin:
             )
 
         worker = _LayerCreateThread(perform, cancelled=cancelled, parent=self.shell)
+        self._background_workers.add(worker)
 
         def update_progress(done: int, total: int, label: str) -> None:
             progress_dialog.setRange(0, total)
@@ -182,8 +193,7 @@ class AddLayerMixin:
             QMessageBox.information(
                 self.shell,
                 "Импорт завершён",
-                f"Слой «{dialog.layer_name}» создан атомарно. "
-                "Исходная папка не изменена.",
+                f"Слой «{layer_name}» создан. Исходная папка не изменена.",
             )
 
         def failed(message: str) -> None:
@@ -202,6 +212,8 @@ class AddLayerMixin:
         worker.progress.connect(update_progress)
         worker.succeeded.connect(succeeded)
         worker.failed.connect(failed)
+        worker.finished.connect(lambda: self._background_workers.discard(worker))
+        worker.finished.connect(progress_dialog.deleteLater)
         worker.finished.connect(worker.deleteLater)
         worker.start()
         progress_dialog.show()

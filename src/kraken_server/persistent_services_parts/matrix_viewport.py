@@ -639,6 +639,10 @@ class MatrixViewportMixin:
         y2: int,
         orientation: str = "y_down",
     ) -> bytes:
+        try:
+            layer_id = str(_layer_id(layer_id))
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
         return self._prepared_pyramid(project_id, layer_id, representation_ids).read(
             x1=int(x1), y1=int(y1), x2=int(x2), y2=int(y2), orientation=str(orientation),
         )

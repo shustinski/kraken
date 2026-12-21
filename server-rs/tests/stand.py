@@ -1,7 +1,9 @@
 """Black-box acceptance for the Rust project server. Starts a disposable PostgreSQL cluster."""
 import os
 import secrets
-import shutil
+import hashlib
+import io
+from concurrent.futures import ThreadPoolExecutor
 import socket
 import subprocess
 import tempfile
@@ -12,9 +14,11 @@ from uuid import uuid4
 
 import httpx
 import psycopg
+import psutil
+from PIL import Image
 from kraken_hub.infrastructure.remote.client import RemoteAuth, RemoteHttpClient, RemoteServerProjectService
 from kraken_hub.application.principal_payload import _principal_from_server_payload
-from kraken_manager.domain.project import GridOrientation
+from kraken_manager.domain.project import GridOrientation, LayerType
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target" / os.getenv("KRAKEN_RS_PROFILE", "debug")
@@ -61,7 +65,7 @@ def serve(env):
                     except httpx.ConnectError:
                         time.sleep(.05)
                 else:raise TimeoutError("server did not start")
-                yield c,address
+                yield c,address,p.pid
         finally:
             if p.poll() is None:
                 p.stdin.write(b"stop\n")
@@ -100,6 +104,59 @@ def catalog(c,client):
     return a,b
 
 
+def children(pid):
+    return [p for p in psutil.Process(pid).children() if p.name().startswith("kraken-server")]
+
+def child(pid,project):
+    found,=[p for p in children(pid) if str(project.id) in p.cmdline()]
+    return found
+
+def image(n):
+    data=io.BytesIO()
+    Image.new("L",(64,64),n).save(data,"PNG")
+    return data.getvalue()
+
+def frame(project,layer):
+    return f"/api/v2/projects/{project.id}/frames/{layer.id}/1/1"
+
+def isolation(c,client,pid,a,b,env):
+    assert not children(pid)
+    assert c.get(f"/api/v1/projects/{uuid4()}").status_code==404
+    with ThreadPoolExecutor(20) as pool:
+        results=list(pool.map(lambda _: c.get(f"/api/v1/projects/{a.id}"),range(20)))
+    assert all(r.status_code==200 and r.json()["name"]==a.name for r in results)
+    assert len(children(pid))==1
+    assert client.get_project(b.id)==b
+    pa,pb=child(pid,a),child(pid,b)
+    assert len(children(pid))==2 and pa.pid!=pb.pid
+    def layer(project):
+        return client.create_layer(principal=client.auth.principal,project=project,name="Metal",layer_type=LayerType.METAL,order=1,idempotency_key="metal")
+    la,lb=layer(a),layer(b)
+    assert client.list_layers(a.id)==(la,)
+    assert c.put(frame(a,lb),content=image(10),headers={"Idempotency-Key":"wrong","If-Match":"1"}).status_code==404
+    for project,live,n in ((a,la,17),(b,lb,42)):
+        with psycopg.connect(host=env["PGHOST"],port=env["PGPORT"],user=env["PGUSER"],password=env["PGPASSWORD"],
+                             dbname="krp_"+str(project.id).replace("-","")+"_g1") as db:
+            assert str(db.execute("SELECT project_id FROM identity").fetchone()[0])==str(project.id)
+            assert db.execute("SELECT current_database()").fetchone()[0].startswith("krp_")
+        reply=c.put(frame(project,live),content=image(n),headers={"Idempotency-Key":"first-frame","If-Match":"1"})
+        assert reply.status_code==200,reply.text
+        assert c.get(frame(project,live)).content==image(n)
+        viewport=c.get(f"/api/v1/projects/{project.id}/viewport",params={"layer_id":live.id,"x1":1,"y1":1,"x2":2,"y2":2})
+        assert viewport.json()["cells"][0]["sha256"]==hashlib.sha256(image(n)).hexdigest()
+    pa.kill()
+    pa.wait(8)
+    assert c.get(frame(b,lb)).content==image(42)
+    assert child(pid,b).pid==pb.pid
+    assert c.get(frame(a,la)).content==image(17)
+    assert child(pid,a).pid!=pa.pid
+    replay=c.put(frame(a,la),content=image(17),headers={"Idempotency-Key":"first-frame","If-Match":"1"})
+    assert replay.json()["revision"]==2
+    assert client.get_project(a.id).revision==2
+    assert c.put(frame(a,la),content=image(3),headers={"Idempotency-Key":"stale","If-Match":"1"}).status_code==409
+    print("PASS concurrent opens, matrix, per-project database, kill/restart and replay",pa.pid,child(pid,a).pid,pb.pid,flush=True)
+    return la,lb
+
 def main():
     assert __debug__ and SERVER.is_file(), f"Build the server first: {SERVER}"
     with tempfile.TemporaryDirectory() as directory,cluster(Path(directory)) as env:
@@ -107,10 +164,11 @@ def main():
             return subprocess.run([SERVER,"init","--username","admin"],input=password.encode(),env=env,timeout=45)
         assert init(PASS).returncode==0
         assert init("cannot-replace-admin").returncode!=0
-        with serve(env) as (c,url):
+        with serve(env) as (c,url,pid):
             assert c.get("/api/v1/projects").status_code==401
             client=login(c,url)
             a,b=catalog(c,client)
+            la,lb=isolation(c,client,pid,a,b,env)
 
 
 if __name__=="__main__": main()

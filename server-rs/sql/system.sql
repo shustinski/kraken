@@ -20,6 +20,7 @@ CREATE TABLE projects (
     generation bigint NOT NULL DEFAULT 1 CHECK (generation > 0),
     next_generation bigint NOT NULL DEFAULT 2 CHECK (next_generation > generation),
     ready boolean NOT NULL DEFAULT false,
+    dirty boolean NOT NULL DEFAULT false,
     UNIQUE(owner_id, request_key)
 );
 CREATE TABLE snapshots (

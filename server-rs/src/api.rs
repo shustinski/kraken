@@ -1,4 +1,6 @@
 use crate::db;
+use crate::project::{Bounds, Change, Layer, Read, Request};
+use crate::supervisor::{Slot, Supervisor};
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::{
     Json, Router,
@@ -7,15 +9,22 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use axum::{
+    body::Bytes,
+    extract::{Path, Query},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use tokio::sync::OwnedMutexGuard;
 use tokio::sync::Semaphore;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
 struct Service {
+    workers: Arc<Supervisor>,
     system: Client,
     installation: Uuid,
     logins: Semaphore,
@@ -85,6 +94,7 @@ fn request_key(headers: &HeaderMap) -> Result<&str> {
 
 pub fn router(system: Client, installation: Uuid) -> Router {
     let app = Arc::new(Service {
+        workers: Supervisor::new(),
         system,
         installation,
         logins: Semaphore::new(4),
@@ -94,6 +104,14 @@ pub fn router(system: Client, installation: Uuid) -> Router {
         .route("/api/v1/auth/sessions", post(login))
         .route("/api/v1/session", get(session))
         .route("/api/v1/projects", get(list).post(create))
+        .route("/api/v1/projects/{id}", get(get_project).patch(rename))
+        .route("/api/v1/projects/{id}/layers", get(layers).post(layer))
+        .route("/api/v1/projects/{id}/viewport", get(viewport))
+        .route(
+            "/api/v2/projects/{id}/frames/{layer}/{x}/{y}",
+            get(frame).put(save),
+        )
+        .route("/api/v2/projects/{id}/context", get(context))
         .with_state(app)
 }
 async fn health(State(app): State<App>) -> Result<Json<Value>> {
@@ -146,6 +164,16 @@ async fn session(user: User) -> Json<Value> {
     )
 }
 async fn list(user: User, State(app): State<App>) -> Result<Json<Value>> {
+    for row in app
+        .system
+        .query(
+            "SELECT id FROM projects WHERE owner_id=$1 AND ready AND dirty",
+            &[&user.id],
+        )
+        .await?
+    {
+        let _ = dispatch(&app, &user, row.get(0), None, Request::Read(Read::Project)).await?;
+    }
     let rows = app
         .system
         .query(
@@ -226,4 +254,192 @@ async fn create(
         .execute("UPDATE projects SET ready=true WHERE id=$1", &[&id])
         .await?;
     Ok((StatusCode::CREATED, Json(doc)))
+}
+
+async fn generation(app: &App, user: &User, id: Uuid) -> Result<i64> {
+    let row = app
+        .system
+        .query_opt(
+            "SELECT generation FROM projects WHERE id=$1 AND owner_id=$2 AND ready",
+            &[&id, &user.id],
+        )
+        .await?
+        .ok_or(Problem(StatusCode::NOT_FOUND, "project.missing"))?;
+    Ok(row.get(0))
+}
+async fn locked(app: &App, user: &User, id: Uuid) -> Result<(OwnedMutexGuard<Slot>, i64)> {
+    generation(app, user, id).await?;
+    let guard = app.workers.lock(id).await;
+    let g = generation(app, user, id).await?;
+    Ok((guard, g))
+}
+fn guard_generation(headers: &HeaderMap, g: i64) -> Result<()> {
+    match header(headers, "x-kraken-project-generation") {
+        None if g == 1 && !headers.contains_key("x-kraken-project-generation") => Ok(()),
+        None => Err(Problem(
+            StatusCode::CONFLICT,
+            "project.client_upgrade_required",
+        )),
+        Some(value) if value.parse::<i64>() == Ok(g) => Ok(()),
+        _ => Err(Problem(StatusCode::CONFLICT, "project.generation_changed")),
+    }
+}
+async fn dispatch(
+    app: &App,
+    user: &User,
+    id: Uuid,
+    headers: Option<&HeaderMap>,
+    request: Request,
+) -> Result<Json<Value>> {
+    let (mut slot, g) = locked(app, user, id).await?;
+    if let Some(h) = headers {
+        guard_generation(h, g)?;
+        app.system
+            .execute("UPDATE projects SET dirty=true WHERE id=$1", &[&id])
+            .await?;
+    }
+    let reply = slot
+        .call(&app.workers, &app.system, app.installation, id, g, &request)
+        .await?;
+    app.system
+        .execute(
+            "UPDATE projects SET dirty=false,summary=$1 WHERE id=$2 AND generation=$3 AND dirty",
+            &[&reply.summary, &id, &g],
+        )
+        .await?;
+    if reply.status != 200 {
+        let code = reply.body.as_str().unwrap_or("project.error");
+        return Err(Problem(
+            StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            match code {
+                "idempotency.conflict" => "idempotency.conflict",
+                "revision.conflict" => "revision.conflict",
+                "layer.missing" => "layer.missing",
+                "frame.missing" => "frame.missing",
+                "layer.exists" => "layer.exists",
+                _ => "validation.failed",
+            },
+        ));
+    }
+    Ok(Json(reply.body))
+}
+async fn write(
+    app: &App,
+    user: &User,
+    id: Uuid,
+    h: HeaderMap,
+    change: Change,
+) -> Result<Json<Value>> {
+    let key = request_key(&h)?.to_owned();
+    let revision = header(&h, "if-match")
+        .and_then(|v| v.trim_matches('"').parse::<i64>().ok())
+        .filter(|v| *v >= 0)
+        .ok_or(Problem(
+            StatusCode::PRECONDITION_REQUIRED,
+            "revision.required",
+        ))?;
+    dispatch(
+        app,
+        user,
+        id,
+        Some(&h),
+        Request::Write {
+            key,
+            revision,
+            change,
+        },
+    )
+    .await
+}
+
+async fn context(user: User, State(app): State<App>, Path(id): Path<Uuid>) -> Result<Json<Value>> {
+    let g = generation(&app, &user, id).await?;
+    Ok(Json(
+        json!({"installation_id":app.installation,"project_id":id,"generation":g,"state":"ready"}),
+    ))
+}
+async fn get_project(
+    user: User,
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    dispatch(&app, &user, id, None, Request::Read(Read::Project)).await
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rename {
+    name: String,
+}
+async fn rename(
+    user: User,
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+    h: HeaderMap,
+    Json(input): Json<Rename>,
+) -> Result<Json<Value>> {
+    write(&app, &user, id, h, Change::Rename(input.name)).await
+}
+async fn layer(
+    user: User,
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+    h: HeaderMap,
+    Json(input): Json<Layer>,
+) -> Result<(StatusCode, Json<Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        write(&app, &user, id, h, Change::Layer(input)).await?,
+    ))
+}
+async fn layers(user: User, State(app): State<App>, Path(id): Path<Uuid>) -> Result<Json<Value>> {
+    dispatch(&app, &user, id, None, Request::Read(Read::Layers)).await
+}
+async fn viewport(
+    user: User,
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+    Query(bounds): Query<Bounds>,
+) -> Result<Json<Value>> {
+    dispatch(&app, &user, id, None, Request::Read(Read::Viewport(bounds))).await
+}
+async fn frame(
+    user: User,
+    State(app): State<App>,
+    Path((id, layer, x, y)): Path<(Uuid, Uuid, i32, i32)>,
+) -> Result<Vec<u8>> {
+    let data = dispatch(
+        &app,
+        &user,
+        id,
+        None,
+        Request::Read(Read::Frame(layer, x, y)),
+    )
+    .await?;
+    STANDARD
+        .decode(data.as_str().ok_or(BUSY)?)
+        .map_err(|_| BUSY)
+}
+async fn save(
+    user: User,
+    State(app): State<App>,
+    Path((id, layer, x, y)): Path<(Uuid, Uuid, i32, i32)>,
+    h: HeaderMap,
+    data: Bytes,
+) -> Result<Json<Value>> {
+    if data.is_empty() {
+        return Err(INVALID);
+    }
+    write(
+        &app,
+        &user,
+        id,
+        h,
+        Change::Frame {
+            layer,
+            x,
+            y,
+            data: STANDARD.encode(data),
+        },
+    )
+    .await
 }

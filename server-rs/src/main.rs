@@ -1,5 +1,7 @@
 mod api;
 mod db;
+mod project;
+mod supervisor;
 
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
@@ -13,6 +15,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Mode {
+    #[command(hide = true)]
+    Project { id: uuid::Uuid },
     Init {
         #[arg(long)]
         username: String,
@@ -26,6 +30,7 @@ enum Mode {
 #[tokio::main(worker_threads = 4)]
 async fn main() -> Result<()> {
     match Args::parse().command {
+        Mode::Project { id } => project::run(id).await,
         Mode::Init { username } => {
             let mut password = String::new();
             std::io::stdin().take(1026).read_to_string(&mut password)?;

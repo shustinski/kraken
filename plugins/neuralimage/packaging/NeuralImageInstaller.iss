@@ -13,7 +13,7 @@
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "6.3.1"
+  #define AppVersion "6.4.0"
 #endif
 
 #ifndef AppPublisher
@@ -21,11 +21,11 @@
 #endif
 
 #ifndef AppExeName
-  #define AppExeName "NeuralImage.exe"
+  #define AppExeName AppName + "-" + AppVersion + ".exe"
 #endif
 
 #ifndef BuildDir
-  #define BuildDir ProjectDir + "\dist\NeuralImage"
+  #define BuildDir ProjectDir + "\dist\" + AppName + "-" + AppVersion
 #endif
 
 #ifndef OutputDir

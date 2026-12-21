@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-21
+
+### Added
+- The editor follows the visible frame as you pan across the field.
+- A Rust backend handles geometry, raster processing and parallel recognition.
+
+### Fixed
+- Automatic frame changes preserve position and zoom even while the next image is loading.
+
 ## [0.10.1] - 2026-12-11
 
 ### Fixed

@@ -126,13 +126,14 @@ def test_expired_unpublished_compute_attempt_releases_output_ids_but_retains_che
     assert queue.checkpoint_blob(job.job_id, digest, current).size_bytes == 10
 
 
-def test_authenticated_presence_and_machine_list(queue, caplog):
+def test_authenticated_presence_and_machine_list(queue, caplog, monkeypatch):
+    monkeypatch.setenv("KRAKEN_LOG_LEVEL", "low")
     class Tokens:
         def resolve(self, token):
             return AGENT if token == "kat_test" else None
 
     app = create_app(development=True, agent_gateway=queue, agent_token_store=Tokens())
-    with TestClient(app) as client:
+    with TestClient(app, client=("192.0.2.17", 54321)) as client:
         url = "/api/v1/agent/presence"
         headers = {"Authorization": "Bearer kat_test"}
         assert client.post(url, json=presence("pc", "contour")).status_code == 401
@@ -149,6 +150,8 @@ def test_authenticated_presence_and_machine_list(queue, caplog):
         conflict = client.post(url, headers=headers, json=presence("other-pc", "neuralimage", capabilities=capabilities))
         assert conflict.status_code == 403
         assert "already bound to another computer" in caplog.text
+        denial = next(record.getMessage() for record in caplog.records if "already bound" in record.getMessage())
+        assert all(value in denial for value in ("Test agent", "other-pc", "192.0.2.17", "NeuralImage", "403"))
         assert "kat_test" not in caplog.text
         assert client.post(
             "/api/v1/agent/lease",

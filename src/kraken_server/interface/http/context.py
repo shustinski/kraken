@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
 from time import perf_counter
 from typing import Any
+from urllib.parse import unquote
 from uuid import NAMESPACE_URL, uuid5
 
 import anyio
@@ -207,6 +208,7 @@ def build_http_context(
         configure_operation_log,
         end_request,
         note_agent,
+        note_agent_profile,
         note_user,
         record_http_request,
         should_record,
@@ -238,7 +240,7 @@ def build_http_context(
         method, path, status = request.method, request.url.path, response.status_code
         handler_ms = (perf_counter() - started) * 1000 if track else 0.0
         journal_ms = 0.0
-        if should_record(method, path, status):
+        if should_record(method, path, status) or requester.registration_denial:
             route = getattr(request.scope.get("route"), "path", None)
             params = dict(request.scope.get("path_params") or {})
             journal_started = perf_counter() if track else 0.0
@@ -492,7 +494,10 @@ def build_http_context(
                 raise HTTPException(status_code=401, detail="Agent token is invalid or revoked")
             from dataclasses import replace
 
-            note_agent(identity.name)
+            note_agent(identity.name, client_ip=request.client.host if request.client else None)
+            hostname = request.headers.get("X-Kraken-Host")
+            if hostname:
+                note_agent_profile(unquote(hostname), request.headers.get("X-Kraken-Plugin"))
             return replace(identity, lease_claim=request.headers.get("X-Kraken-Lease-Claim"))
         finally:
             if profiling:

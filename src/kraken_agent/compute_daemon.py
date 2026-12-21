@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from urllib.error import HTTPError
+from urllib.parse import quote
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from importlib.util import find_spec
@@ -232,6 +233,11 @@ def set_autostart(plugin_id: str, path: Path, data_dir: Path, *, enabled: bool):
                 return
 
 
+def _profile_headers(plugin_id: str) -> dict[str, str]:
+    # HTTP headers must also work on machines with non-ASCII hostnames.
+    return {"X-Kraken-Host": quote(socket.gethostname(), safe=""), "X-Kraken-Plugin": plugin_id}
+
+
 def execute_lease(message, plugin_id, data_dir):
     if sys.platform.startswith("linux"):
         import ctypes
@@ -264,6 +270,7 @@ def execute_lease(message, plugin_id, data_dir):
             data_dir=data_dir,
             registry=plugin_registry(plugin_id, profile.plugins_config),
             compute_host_id=message["host_id"],
+            headers=_profile_headers(plugin_id),
         )
         worker.runner.environment.update(profile.resources.environment())
         if message["gpu_uuid"]:
@@ -273,7 +280,7 @@ def execute_lease(message, plugin_id, data_dir):
         request_json(
             profile.server_url,
             token,
-            {"X-Kraken-Lease-Claim": lease["lease_claim"]},
+            {**_profile_headers(plugin_id), "X-Kraken-Lease-Claim": lease["lease_claim"]},
             "POST",
             f"/api/v1/agent/jobs/{lease['job_id']}/fail",
             {"error": str(exc)[:10000], "only_if_unpublished": True},
@@ -347,11 +354,12 @@ def _poll_once(command, lease_request, token, profile, gpu_uuid, stop) -> bool:
         except (MemoryError, OSError) as exc:
             if stop.is_set():
                 return True
+            headers = _profile_headers(lease_request["plugin_id"]) if "plugin_id" in lease_request else {}
             try:
                 request_json(
                     profile.server_url,
                     token,
-                    {"X-Kraken-Lease-Claim": lease["lease_claim"]},
+                    {**headers, "X-Kraken-Lease-Claim": lease["lease_claim"]},
                     "POST",
                     f"/api/v1/agent/jobs/{lease['job_id']}/fail",
                     {"error": str(exc)[:10000], "only_if_unpublished": True},
@@ -413,6 +421,7 @@ def _serve_profile(profile, revisions, plugin_id, path, data_dir, stop, host_id,
     }
     lease_request = {
         "host_id": host_id,
+        "hostname": presence["hostname"],
         "plugin_id": plugin_id,
         "capabilities": sorted(registry.operations()),
         "lease_seconds": 60,

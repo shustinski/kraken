@@ -90,6 +90,10 @@ class Requester:
 
     principal_id: str | None = None
     agent_name: str | None = None
+    client_ip: str | None = None
+    hostname: str | None = None
+    plugin_id: str | None = None
+    registration_denial: str | None = None
 
 
 _requester: ContextVar[Requester | None] = ContextVar("kraken_journal_requester", default=None)
@@ -111,11 +115,29 @@ def note_user(principal_id: str) -> None:
         holder.principal_id = principal_id
 
 
-def note_agent(name: str) -> None:
+def note_agent(name: str, *, client_ip: str | None = None) -> None:
     holder = _requester.get()
     if holder is not None:
-        holder.agent_name = name
+        holder.agent_name = " ".join(name.split())[:255]
         holder.principal_id = None
+        holder.client_ip = client_ip
+
+
+def note_agent_profile(hostname: object, plugin_id: object) -> None:
+    """Capture only bounded, single-line display values, never credentials or hardware IDs."""
+    holder = _requester.get()
+    if holder is None:
+        return
+    if isinstance(hostname, str) and re.fullmatch(r"[\w.-]{1,255}", hostname):
+        holder.hostname = hostname
+    if isinstance(plugin_id, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", plugin_id):
+        holder.plugin_id = plugin_id
+
+
+def note_registration_denial(reason: str) -> None:
+    holder = _requester.get()
+    if holder is not None:
+        holder.registration_denial = " ".join(reason.split())[:512]
 
 
 def record_http_request(
@@ -129,14 +151,16 @@ def record_http_request(
     requester: Requester | None = None,
 ) -> None:
     """Journal one request. ``route`` is the matched path template, ``params`` its values."""
-    if not should_record(method, path, status_code):
+    denied = status_code == 403 and requester is not None and requester.registration_denial is not None
+    if should_record(method, path, status_code):
+        write = LOGGER.warning if denied else LOGGER.info
+    elif denied:
+        # Keep the registration warning even when the detailed access journal is off.
+        write = logging.getLogger(__name__).warning
+    else:
         return
-    LOGGER.info(
-        "%s",
-        describe_request(
-            method, path, status_code, route=route, params=params, names=names, requester=requester
-        ),
-    )
+    message = describe_request(method, path, status_code, route=route, params=params, names=names, requester=requester)
+    write("%s", message)
 
 
 def describe_request(
@@ -162,14 +186,25 @@ def describe_request(
     context = _context(values, names)
     text = action if not context else f"{action}: {', '.join(context)}"
     text = text if who is None else f"{who} — {text}"
-    return f"{text} → {_status(status_code)}"
+    text = f"{text} → {_status(status_code)}"
+    if status_code == 403 and requester and requester.registration_denial:
+        text += f" ({requester.registration_denial})"
+    return text
 
 
 def _who(requester: Requester | None, names: "NameBook | None") -> str | None:
     if requester is None:
         return None
     if requester.agent_name:
-        return f"агент «{requester.agent_name}»"
+        parts = [f"агент «{requester.agent_name}»"]
+        if requester.hostname:
+            parts.append(f"ПК «{requester.hostname}»")
+        if requester.client_ip:
+            parts.append(f"IP {requester.client_ip}")
+        if requester.plugin_id:
+            label = {"contour": "Contour", "neuralimage": "NeuralImage"}.get(requester.plugin_id, requester.plugin_id)
+            parts.append(f"плагин {label}")
+        return ", ".join(parts)
     if requester.principal_id:
         name = names.user(requester.principal_id) if names else None
         return _name_or_short(name, requester.principal_id)
@@ -394,6 +429,7 @@ _ACTIONS: dict[tuple[str, str], str] = {
     ("POST", "/auth/sessions"): "вход в систему",
     ("GET", "/updates/{product}/{channel}/{filename}"): "загрузка обновления",
     # agent queue
+    ("POST", "/agent/presence"): "агент регистрирует вычислитель",
     ("POST", "/agent/lease"): "агент запрашивает задачу",
     ("POST", _J + "/lease"): "агент берёт задачу",
     ("POST", _J + "/heartbeat"): "агент сообщает, что задача выполняется",

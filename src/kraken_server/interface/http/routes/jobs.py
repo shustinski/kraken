@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 from uuid import UUID
 
@@ -11,6 +10,7 @@ from fastapi import Request
 from kraken_server.interface.http.context import HttpContext
 from kraken_server.interface.http.prefix import API_PREFIX
 from kraken_server.interface.session import SessionPrincipal
+from kraken_server.operation_log import note_agent_profile, note_registration_denial
 from kraken_server.services import ConflictError, NotFoundError
 
 
@@ -28,6 +28,7 @@ def register(ctx: HttpContext) -> None:
     desktop_identity = ctx.desktop_identity
 
     def lease_job(payload: dict[str, Any], agent: Any, job_id: str | None = None) -> dict[str, Any]:
+        note_agent_profile(payload.get("hostname"), payload.get("plugin_id"))
         if agent_gateway is None:
             raise HTTPException(status_code=503, detail="Server agent queue is not configured")
         requested = frozenset(str(item) for item in payload.get("capabilities", ()))
@@ -49,12 +50,13 @@ def register(ctx: HttpContext) -> None:
 
     @app.post(f"{API_PREFIX}/agent/presence")
     def record_compute_presence(payload: dict[str, Any], agent: Any = Depends(agent_identity)) -> dict[str, Any]:
+        note_agent_profile(payload.get("hostname"), payload.get("plugin_id"))
         if agent_gateway is None:
             raise HTTPException(status_code=503, detail="Server agent queue is not configured")
         try:
             capabilities = agent_gateway.record_presence(agent, payload)
         except PermissionError as exc:
-            logging.getLogger(__name__).warning("Регистрация вычислителя %r отклонена: %s", agent.name, exc)
+            note_registration_denial(str(exc))
             raise
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

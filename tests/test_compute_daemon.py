@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import unquote
 from uuid import uuid4
 
 import pytest
@@ -104,7 +105,10 @@ def protocol_server():
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             events.put(
-                (self.path, payload, self.headers.get("Authorization"), self.headers.get("X-Kraken-Lease-Claim"))
+                (
+                    self.path, payload, self.headers.get("Authorization"), self.headers.get("X-Kraken-Lease-Claim"),
+                    self.headers.get("X-Kraken-Host"), self.headers.get("X-Kraken-Plugin"),
+                )
             )
             response = {"capabilities": ["frames.vectorize.v1"]} if self.path.endswith("/presence") else {}
             if self.path.endswith("/lease"):
@@ -175,8 +179,12 @@ def test_daemon_registers_then_resumes_real_executor_over_http(tmp_path):
             assert presence[1]["resources"]["memory_mb"] == 1024
             assert presence[1]["hardware"]["cpu_count"] >= 1
             assert lease[1]["host_id"] == presence[1]["host_id"] == host_identifier()
+            assert lease[1]["hostname"] == presence[1]["hostname"]
             assert lease[1]["capabilities"] == ["frames.vectorize.v1"]
-            assert next(item for item in messages if item[0].endswith("/complete"))[3] == "test-claim"
+            complete = next(item for item in messages if item[0].endswith("/complete"))
+            assert complete[3] == "test-claim"
+            assert unquote(complete[4]) == presence[1]["hostname"]
+            assert complete[5] == "contour"
         finally:
             if process.poll() is None:
                 process.terminate()

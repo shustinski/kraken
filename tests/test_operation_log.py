@@ -265,3 +265,90 @@ def test_agent_is_named_and_the_action_reads_naturally() -> None:
     assert message == (
         "агент «gpu-01» — сообщает, что задача выполняется: проект «Образец 1», задача «сшивка» → 200"
     )
+
+
+def test_concurrent_agent_requests_report_their_own_pc_ip_plugin_and_denial(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from kraken_server.agent_auth import AgentIdentity
+
+    both = Barrier(2)
+
+    class Tokens:
+        def resolve(self, token):
+            return AgentIdentity("id", "verify-worker", frozenset({"frames.vectorize.v1"}))
+
+    class Gateway:
+        def record_presence(self, agent, payload):
+            both.wait(timeout=5)
+            if payload["plugin_id"] == "neuralimage":
+                raise PermissionError("Machine token does not grant the compute plugin")
+            return ["frames.vectorize.v1"]
+
+    monkeypatch.setenv("KRAKEN_LOG_LEVEL", "high")
+    app = create_app(development=True, agent_gateway=Gateway(), agent_token_store=Tokens())
+
+    def announce(host, ip, plugin):
+        with TestClient(app, client=(ip, 54321)) as client:
+            return client.post(
+                "/api/v1/agent/presence",
+                headers={"Authorization": "Bearer kat_private", "X-Forwarded-For": "203.0.113.99"},
+                json={"hostname": host, "plugin_id": plugin, "host_id": "private-machine-id"},
+            ).status_code
+
+    handler = _captured("high")
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(announce, "LAB-01", "192.0.2.11", "contour")
+            second = workers.submit(announce, "LAB-02", "2001:db8::2", "neuralimage")
+            assert (first.result(), second.result()) == (200, 403)
+    finally:
+        LOGGER.removeHandler(handler)
+    assert len(handler.messages) == 2
+    success = next(line for line in handler.messages if "LAB-01" in line)
+    failure = next(line for line in handler.messages if "LAB-02" in line)
+    assert all(value in success for value in ("verify-worker", "192.0.2.11", "Contour", "200"))
+    assert all(value in failure for value in ("verify-worker", "2001:db8::2", "NeuralImage", "403", "does not grant"))
+    assert "LAB-01" not in failure and "192.0.2.11" not in failure
+    for line in handler.messages:
+        assert not any(secret in line for secret in ("kat_private", "private-machine-id", "203.0.113.99"))
+
+
+def test_agent_job_headers_support_unicode_and_cannot_inject_log_lines(monkeypatch):
+    from urllib.parse import quote
+
+    from kraken_server.agent_auth import AgentIdentity
+
+    class Tokens:
+        def resolve(self, token):
+            return AgentIdentity("id", "verify-worker", frozenset({"frames.vectorize.v1"}))
+
+    class Gateway:
+        def heartbeat(self, job_id, agent, **kwargs):
+            return 123
+
+    monkeypatch.setenv("KRAKEN_LOG_LEVEL", "high")
+    app = create_app(development=True, agent_gateway=Gateway(), agent_token_store=Tokens())
+    handler = _captured("high")
+    try:
+        with TestClient(app, client=("192.0.2.25", 5000)) as client:
+            for hostname in ("Отдел-8", "bad\nforged", "x" * 256):
+                response = client.post(
+                    "/api/v1/agent/jobs/job/heartbeat",
+                    headers={
+                        "Authorization": "Bearer kat_private",
+                        "X-Kraken-Host": quote(hostname),
+                        "X-Kraken-Plugin": "contour",
+                        "X-Kraken-Lease-Claim": "private-claim",
+                    },
+                    json={},
+                )
+                assert response.status_code == 200
+    finally:
+        LOGGER.removeHandler(handler)
+    assert len(handler.messages) == 3
+    assert "Отдел-8" in handler.messages[0]
+    for line in handler.messages:
+        assert all(value in line for value in ("192.0.2.25", "Contour", "verify-worker"))
+        assert not any(value in line for value in ("\n", "forged", "kat_private", "private-claim", "x" * 256))

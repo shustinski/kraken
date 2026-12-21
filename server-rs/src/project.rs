@@ -327,3 +327,43 @@ async fn execute(client: &mut Client, boot: &Boot, id: Uuid, request: Request) -
         summary: doc,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn bounded_protocol() {
+        let mut data = Vec::new();
+        send(&mut data, &Read::Project).await.unwrap();
+        let msg: Read = receive(&mut &data[..]).await.unwrap();
+        assert!(matches!(msg, Read::Project));
+        let too_long = (LIMIT as u32 + 1).to_be_bytes();
+        let result = receive::<_, Value>(&mut &too_long[..]).await;
+        assert!(result.unwrap_err().to_string().contains("too large"));
+        assert!(
+            receive::<_, Value>(&mut &data[..data.len() - 1])
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn blob_paths_are_not_client_paths() {
+        let root = Path::new(".");
+        for value in ["../test", "", &"X".repeat(64)] {
+            assert_eq!(
+                read_blob(root, value).await.unwrap_err().to_string(),
+                "invalid digest"
+            );
+        }
+    }
+
+    #[test]
+    fn one_based_geometry() {
+        let d = json!({"width":2,"height":3});
+        assert!(inside(&d, 1, 1) && inside(&d, 2, 3));
+        for (x, y) in [(0, 1), (1, 0), (2, 4), (3, 1)] {
+            assert!(!inside(&d, x, y))
+        }
+    }
+}

@@ -1,6 +1,7 @@
 mod api;
 mod db;
 mod project;
+mod recovery;
 mod supervisor;
 
 use anyhow::{Result, ensure};

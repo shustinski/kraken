@@ -112,6 +112,11 @@ pub fn router(system: Client, installation: Uuid) -> Router {
             get(frame).put(save),
         )
         .route("/api/v2/projects/{id}/context", get(context))
+        .route(
+            "/api/v2/projects/{id}/snapshots/{sid}",
+            axum::routing::put(snapshot),
+        )
+        .route("/api/v2/projects/{id}/restore/{sid}", post(restore))
         .with_state(app)
 }
 async fn health(State(app): State<App>) -> Result<Json<Value>> {
@@ -164,20 +169,14 @@ async fn session(user: User) -> Json<Value> {
     )
 }
 async fn list(user: User, State(app): State<App>) -> Result<Json<Value>> {
-    for row in app
-        .system
-        .query(
-            "SELECT id FROM projects WHERE owner_id=$1 AND ready AND dirty",
-            &[&user.id],
-        )
-        .await?
-    {
-        let _ = dispatch(&app, &user, row.get(0), None, Request::Read(Read::Project)).await?;
-    }
+    // Never wait on a project's worker for the department catalog. Its next
+    // successful command reconciles the summary after an interrupted write.
     let rows = app
         .system
         .query(
-            "SELECT summary FROM projects WHERE owner_id=$1 AND ready ORDER BY id",
+            "SELECT CASE WHEN dirty THEN summary || jsonb_build_object('summary_pending',true)
+                         ELSE summary END
+             FROM projects WHERE owner_id=$1 AND ready ORDER BY id",
             &[&user.id],
         )
         .await?;
@@ -442,4 +441,80 @@ async fn save(
         },
     )
     .await
+}
+
+async fn snapshot(
+    user: User,
+    State(app): State<App>,
+    Path((id, sid)): Path<(Uuid, Uuid)>,
+    h: HeaderMap,
+) -> Result<(StatusCode, Json<Value>)> {
+    let (_slot, g) = locked(&app, &user, id).await?;
+    guard_generation(&h, g)?;
+    if let Some(row) = app
+        .system
+        .query_opt(
+            "SELECT project_id,generation FROM snapshots WHERE id=$1",
+            &[&sid],
+        )
+        .await?
+    {
+        if row.get::<_, Uuid>(0) != id || row.get::<_, i64>(1) != g {
+            return Err(CONFLICT);
+        }
+    } else {
+        crate::recovery::snapshot(&app.system, app.installation, id, g, sid).await?;
+    }
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"snapshot_id":sid,"generation":g})),
+    ))
+}
+
+async fn restore(
+    user: User,
+    State(app): State<App>,
+    Path((id, sid)): Path<(Uuid, Uuid)>,
+    h: HeaderMap,
+) -> Result<Json<Value>> {
+    let (mut slot, g) = locked(&app, &user, id).await?;
+    if !h.contains_key("x-kraken-project-generation") {
+        return Err(Problem(
+            StatusCode::PRECONDITION_REQUIRED,
+            "generation.required",
+        ));
+    }
+    guard_generation(&h, g)?;
+    let row = app
+        .system
+        .query_opt(
+            "SELECT manifest_hash FROM snapshots WHERE id=$1 AND project_id=$2",
+            &[&sid, &id],
+        )
+        .await?
+        .ok_or(Problem(StatusCode::NOT_FOUND, "snapshot.missing"))?;
+    let manifest = crate::recovery::verify(sid, id, app.installation, row.get(0))
+        .await
+        .map_err(|error| {
+            eprintln!("Snapshot {sid} rejected: {error:#}");
+            Problem(StatusCode::CONFLICT, "snapshot.invalid")
+        })?;
+    slot.stop().await;
+    let next = crate::recovery::restore(&app.system, g, manifest).await?;
+    Ok(Json(json!({"project_id":id,"generation":next})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn generation_is_mandatory_after_restore() {
+        let mut h = HeaderMap::new();
+        assert!(guard_generation(&h, 1).is_ok());
+        assert!(guard_generation(&h, 2).is_err());
+        h.insert("x-kraken-project-generation", "1".parse().unwrap());
+        assert!(guard_generation(&h, 2).is_err());
+        h.insert("x-kraken-project-generation", "2".parse().unwrap());
+        assert!(guard_generation(&h, 2).is_ok());
+    }
 }

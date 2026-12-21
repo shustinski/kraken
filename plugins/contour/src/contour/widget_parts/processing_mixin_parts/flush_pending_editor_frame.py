@@ -1,4 +1,5 @@
 """processing_mixin: flush pending editor frame."""
+
 from __future__ import annotations
 
 from time import perf_counter
@@ -59,12 +60,7 @@ class FlushPendingEditorFrameMixin:
         if fp is None or str(Path(fp)) != str(Path(image_path)):
             return False
         self._follow_pending_finalize = None
-        # Тот же suspend-контекст, что и подмена main → одна отрисовка: поле перепривязывается
-        # на месте (без очист) и вьюпорт заякоривается именно сейчас, когда main в (0,0).
-        self._follow_reanchor_in_place = True
-        self._sync_neighbor_frames()
-        self._follow_reanchor_in_place = False  # страховка (sync сам сбрасывает)
-        self._apply_follow_view_anchor(image_path)
+        self._reanchor_follow_field(image_path)
         return True
 
     def _flush_pending_editor_frame_apply(self: Any, image_path: str) -> None:

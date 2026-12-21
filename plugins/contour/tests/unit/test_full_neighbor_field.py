@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt
-from PyQt6.QtGui import QImage, QWheelEvent
+from PyQt6.QtCore import QPoint, QPointF, QRectF, QSignalBlocker, Qt
+from PyQt6.QtGui import QImage, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import QApplication
 
 from contour.domain import PolygonData
@@ -11,6 +11,73 @@ from contour.graphics.editor_view import PolygonEditorView
 from contour.widget_parts.processing_mixin_parts.sync_neighbor_frames import SyncNeighborFramesMixin
 
 pytestmark = pytest.mark.fast
+
+
+@pytest.mark.parametrize("scenario", ["list", "pan_during_load", "queued", "cached_below"])
+def test_follow_keeps_same_field_point_under_cursor(qtbot, monkeypatch, scenario):
+    from contour.widget import PolygonExtractionWidget
+
+    widget = PolygonExtractionWidget()
+    qtbot.addWidget(widget)
+    view = widget.polygon_editor
+    view.setParent(None)
+    qtbot.addWidget(view)
+    view.resize(320, 240)
+    view.show()
+    paths = ["first.png", "second.png"]
+    vertical = scenario == "cached_below"
+    widget._workspace.replace_image_selection(paths, is_supported_image=lambda _: True)
+    widget._set_image_list_paths(paths)
+    source = np.zeros((512, 512), dtype=np.uint8)
+    for path in reversed(paths):
+        widget._workspace.apply_loaded_frame(path, source_image=source, polygons=[])
+    with QSignalBlocker(widget.show_neighbor_frames_checkbox), QSignalBlocker(widget.show_neighbor_vectors_checkbox):
+        widget.show_neighbor_frames_checkbox.setChecked(True)
+        widget.show_neighbor_vectors_checkbox.setChecked(False)
+    with QSignalBlocker(widget.neighbor_columns_spin), QSignalBlocker(widget.neighbor_overlap_spin):
+        widget.neighbor_columns_spin.setValue(1 if vertical else 2)
+        widget.neighbor_overlap_spin.setValue(32)
+    preview = QImage(512, 512, QImage.Format.Format_RGB32)
+    preview.fill(0)
+    monkeypatch.setattr(widget, "_try_load_neighbor_preview_image", lambda _: preview)
+    display_jobs = []
+    monkeypatch.setattr(widget._editor_display_thread_pool, "start", display_jobs.append)
+    view.set_image(source)
+    widget._sync_neighbor_frames()
+    view.resetTransform()
+    view.scale(2, 2)
+    # The second frame starts one step (512 - 32) from the first.
+    offset = QPointF(0, 480) if vertical else QPointF(480, 0)
+    view.centerOn(offset + QPointF(70, 130))
+    pixel = QPoint(125, 90)
+    expected = view.mapToScene(pixel) - offset
+    if vertical:
+        widget._editor_pixmap_cache[(paths[1], "source", "")] = QPixmap.fromImage(preview)
+    view._neighbor_frame_follow_timer.stop()
+    if scenario == "queued":
+        widget._loading_image_path = paths[0]
+    view._on_neighbor_frame_follow_timeout()
+    if scenario == "queued":
+        widget._loading_image_path = None
+        widget._drain_pending_frame_load()
+    assert widget._workspace.current_image_path == paths[1]
+    assert widget._image_list_path_from_proxy_index(widget.image_list.currentIndex()) == paths[1]
+    assert bool(display_jobs) != vertical
+    if scenario == "pan_during_load":
+        qtbot.mousePress(view.viewport(), Qt.MouseButton.MiddleButton, pos=QPoint(198, 65))
+        qtbot.mouseMove(view.viewport(), pos=pixel)
+        qtbot.mouseRelease(view.viewport(), Qt.MouseButton.MiddleButton, pos=pixel)
+        expected += QPointF(36.5, -12.5)
+        assert view.mapToScene(pixel) - offset == expected
+    for job in display_jobs:
+        job.run()
+    qtbot.waitUntil(lambda: widget._last_editor_display_path == paths[1])
+    assert view.mapToScene(pixel) == expected
+    if scenario == "list":
+        # A list selection normally starts a second load after 250 ms.
+        qtbot.wait(350)
+        assert view.mapToScene(pixel) == expected
+    assert view.zoom_factor() == 2
 
 
 def test_neighbor_field_contains_every_frame_without_square_radius_cap(qtbot):

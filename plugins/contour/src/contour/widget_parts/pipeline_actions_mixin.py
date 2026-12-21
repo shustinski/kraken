@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+from ..adapters.qt.object_validity import qt_object_is_valid
 from ..infrastructure.profiling import write_profile_report
 from ._imports import (
     LARGE_FRAME_COUNT_THRESHOLD,
@@ -295,6 +296,14 @@ class WidgetPipelineActionsMixin(WidgetMixinHost):
             self.set_pipeline(payload)
         self._append_log(self._tr("pipeline_loaded_log", path=path))
 
+    def _cancel_deferred_image_load(self) -> None:
+        for timer in getattr(self, "_deferred_image_load_timers", ()):
+            if qt_object_is_valid(timer):
+                timer.stop()
+                timer.deleteLater()
+        self._deferred_image_load_timers: list[QTimer] = []
+        self._image_selection_request_serial = int(getattr(self, "_image_selection_request_serial", 0)) + 1
+
     def _on_image_list_current_changed(self, current: QModelIndex, previous: QModelIndex) -> None:
         image_path = self._image_list_path_from_proxy_index(current)
         selection_start = time.perf_counter()
@@ -320,13 +329,7 @@ class WidgetPipelineActionsMixin(WidgetMixinHost):
                 with QSignalBlocker(selection):
                     self.image_list.setCurrentIndex(previous)
             return
-        for timer in list(getattr(self, "_deferred_image_load_timers", [])):
-            try:
-                timer.stop()
-            except RuntimeError:
-                pass
-        self._deferred_image_load_timers: list[QTimer] = []
-        self._image_selection_request_serial = int(getattr(self, "_image_selection_request_serial", 0)) + 1
+        self._cancel_deferred_image_load()
         selection_request_id = self._image_selection_request_serial
         self._desired_image_path = str(Path(image_path)) if image_path else None
         if session is not None:

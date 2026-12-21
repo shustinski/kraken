@@ -1,12 +1,11 @@
 """processing_mixin: queue preview processing."""
+
 from __future__ import annotations
+
 from typing import Any
+
 from PyQt6.QtCore import QPointF
-from ...infrastructure.filter_application_profiler import FilterApplicationProfile
-from ...infrastructure.profiling import (
-    filter_application_profiling_enabled,
-    write_profile_report,
-)
+
 from contour.widget_parts._imports import (
     VIA_SEARCH_MODE_TEMPLATE,
     Path,
@@ -20,16 +19,18 @@ from contour.widget_parts._imports import (
     threading,
 )
 
+from ...infrastructure.filter_application_profiler import FilterApplicationProfile
+from ...infrastructure.profiling import (
+    filter_application_profiling_enabled,
+    write_profile_report,
+)
+
 
 class QueuePreviewProcessingMixin:
     def _on_neighbor_frame_activated(self: Any, image_path: str, preserve_view: bool = False) -> None:
         if image_path in self._workspace.image_paths:
-            # Автосмена следованием за вьюпортом (preserve_view): поле кадров заякорено на
-            # текущем кадре, поэтому при смене кадра вся сетка переезжает на шаг и картинка
-            # под вьюпортом прыгает. Запоминаем мировую точку под центром вьюпорта, чтобы после
-            # ре-анкера вернуть вид в ту же точку — переключение становится бесшовным.
             if preserve_view:
-                self._arm_follow_view_anchor(image_path)
+                self._follow_view_anchor = None
                 # Вооружаем единственный атомарный коммит ДО load_image, чтобы за ним идущий
                 # (единственный) _finish_frame_load_ui применил бесшовный визуал. re-anchor-флаг
                 # здесь НЕ трогаем — им владеет _apply_follow_commit_visual внутри транзакции.
@@ -39,6 +40,10 @@ class QueuePreviewProcessingMixin:
                 self._follow_pending_finalize = None
             if self._image_path_in_image_list(image_path):
                 self._set_image_list_current_path(image_path, fallback_to_first=False)
+            if preserve_view:
+                # Выделение строки планирует обычную загрузку с центрированием.
+                # При движении по полю кадр уже загружается здесь.
+                self._cancel_deferred_image_load()
             self._workspace._current_image_path = str(Path(image_path))
             self._workspace._current_state = None
             self.load_image(
@@ -48,7 +53,6 @@ class QueuePreviewProcessingMixin:
             )
 
     def _arm_follow_view_anchor(self: Any, image_path: str) -> None:
-        self._follow_view_anchor = None
         editor = getattr(self, "polygon_editor", None)
         if editor is None:
             return
@@ -81,8 +85,7 @@ class QueuePreviewProcessingMixin:
         anchor_path, target = pending
         if not image_path or str(Path(anchor_path)) != str(Path(image_path)):
             return
-        # Якорь привязан к этому кадру: забираем его только когда применяем, чтобы чужая
-        # загрузка не съелаpending-переключение.
+        # Якорь привязан к этому кадру и применяется один раз.
         self._follow_view_anchor = None
         editor = getattr(self, "polygon_editor", None)
         if editor is None:
@@ -90,6 +93,17 @@ class QueuePreviewProcessingMixin:
         editor.centerOn(target)
         if hasattr(editor, "_update_navigation_scene_rect"):
             editor._update_navigation_scene_rect()
+
+    def _reanchor_follow_field(self: Any, image_path: str) -> None:
+        # Пока готовилось изображение, пользователь мог сдвинуть или увеличить поле.
+        # Считываем позицию в старой сетке прямо перед сменой начала координат.
+        self._arm_follow_view_anchor(image_path)
+        self._follow_reanchor_in_place = True
+        try:
+            self._sync_neighbor_frames()
+        finally:
+            self._follow_reanchor_in_place = False
+        self._apply_follow_view_anchor(image_path)
 
     def _apply_follow_commit_visual(self: Any, image_path: Any) -> bool:
         """Атомарно применить визуал автосмены кадра в одной no-paint транзакции.
@@ -113,18 +127,6 @@ class QueuePreviewProcessingMixin:
         if pending is None or str(Path(pending)) != str(Path(image_path)):
             return False
 
-        def _reanchor_in_place_and_anchor() -> None:
-            # 2) НАСТОЯЩИЙ in-place ре-анкер поля на новом current: ``_sync_neighbor_frames``
-            #    при этом флаге НЕ чистит поле, продвигает ``_neighbor_sync_image_path`` и
-            #    пересчитывает specs относительно нового кадра (вызывая apply_cached на месте).
-            self._follow_reanchor_in_place = True
-            self._sync_neighbor_frames()
-            # ``_sync_neighbor_frames`` может выйти рано (до сброса) — гарантированно снимаем,
-            # чтобы не оставить «залипший» режим in-place.
-            self._follow_reanchor_in_place = False
-            # 3) Вьюпорт в запомненную мировую точку: кандидат теперь в (0,0).
-            self._apply_follow_view_anchor(image_path)
-
         def _commit() -> None:
             # 1) Подменяем ГЛАВНОЕ изображение кандидата и ре-таргетим редактируемый слой,
             #    БЕЗ очистки поля (clear_neighbors=False) и БЕЗ отдельного запроса синка
@@ -144,7 +146,7 @@ class QueuePreviewProcessingMixin:
                 self._follow_pending_finalize = str(Path(image_path))
             else:
                 # main уже в (0,0) → финализируй сейчас, внутри этой же внешней транзакции.
-                _reanchor_in_place_and_anchor()
+                self._reanchor_follow_field(image_path)
 
         self._suspend_editor_viewport_updates(_commit)
         self._follow_commit_in_flight = None

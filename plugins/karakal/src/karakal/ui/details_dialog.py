@@ -3365,6 +3365,45 @@ class ExtendFrameDetailsDialog(QDialog):
         if overlay is not None:
             overlay.set_result(result, known=known, config=config)
 
+    def focus_dirt_zone(self, frame_key: str, region) -> None:
+        """Outline one dirty zone (picked in the «By dirt zones» tree) and zoom to it."""
+
+        overlay = getattr(self, "dirt_overlay", None)
+        if overlay is not None:
+            overlay.set_highlight(frame_key, region)
+        self.focus_grid_cell_defect({"bbox": tuple(region.bbox[:4]), "dirt_zone": True})
+
+    def set_dirt_error_context(self, regions, *, hide_in_dirt: bool = False, pair_regions=()) -> None:
+        """Dirty regions used to tag or hide cell/pair error marks in this frame window."""
+
+        self._dirt_error_regions = tuple(regions or ())
+        self._dirt_error_pair_regions = tuple(pair_regions or ())
+        self._hide_dirt_errors = bool(hide_in_dirt)
+        self._dirt_error_level_cache = {}
+        if self._selected_result_kind() == "grid_cell_defects":
+            self._rebuild_grid_mark_items()
+
+    def _grid_cell_dirt_level(self, cell) -> str:
+        regions = getattr(self, "_dirt_error_regions", ()) or ()
+        pair_regions = getattr(self, "_dirt_error_pair_regions", ()) or ()
+        if not regions and not pair_regions:
+            return ""
+        cache = self.__dict__.setdefault("_dirt_error_level_cache", {})
+        cid = id(cell)
+        if cid in cache:
+            return cache[cid]
+        from ..core.dirt_error_link import cell_dirt_level
+
+        reasons = {str(reason) for reason in (getattr(cell, "reasons", ()) or ())}
+        if not reasons or reasons == {"conductor_zone"}:
+            # Never in dirt, as in filter_frame_result_by_dirt (matrix) and the error list.
+            cache[cid] = ""
+            return ""
+        active_regions = pair_regions if (reasons & {"class_conflict", "network_only"}) and pair_regions else regions
+        level = cell_dirt_level(cell, active_regions)
+        cache[cid] = level
+        return level
+
     def set_grid_pair_partner(self, model_id: str | None, name: str = "") -> None:
         """Show the mask of the second network of a ones/zeros pair over the first one (None hides it)."""
 
@@ -3714,6 +3753,8 @@ class ExtendFrameDetailsDialog(QDialog):
         )
 
     def _grid_cell_error_type_visible(self, cell) -> bool:
+        if bool(getattr(self, "_hide_dirt_errors", False)) and self._grid_cell_dirt_level(cell):
+            return False
         reasons = tuple(str(reason) for reason in (getattr(cell, "reasons", ()) or ()))
         if not reasons:
             return True
@@ -4227,9 +4268,24 @@ class ExtendFrameDetailsDialog(QDialog):
             menu.addAction(self._t("details.cell_bank_add")): "add",
             menu.addAction(self._t("details.cell_bank_add_size")): "add_size",
         }
+        # «Not an error → normal»: the defect under the mouse, or every defect shown in the frame.
+        norm_callback = getattr(self, "_on_norm_requested", None)
+        norm_actions: dict[object, list] = {}
+        if callable(norm_callback):
+            menu.addSeparator()
+            under = self._marked_cell_at(scene_pos)
+            shown = list(self._grid_defect_cells())
+            one = menu.addAction(self._t("details.norm_one"))
+            one.setEnabled(under is not None)
+            norm_actions[one] = [under] if under is not None else []
+            every = menu.addAction(self._t("details.norm_all", count=len(shown)))
+            every.setEnabled(bool(shown))
+            norm_actions[every] = shown
         chosen = menu.exec(global_pos)
         if chosen in actions:
             callback(self, point, actions[chosen])
+        elif chosen in norm_actions and norm_actions[chosen]:
+            norm_callback(self, norm_actions[chosen])
 
     def _request_cell_bank(self) -> None:
         callback = getattr(self, "_on_cell_bank_requested", None)
@@ -4291,7 +4347,7 @@ class ExtendFrameDetailsDialog(QDialog):
         defect_count = sum(
             1
             for cell in (getattr(result, "per_cell_results", ()) or ())
-            if str(getattr(cell, "status", "")) != "normal"
+            if str(getattr(cell, "status", "") or "") not in {"normal", "zone"}
         )
         self.show_grid_preview_message(self._t("grid_tuning.preview_count", count=defect_count))
         self._clear_grid_cell_defects_overlay_cache()
@@ -4689,6 +4745,9 @@ class ExtendFrameDetailsDialog(QDialog):
             debris = self._debris_hover_text(cell)
             if debris:
                 lines.append(debris)
+        dirt_level = self._grid_cell_dirt_level(cell)
+        if dirt_level:
+            lines.append(self._t("dirt.error_in_dirt", level=self._t(f"dirt.level.{dirt_level}")))
         return "\n".join(line for line in lines if line)
 
     def _debris_cell_at(self, scene_pos: QPointF):
@@ -5580,11 +5639,13 @@ class ExtendFrameDetailsDialog(QDialog):
             return
         self._clear_selection_overlay_items()
         rect = QRectF(x, y, width, height)
-        pen = QPen(QColor(255, 230, 72, 255), 2.0)
-        pen.setCosmetic(True)
-        item = scene.addRect(rect, pen, QBrush(Qt.BrushStyle.NoBrush))
-        item.setZValue(50.0)
-        self._selection_overlay_items = [item]
+        if not payload.get("dirt_zone"):
+            # A dirty zone is outlined by the dirt layer itself, not boxed.
+            pen = QPen(QColor(255, 230, 72, 255), 2.0)
+            pen.setCosmetic(True)
+            item = scene.addRect(rect, pen, QBrush(Qt.BrushStyle.NoBrush))
+            item.setZValue(50.0)
+            self._selection_overlay_items = [item]
         margin = max(18.0, max(width, height) * 3.0)
         target = rect.adjusted(-margin, -margin, margin, margin).intersected(scene.sceneRect())
         if target.isNull():

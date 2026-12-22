@@ -100,11 +100,60 @@ def test_a_cell_only_one_network_found_is_reported_on_its_side(bank) -> None:
 
 
 def test_dirt_of_one_network_is_no_disagreement(bank) -> None:
-    # A round blob of a cell's area, a smaller one and a long streak: none of them is a cell.
+    # A round blob of a cell's area, a smaller one, a debris crumb and a long streak: none of them is a cell.
     dirty = _blob(_blob(_frame(), 280, 100, 13), 280, 170, 6)
     dirty[6:12, 20:270] = 255
+    dirty[160:168, 250:258] = 255
     assert not analyze_network_disagreement(_frame(), dirty, bank, bank).per_cell_results
     assert not analyze_network_disagreement(dirty, _frame(), bank, bank).per_cell_results
+
+
+def test_no_finding_is_debris_of_its_layer_and_a_whole_cell_stays(bank) -> None:
+    """Real masks, no stubs: every piece the layer check calls debris is no finding, the missing
+    cell is one, and the class a pair takes from its layer is the class of the layer check."""
+
+    from karakal.core import error_classes as ec
+    from karakal.core.cell_error_analysis import analyze_cell_errors, layer_piece_classes
+
+    missing = BOXES[12]
+    dirty = _blob(_frame(), 280, 100, 13)
+    dirty[160:168, 258:266] = 255  # 8x8 crumb
+    dirty[180:186, 260:280] = 255  # a 20x6 bar: large enough to be asked about, no cell
+    dirty[100:102, 5:7] = 255  # 2x2 crumb at the frame edge
+    fewer = _frame([box for box in BOXES if box != missing])
+    layer = analyze_cell_errors(dirty, bank)
+    debris_boxes = {region.bbox for region in layer.regions if region.error_class == ec.DEBRIS}
+    assert {(258, 160, 8, 8), (260, 180, 20, 6), (5, 100, 2, 2)} <= debris_boxes
+    assert 20 * 6 >= pair_agreement._MIN_CANDIDATE_AREA * bank.cell_area, "the bar is a candidate of the pair"
+    classes = layer_piece_classes(dirty, bank)
+    for region in layer.regions:
+        for label in region.component_ids:
+            assert classes[label] == region.error_class
+
+    result = analyze_network_disagreement(dirty, fewer, bank, bank)
+    found = {cell.bbox for cell in result.per_cell_results}
+    assert found == {missing}
+    assert not found & debris_boxes
+
+
+def test_a_piece_the_layer_calls_debris_is_dropped_even_if_it_passed_as_a_cell(bank, monkeypatch) -> None:
+    """The guard itself. A piece that passes ``cells_among`` is cell-like for the layer check too, so
+    real masks do not reach this branch (see the test above); the layer verdict is stubbed here."""
+
+    from karakal.core import error_classes as ec
+
+    assert pair_agreement.AGREEMENT_ALGORITHM_VERSION == "pair_agreement.v4"
+    missing = BOXES[12]
+    fewer = _frame([box for box in BOXES if box != missing])
+    # Whole cell only in one network -> finding
+    assert len(analyze_network_disagreement(_frame(), fewer, bank, bank).per_cell_results) == 1
+    # If the layer analysis classifies that piece as DEBRIS, pair_agreement must drop it
+    monkeypatch.setattr(
+        pair_agreement,
+        "layer_piece_classes",
+        lambda _c, _b, labels=None, **_kw: {int(label): ec.DEBRIS for label in (labels or ())},
+    )
+    assert analyze_network_disagreement(_frame(), fewer, bank, bank).per_cell_results == ()
 
 
 def test_a_network_that_painted_nothing_misses_every_cell(bank) -> None:
@@ -281,24 +330,35 @@ def test_a_pair_without_a_bank_of_normal_cells_is_not_computed_and_says_so(tmp_p
     assert button.toolTip() == presenter._t("pairs.no_bank", first=pair.first_name, second=pair.second_name)
 
 
-def test_the_conductor_zone_switch_starts_off_and_old_settings_do_not_turn_it_on(tmp_path, qtbot) -> None:
+def test_the_conductor_zone_switch_starts_on_and_old_settings_keep_it_off(tmp_path, qtbot) -> None:
     widget = _widget(tmp_path, qtbot)
     presenter = widget._presenter
     box = widget.grid_error_type_checks["conductor_zone"]
-    assert not box.isChecked()
+    assert box.isChecked()
     payload = presenter._grid_inspection_config_payload()
-    assert payload["conductor_zone_enabled"] is False
-    assert "conductor_zone" not in payload["enabled_error_types"]
+    assert payload["conductor_zone_enabled"] is True
+    assert "conductor_zone" in payload["enabled_error_types"]
 
-    # Older versions always stored the zone among the types.
+    # No saved settings at all (a first start): the default stays.
+    presenter._set_grid_inspection_config_controls({})
+    assert box.isChecked()
+
+    # Older versions always stored the zone among the types, with the zone off by default.
     presenter._set_grid_inspection_config_controls({"enabled_error_types": ["small_artifact", "conductor_zone"]})
     assert not box.isChecked()
+    assert presenter._grid_inspection_config_payload()["conductor_zone_enabled"] is False
 
     presenter._set_grid_inspection_config_controls(
         {"enabled_error_types": ["small_artifact", "conductor_zone"], "conductor_zone_enabled": True}
     )
     assert box.isChecked()
     assert presenter._grid_inspection_config_payload()["conductor_zone_enabled"] is True
+
+    # A saved «off» stays off.
+    presenter._set_grid_inspection_config_controls(
+        {"enabled_error_types": ["small_artifact", "conductor_zone"], "conductor_zone_enabled": False}
+    )
+    assert not box.isChecked()
 
 
 def test_the_pair_filters_follow_the_kinds_of_ticked_pairs(tmp_path, qtbot) -> None:

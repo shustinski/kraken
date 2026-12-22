@@ -34,7 +34,18 @@ except Exception:  # pragma: no cover - OpenCV is a hard dependency of the app
     cv2 = None
 
 
-DIRT_VERSION = "dirt.v1"
+from .dirt_geometry import (
+    close_dirty_mask,
+    extract_contours_and_holes,
+    fill_regions_label_image,
+    fill_small_holes,
+    group_and_bridge_components,
+    region_contours,
+    region_holes,
+)
+
+
+DIRT_VERSION = "dirt.v2"
 
 LEVEL_LIGHT = "light"
 LEVEL_MEDIUM = "medium"
@@ -58,7 +69,9 @@ class DirtConfig:
     grow_level: float = 0.020
     min_area_cells: float = 2.0
     min_mean: float = 0.035
-    merge_gap_cells: float = 3.0
+    merge_gap_cells: float = 1.0
+    # Morphological closing radius for pixel-accurate region contours, in cell pitches.
+    contour_close_cells: float = 0.20
     # Higher sensitivity lowers all three dirtiness thresholds in proportion.
     sensitivity: float = 1.0
     blur_margin: float = 2.5
@@ -76,6 +89,7 @@ class DirtConfig:
             window_cells=max(0.5, float(self.window_cells)),
             min_area_cells=max(0.0, float(self.min_area_cells)),
             merge_gap_cells=max(0.0, float(self.merge_gap_cells)),
+            contour_close_cells=max(0.0, float(self.contour_close_cells)),
             sensitivity=min(4.0, max(0.25, float(self.sensitivity))),
             unsure_below=int(min(255, max(1, int(self.unsure_below)))),
             nick_size=max(3, int(self.nick_size)) | 1,
@@ -101,6 +115,7 @@ class DirtConfig:
             round(cfg.min_area_cells, 3),
             round(cfg.min_mean, 5),
             round(cfg.merge_gap_cells, 3),
+            round(cfg.contour_close_cells, 3),
             round(cfg.sensitivity, 3),
             round(cfg.blur_margin, 3),
             round(cfg.edge_ring, 3),
@@ -128,6 +143,34 @@ class DirtRegion:
     nick_px: int = 0
     crumb_px: int = 0
     part_contours: tuple[tuple[tuple[int, int], ...], ...] = ()
+    contours: tuple[tuple[tuple[int, int], ...], ...] = ()
+    holes: tuple[tuple[tuple[int, int], ...], ...] = ()
+
+    def __setstate__(self, state) -> None:
+        if isinstance(state, tuple) and len(state) == 2 and state[0] is None and isinstance(state[1], dict):
+            for name, value in state[1].items():
+                if name in self.__slots__:
+                    object.__setattr__(self, name, value)
+        elif isinstance(state, dict):
+            for name, value in state.items():
+                if name in self.__slots__:
+                    object.__setattr__(self, name, value)
+        elif isinstance(state, (list, tuple)):
+            for name, value in zip(self.__slots__, state):
+                object.__setattr__(self, name, value)
+        for name, default in (
+            ("blur_px", 0),
+            ("unsure_px", 0),
+            ("nick_px", 0),
+            ("crumb_px", 0),
+            ("part_contours", ()),
+            ("contours", ()),
+            ("holes", ()),
+        ):
+            try:
+                getattr(self, name)
+            except AttributeError:
+                object.__setattr__(self, name, default)
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,14 +386,12 @@ def _bridge(masks: list[np.ndarray]) -> np.ndarray:
     return shape > 0
 
 
-def _touches_edge(shape: np.ndarray, window: tuple[int, int, int, int], size: tuple[int, int]) -> bool:
-    x0, y0, x1, y1 = window
-    cw, ch = size
+def _touches_frame_edge(mask: np.ndarray, fx0: int, fy0: int, fx1: int, fy1: int, width: int, height: int) -> bool:
     return bool(
-        (x0 == 0 and shape[:, 0].any())
-        or (y0 == 0 and shape[0, :].any())
-        or (x1 == cw and shape[:, -1].any())
-        or (y1 == ch and shape[-1, :].any())
+        (fx0 == 0 and mask[:, 0].any())
+        or (fy0 == 0 and mask[0, :].any())
+        or (fx1 == width and mask[:, -1].any())
+        or (fy1 == height and mask[-1, :].any())
     )
 
 
@@ -377,75 +418,128 @@ def find_dirt_regions(
         return ()
     cores = np.unique(labels[density >= core_level])
     min_area = cfg.min_area_cells * COARSE_CELL * COARSE_CELL
-    parts = np.zeros((ch, cw), np.int32)
+    valid_coarse = np.zeros((ch, cw), np.uint8)
     part_count = 0
     for label in cores[cores > 0]:
         region = labels == label
         if region.sum() < min_area or float(density[region].mean()) < min_mean:
             continue
         part_count += 1
-        parts[region] = part_count
+        valid_coarse[region] = 1
     if not part_count:
         return ()
-    any_part = (parts > 0).astype(np.uint8)
-    linked = cv2.dilate(any_part, _disk(cfg.merge_gap_cells)) if cfg.merge_gap_cells > 0 else any_part
-    group_count, groups, group_stats, _ = cv2.connectedComponentsWithStats(linked, connectivity=8)
-    pad = COARSE_CELL
+
+    # Split the frame into independent coarse crops wide enough that any two components
+    # within merge_gap_cells of each other land in the same crop.
+    crop_gap = max(1.0, cfg.merge_gap_cells)
+    coarse_linked = cv2.dilate(valid_coarse, _disk(crop_gap))
+    crop_count, _crop_labels, crop_stats, _ = cv2.connectedComponentsWithStats(coarse_linked, connectivity=8)
+    close_rx = int(round(cfg.contour_close_cells * cfg.pitch_x)) if cfg.contour_close_cells > 0 else 0
+    close_ry = int(round(cfg.contour_close_cells * cfg.pitch_y)) if cfg.contour_close_cells > 0 else 0
+    wx = int(round(cfg.window_cells * cfg.pitch_x)) | 1
+    wy = int(round(cfg.window_cells * cfg.pitch_y)) | 1
+    min_hole_area_px = float(cfg.pitch_x * cfg.pitch_y)
+    pad_coarse = 2
+
     found = []
-    for group in range(1, group_count):
-        gx, gy, gw, gh = (int(v) for v in group_stats[group, :4])
-        x0, y0 = max(0, gx - pad), max(0, gy - pad)
-        x1, y1 = min(cw, gx + gw + pad), min(ch, gy + gh + pad)
-        crop_parts = parts[y0:y1, x0:x1]
-        members = np.unique(crop_parts[(groups[y0:y1, x0:x1] == group) & (crop_parts > 0)])
-        if not len(members):
+    for crop_idx in range(1, crop_count):
+        gx, gy, gw, gh = (int(v) for v in crop_stats[crop_idx, :4])
+        x0, y0 = max(0, gx - pad_coarse), max(0, gy - pad_coarse)
+        x1, y1 = min(cw, gx + gw + pad_coarse), min(ch, gy + gh + pad_coarse)
+        fx0 = max(0, int(round(x0 * sx)) - close_rx)
+        fy0 = max(0, int(round(y0 * sy)) - close_ry)
+        fx1 = min(width, int(round(x1 * sx)) + close_rx)
+        fy1 = min(height, int(round(y1 * sy)) + close_ry)
+        if fx1 <= fx0 or fy1 <= fy0:
             continue
-        member_masks = [crop_parts == k for k in members]
-        union = np.zeros(crop_parts.shape, dtype=bool)
-        for part in member_masks:
-            union |= part
-        shape = _bridge(member_masks) | union
-        contour = _outline(shape, (x0, y0), (sx, sy), (width, height))
-        if len(contour) < 3:
+        crop_w, crop_h = fx1 - fx0, fy1 - fy0
+        # Map valid_coarse onto the exact pixel window [fy0:fy1, fx0:fx1].
+        cx0 = max(0, int(np.floor(fx0 / sx)))
+        cy0 = max(0, int(np.floor(fy0 / sy)))
+        cx1 = min(cw, int(np.ceil(fx1 / sx)))
+        cy1 = min(ch, int(np.ceil(fy1 / sy)))
+        valid_sub = valid_coarse[cy0:cy1, cx0:cx1]
+        if not valid_sub.any():
             continue
-        # Back to frame pixels for the numbers: the coarse cells of the crop cover this window.
-        fx0, fy0 = int(round(x0 * sx)), int(round(y0 * sy))
-        fx1, fy1 = min(width, int(round(x1 * sx))), min(height, int(round(y1 * sy)))
-        size = (fx1 - fx0, fy1 - fy0)
-        union_full = cv2.resize(union.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) > 0
-        shape_full = cv2.resize(shape.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) > 0
-        if not union_full.any():
+        # Only pixels belonging to this crop's connected coarse zone.
+        crop_valid_coarse = valid_sub & (_crop_labels[cy0:cy1, cx0:cx1] == crop_idx).astype(np.uint8)
+        if not crop_valid_coarse.any():
             continue
+        valid_full = cv2.resize(crop_valid_coarse, (crop_w, crop_h), interpolation=cv2.INTER_NEAREST) > 0
         window = (slice(fy0, fy1), slice(fx0, fx1))
-        values = layers.density[window][union_full]
-        raw = float(values.mean())
-        dirtiness = round(min(1.0, raw / FULL_DIRTINESS), 3)
-        bx, by, bw, bh = cv2.boundingRect(np.asarray(contour, np.int32))
-        found.append(
-            (
-                raw * float(union_full.sum()),
-                dict(
-                    level=level_of(dirtiness),
-                    dirtiness=dirtiness,
-                    peak=round(min(1.0, float(values.max()) / FULL_DIRTINESS), 3),
-                    bbox=(int(bx), int(by), int(bw), int(bh)),
-                    contour=contour,
-                    parts=len(members),
-                    area_px=int(shape_full.sum()),
-                    dirty_area_px=int(union_full.sum()),
-                    edge=_touches_edge(shape, (x0, y0, x1, y1), (cw, ch)),
-                    blur_px=int(layers.blur[window][union_full].sum()),
-                    unsure_px=int(layers.unsure[window][union_full].sum()),
-                    nick_px=int(layers.nicks[window][union_full].sum()),
-                    crumb_px=int(layers.crumbs[window][union_full].sum()),
-                    part_contours=(
-                        tuple(_outline(part, (x0, y0), (sx, sy), (width, height)) for part in member_masks)
-                        if len(members) > 1
-                        else ()
-                    ),
-                ),
-            )
+        dirty_px = (layers.blur[window] | layers.unsure[window] | layers.nicks[window] | layers.crumbs[window]) & valid_full
+        if not dirty_px.any():
+            continue
+        closed = close_dirty_mask(
+            dirty_px,
+            close_rx,
+            close_ry,
+            touch_borders=(fx0 == 0, fy0 == 0, fx1 == width, fy1 == height),
         )
+        closed = fill_small_holes(closed, min_hole_area_px)
+        groups = group_and_bridge_components(
+            closed,
+            pitch_x=cfg.pitch_x,
+            pitch_y=cfg.pitch_y,
+            merge_gap_cells=cfg.merge_gap_cells,
+        )
+        multi_group = len(groups) > 1
+        for group_mask, members_count, member_masks in groups:
+            if members_count > 1:
+                group_mask = fill_small_holes(group_mask, min_hole_area_px)
+            if not group_mask.any():
+                continue
+            group_values = layers.density[window][group_mask]
+            if multi_group and float(group_values.max()) < core_level:
+                # Tiny stray crumb at the rim of the 2x2 density window, detached from any core.
+                continue
+            contours, holes = extract_contours_and_holes(group_mask, offset=(fx0, fy0), approx_eps=1.0)
+            if not contours:
+                continue
+            all_pts = np.vstack([np.asarray(ring, dtype=np.int32) for ring in contours])
+            bx, by, bw, bh = cv2.boundingRect(all_pts)
+            # Keep dirtiness on the same v1 scale (mean density over the 2x2 grown support, not just the tight core).
+            if not multi_group:
+                support = valid_full | group_mask
+            else:
+                reached = cv2.boxFilter(group_mask.astype(np.uint8), -1, (wx, wy), normalize=False, borderType=cv2.BORDER_CONSTANT) > 0
+                support = (reached & valid_full) | group_mask
+            values = layers.density[window][support]
+            raw = float(values.mean())
+            dirtiness = round(min(1.0, raw / FULL_DIRTINESS), 3)
+            part_contours = ()
+            if members_count > 1:
+                extracted = []
+                for m_mask in member_masks:
+                    m_contours, _ = extract_contours_and_holes(m_mask, offset=(fx0, fy0), approx_eps=1.0)
+                    if m_contours:
+                        extracted.append(m_contours[0])
+                part_contours = tuple(extracted)
+            area_px = int(group_mask.sum())
+            dirty_area_px = int((dirty_px & group_mask).sum())
+            found.append(
+                (
+                    raw * float(area_px),
+                    dict(
+                        level=level_of(dirtiness),
+                        dirtiness=dirtiness,
+                        peak=round(min(1.0, float(values.max()) / FULL_DIRTINESS), 3),
+                        bbox=(int(bx), int(by), int(bw), int(bh)),
+                        contour=contours[0],
+                        parts=members_count,
+                        area_px=area_px,
+                        dirty_area_px=dirty_area_px,
+                        edge=_touches_frame_edge(group_mask, fx0, fy0, fx1, fy1, width, height),
+                        blur_px=int(layers.blur[window][group_mask].sum()),
+                        unsure_px=int(layers.unsure[window][group_mask].sum()),
+                        nick_px=int(layers.nicks[window][group_mask].sum()),
+                        crumb_px=int(layers.crumbs[window][group_mask].sum()),
+                        part_contours=part_contours,
+                        contours=contours,
+                        holes=holes,
+                    ),
+                )
+            )
     found.sort(key=lambda item: -item[0])
     return tuple(DirtRegion(id=index, **values) for index, (_weight, values) in enumerate(found, 1))
 
@@ -491,20 +585,15 @@ def settings_payload(config: DirtConfig) -> dict:
         "version": DIRT_VERSION,
         "pitch_px": [round(cfg.pitch_x, 3), round(cfg.pitch_y, 3)],
         "merge_gap_cells": round(cfg.merge_gap_cells, 3),
+        "contour_close_cells": round(cfg.contour_close_cells, 3),
         "sensitivity": round(cfg.sensitivity, 3),
     }
 
 
 def region_label_image(result: FrameDirtResult) -> np.ndarray:
-    """Frame-sized image, each pixel the id of its region (0 outside). 8 bits while ids fit."""
+    """Frame-sized image, each pixel the id of its region (0 outside or inside holes). 8 bits while ids fit."""
 
-    dtype = np.uint8 if len(result.regions) <= 255 else np.uint16
-    label = np.zeros((max(1, result.height), max(1, result.width)), dtype)
-    # Larger ids first so a smaller id wins where outlines touch.
-    for region in sorted(result.regions, key=lambda item: -item.id):
-        if len(region.contour) >= 3:
-            cv2.fillPoly(label, [np.asarray(region.contour, np.int32)], int(region.id))
-    return label
+    return fill_regions_label_image(result.regions, result.width, result.height)
 
 
 LEVEL_BGR = {LEVEL_LIGHT: (80, 200, 255), LEVEL_MEDIUM: (0, 140, 255), LEVEL_HEAVY: (40, 40, 230)}
@@ -532,7 +621,10 @@ def render_dirt_view(mask: np.ndarray, result: FrameDirtResult, layers: DirtLaye
         cv2.rectangle(view, (x, y), (x + w - 1, y + h - 1), (255, 255, 0), max(1, int(round(scale))), cv2.LINE_AA)
         for part in region.part_contours:
             cv2.polylines(view, [np.asarray(part, np.int32)], True, (0, 140, 0), max(1, int(round(scale))), cv2.LINE_AA)
-        cv2.polylines(view, [np.asarray(region.contour, np.int32)], True, color, max(2, int(round(2 * scale))), cv2.LINE_AA)
+        for ring in region_contours(region):
+            cv2.polylines(view, [np.asarray(ring, np.int32)], True, color, max(2, int(round(2 * scale))), cv2.LINE_AA)
+        for hole in region_holes(region):
+            cv2.polylines(view, [np.asarray(hole, np.int32)], True, color, max(1, int(round(scale))), cv2.LINE_AA)
         text = "#%d %s %d%%" % (region.id, region.level, int(round(region.dirtiness * 100)))
         if region.parts > 1:
             text += " (%d)" % region.parts

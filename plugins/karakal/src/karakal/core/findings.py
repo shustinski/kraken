@@ -229,7 +229,7 @@ def findings_from_payload(payload: object) -> tuple[Finding, ...]:
         return ()
     result = []
     for item in items:
-        finding = Finding.from_dict(item)
+        finding = item if isinstance(item, Finding) else Finding.from_dict(item)
         if finding is not None:
             result.append(finding)
     return tuple(result)

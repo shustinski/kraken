@@ -18,6 +18,19 @@ class ProfilingMode(StrEnum):
     TRACE = "trace"
 
 
+class LiveUiMode(StrEnum):
+    """How the UI paints analysis results while a run is still in progress.
+
+    - ``live``: stream matrix/errors/dirt marks as batches arrive (can stall the window on 5k+).
+    - ``deferred``: keep progress bar; paint matrices/errors/dirt once at the end (default).
+    - ``off``: same as deferred for painting; also skips processing-key highlights.
+    """
+
+    LIVE = "live"
+    DEFERRED = "deferred"
+    OFF = "off"
+
+
 def _logical_cpu_count() -> int:
     return max(1, int(os.cpu_count() or 1))
 
@@ -34,7 +47,7 @@ class PerformanceConfig:
 
     cpu_workers: int = 0
     io_workers: int = 4
-    batch_size: int = 8
+    batch_size: int = 16
     parallel_enabled: bool = True
     sequential_debug_mode: bool = False
     opencv_threads: int = 1
@@ -43,6 +56,7 @@ class PerformanceConfig:
     preview_cache_limit_mb: int = 256
     tile_cache_limit_mb: int = 256
     progress_update_interval_ms: int = 100
+    live_ui_mode: LiveUiMode = LiveUiMode.DEFERRED
     profiling_mode: ProfilingMode = ProfilingMode.OFF
     profiling_output_directory: str = ""
     profiling_export_json: bool = True
@@ -82,15 +96,29 @@ class PerformanceConfig:
             except ValueError:
                 mode = ProfilingMode.OFF
             object.__setattr__(self, "profiling_mode", mode)
+        live_ui = self.live_ui_mode
+        if not isinstance(live_ui, LiveUiMode):
+            try:
+                live_ui = LiveUiMode(str(live_ui).strip().lower())
+            except ValueError:
+                live_ui = LiveUiMode.DEFERRED
+            object.__setattr__(self, "live_ui_mode", live_ui)
 
     @property
     def profiling_directory(self) -> Path:
         value = str(self.profiling_output_directory or "").strip()
         return Path(value).expanduser() if value else CACHE_DIR / "profiles"
 
+    @property
+    def defer_live_ui(self) -> bool:
+        """True when mid-run matrix/errors/dirt painting should wait until the run ends."""
+
+        return self.live_ui_mode in {LiveUiMode.DEFERRED, LiveUiMode.OFF}
+
     def to_payload(self) -> dict[str, object]:
         payload = asdict(self)
         payload["profiling_mode"] = self.profiling_mode.value
+        payload["live_ui_mode"] = self.live_ui_mode.value
         return payload
 
 
@@ -106,6 +134,7 @@ _ENV_NAMES: dict[str, str] = {
     "preview_cache_limit_mb": "KARAKAL_PREVIEW_CACHE_LIMIT_MB",
     "tile_cache_limit_mb": "KARAKAL_TILE_CACHE_LIMIT_MB",
     "progress_update_interval_ms": "KARAKAL_PROGRESS_UPDATE_INTERVAL_MS",
+    "live_ui_mode": "KARAKAL_LIVE_UI",
     "profiling_mode": "KARAKAL_PROFILING_MODE",
     "profiling_output_directory": "KARAKAL_PROFILING_OUTPUT_DIRECTORY",
     "profiling_export_json": "KARAKAL_PROFILING_EXPORT_JSON",
@@ -144,6 +173,13 @@ def _coerce(name: str, value: object, default: object) -> object:
     try:
         if name == "profiling_mode":
             return ProfilingMode(str(value).strip().lower())
+        if name == "live_ui_mode":
+            text = str(value).strip().lower()
+            if text in {"0", "false", "no"}:
+                return LiveUiMode.OFF
+            if text in {"1", "true", "yes"}:
+                return LiveUiMode.LIVE
+            return LiveUiMode(text)
         if isinstance(default, bool):
             return _as_bool(value, default)
         if isinstance(default, int):
@@ -180,4 +216,82 @@ def load_performance_config(
     return PerformanceConfig(**values)
 
 
-__all__ = ["PerformanceConfig", "ProfilingMode", "load_performance_config"]
+MEMORY_BUDGET_FRACTION = 0.45
+# One process of the cell check (frame, masks, labels, descriptors, interpreter and libraries) and
+# one of the dirt search. The two pools run together, so each gets its own share of the budget.
+CELLS_WORKER_BYTES = 450 * 1024 * 1024
+DIRT_WORKER_BYTES = 250 * 1024 * 1024
+CELLS_MEMORY_SHARE = 0.6
+DIRT_MEMORY_SHARE = 0.4
+_MIN_CAPPED_WORKERS = 2
+
+
+def available_memory_bytes() -> int | None:
+    """Free physical memory, or None when the system does not tell."""
+
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = _MemoryStatusEx()
+            status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return None
+            return int(status.ullAvailPhys)
+        return int(os.sysconf("SC_AVPHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def worker_count_is_explicit() -> bool:
+    """The operator named the worker count (environment), so it is used as given."""
+
+    return any(str(os.environ.get(name) or "").strip() for name in ("KARAKAL_CPU_WORKERS", "KARAKAL_GRID_INSPECTION_WORKERS"))
+
+
+def memory_limited_workers(
+    requested: int,
+    per_worker_bytes: int,
+    *,
+    share: float = 1.0,
+    available: int | None = None,
+) -> int:
+    """Process count that fits the free memory (a share of it, for pools that run together).
+
+    Never above ``requested``; never below two (one for a single-core request), so a machine that
+    reports little free memory still runs in parallel. An explicit KARAKAL_CPU_WORKERS wins.
+    """
+
+    wanted = max(1, int(requested))
+    if worker_count_is_explicit():
+        return wanted
+    free = available_memory_bytes() if available is None else int(available)
+    if free is None or free <= 0:
+        return wanted
+    budget = float(free) * MEMORY_BUDGET_FRACTION * max(0.05, min(1.0, float(share)))
+    fit = int(budget // max(1, int(per_worker_bytes)))
+    return max(1, min(wanted, max(_MIN_CAPPED_WORKERS, fit)))
+
+
+__all__ = [
+    "LiveUiMode",
+    "PerformanceConfig",
+    "ProfilingMode",
+    "available_memory_bytes",
+    "load_performance_config",
+    "memory_limited_workers",
+    "worker_count_is_explicit",
+]

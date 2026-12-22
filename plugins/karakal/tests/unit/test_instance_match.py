@@ -94,6 +94,21 @@ def test_objects_in_the_ignore_mask_are_neither_debris_nor_misses() -> None:
     assert all(item.error_class in {ec.OK, ec.IGNORE} for item in match.predictions)
 
 
+def test_ignore_share_default_matches_conductor_zone_quarter() -> None:
+    # A 10x10 debris blob: 30 % inside ignore -> ignored; 20 % inside -> still debris.
+    truth = np.zeros((100, 120), dtype=np.uint8)
+    network = np.zeros_like(truth)
+    network[20:30, 30:40] = 255
+    network[60:70, 30:40] = 255
+    ignore = np.zeros(truth.shape, dtype=bool)
+    ignore[20:30, 30:33] = True  # 30 px / 100 px = 0.30 >= 0.25
+    ignore[60:70, 30:32] = True  # 20 px / 100 px = 0.20 < 0.25
+
+    match = match_instances(network, truth, ignore=ignore)
+    assert _class_of_object_at(match, 35, 25) == ec.IGNORE
+    assert _class_of_object_at(match, 35, 65) == ec.DEBRIS
+
+
 def test_a_crumb_touching_a_cell_is_debris_not_a_split() -> None:
     truth, origins = _truth(1)
     network = truth.copy()

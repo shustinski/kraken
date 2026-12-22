@@ -223,8 +223,9 @@ def test_matrix_layer_switch_does_not_start_worker(tmp_path, qtbot) -> None:
     assert presenter._worker_thread is None
 
 
-def test_streamed_multi_model_batches_update_only_their_frames(tmp_path, qtbot) -> None:
+def test_streamed_multi_model_batches_update_only_their_frames(tmp_path, qtbot, monkeypatch) -> None:
     # Re-projecting every finished frame per batch made 20k-frame runs quadratic and froze the UI.
+    monkeypatch.setenv("KARAKAL_LIVE_UI", "live")
     widget = _widget(tmp_path, qtbot)
     presenter = widget._presenter
     folder_a = _build_folder(tmp_path, "cells_ones")

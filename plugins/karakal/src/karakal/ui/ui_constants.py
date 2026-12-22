@@ -65,6 +65,10 @@ FOLDER_CELL_CLASS_ROLE = int(Qt.ItemDataRole.UserRole) + 7
 FOLDER_MARKUP_ROLE = int(Qt.ItemDataRole.UserRole) + 8
 # Cells the operator added to the layer's bank by hand (ManualCell payloads).
 FOLDER_MANUAL_CELLS_ROLE = int(Qt.ItemDataRole.UserRole) + 9
+# Examples the operator took out of the layer's bank (keys, core/bank_edit.py).
+FOLDER_BANK_EXCLUDED_ROLE = int(Qt.ItemDataRole.UserRole) + 10
+# Bank file connected to the layer: {"path": ..., "bank_id": ...}, empty when the layer uses its own bank.
+FOLDER_BANK_FILE_ROLE = int(Qt.ItemDataRole.UserRole) + 11
 
 DEFAULT_COMPARISON_MODE = ComparisonMode.DISAGREEMENT
 DEFAULT_CELL_SIZE = 15
@@ -262,14 +266,16 @@ GRID_INSPECTION_DEFAULT_ERROR_TYPES = tuple(
     not in {
         # A cell cut by the frame edge is not a defect until the operator turns this layer on.
         "edge_clipped_cell",
-        # The zone leaves everything inside it unchecked, broken cells too: only on request.
-        "conductor_zone",
     }
 ) + ("network_only",)  # Not a reason of the cell analysis: pairs of one cell class give it.
 DEFAULT_ANALYSIS_MODE = INTER_MODEL_ANALYSIS_MODE
 DEFAULT_METRIC_SCOPE = ""
 DEFAULT_MATRIX_LAYOUT_MODE = "indexed_grid"
 DEFAULT_MATRIX_SCORE_VIEW_MODE = "relative"
+# Cell-inspection matrix fill: cell-defect damage vs dirt peak (display only).
+GRID_MATRIX_FILL_ERRORS = "errors"
+GRID_MATRIX_FILL_DIRT = "dirt"
+DEFAULT_GRID_MATRIX_FILL_MODE = GRID_MATRIX_FILL_ERRORS
 DEFAULT_COMPARISON_TARGET = ComparisonTarget.OUTPUTS.value
 DEFAULT_TOTAL_FRAMES = 10000
 DEFAULT_FRAMES_PER_ROW = 100

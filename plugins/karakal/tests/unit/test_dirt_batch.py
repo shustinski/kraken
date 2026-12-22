@@ -51,8 +51,17 @@ def test_regions_of_all_frames_and_the_cache(tmp_path, frames, monkeypatch) -> N
 
     # Other settings or a changed mask are analysed anew.
     calls.clear()
-    analyze_dirt_frames(frames, DirtConfig(merge_gap_cells=1.0), use_processes=False, cache_dir=cache)
+    analyze_dirt_frames(frames, DirtConfig(merge_gap_cells=2.0), use_processes=False, cache_dir=cache)
     assert sorted(calls) == ["A", "B", "C"]
+    # Changing DIRT_VERSION invalidates the cache key.
+    from karakal.core.dirt_batch import dirt_cache_key
+    import karakal.core.dirt_regions as dirt_regions_mod
+
+    key_v2 = dirt_cache_key(frames[0], DirtConfig())
+    with monkeypatch.context() as mp:
+        mp.setattr(dirt_regions_mod, "DIRT_VERSION", "dirt.v1")
+        key_v1 = dirt_cache_key(frames[0], DirtConfig())
+    assert key_v1 != key_v2
     calls.clear()
     stat = os.stat(frames[1].mask_path)
     os.utime(frames[1].mask_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000))

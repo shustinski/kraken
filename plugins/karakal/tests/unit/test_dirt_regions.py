@@ -88,18 +88,76 @@ def test_scattered_nicks_alone_are_not_a_region() -> None:
 
 
 def test_close_clusters_merge_into_one_region() -> None:
-    mask = smear(smear(lattice(), 240, 350, 55, 80, seed=1), 520, 350, 55, 80, seed=2)
-    apart = find_dirt_regions(mask, config=DirtConfig(merge_gap_cells=0.5))
+    # Two smears with a gap of ~0.6 cell pitch (22 px): merged at default merge_gap_cells=1.0.
+    close_mask = smear(smear(lattice(), 300, 350, 55, 80, seed=1), 432, 350, 55, 80, seed=2)
+    apart = find_dirt_regions(close_mask, config=DirtConfig(merge_gap_cells=0.0))
     assert len(apart) == 2
-    together = find_dirt_regions(mask, config=DirtConfig(merge_gap_cells=4.0))
+    together = find_dirt_regions(close_mask, config=DirtConfig(merge_gap_cells=1.0))
     assert len(together) == 1
     region = together[0]
     assert region.parts == 2 and len(region.part_contours) == 2
-    # One outline over both clusters, with the gap between them bridged.
     polygon = np.asarray(region.contour, np.int32)
-    assert cv2.pointPolygonTest(polygon, (240, 350), False) > 0
-    assert cv2.pointPolygonTest(polygon, (520, 350), False) > 0
+    assert cv2.pointPolygonTest(polygon, (300, 350), False) > 0
+    assert cv2.pointPolygonTest(polygon, (432, 350), False) > 0
     assert region.area_px > region.dirty_area_px
+
+    # Two smears separated by ~4.5 cell pitches (170 px): stay separate at default merge_gap_cells=1.0.
+    far_mask = smear(smear(lattice(), 240, 350, 55, 80, seed=1), 520, 350, 55, 80, seed=2)
+    assert len(find_dirt_regions(far_mask)) == 2
+    assert len(find_dirt_regions(far_mask, config=DirtConfig(merge_gap_cells=5.0))) == 1
+
+
+def test_contour_stays_within_closing_of_dirty_pixels() -> None:
+    cfg = DirtConfig(contour_close_cells=0.20)
+    mask = smear(lattice(), 380, 350, 70, 90)
+    layers = dirt_layers(mask, None, cfg)
+    (region,) = find_dirt_regions(mask, config=cfg, layers=layers)
+    dirty_any = (layers.blur | layers.unsure | layers.nicks | layers.crumbs).astype(np.uint8)
+    rx = int(round(cfg.contour_close_cells * cfg.pitch_x)) + 2
+    ry = int(round(cfg.contour_close_cells * cfg.pitch_y)) + 2
+    allowed = cv2.dilate(dirty_any, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rx + 1, 2 * ry + 1))) > 0
+    for px, py in region.contour:
+        assert allowed[py, px], f"contour point ({px}, {py}) lies beyond closing margin of dirty pixels"
+
+
+def test_small_holes_filled_large_holes_kept() -> None:
+    # Build a thick ring of smear whose interior hole is larger than one cell (pitch_x * pitch_y ~ 2374 px).
+    base = lattice()
+    rng = np.random.default_rng(11)
+    noise = cv2.GaussianBlur(rng.integers(70, 190, base.shape).astype(np.uint8), (5, 5), 0)
+    ring = np.zeros_like(base)
+    cv2.ellipse(ring, (380, 350), (140, 160), 0, 0, 360, 255, -1)
+    cv2.ellipse(ring, (380, 350), (50, 60), 0, 0, 360, 0, -1)  # hole area ~ pi*50*60 ~ 9424 px > 2374 px
+    mask = base.copy()
+    mask[ring > 0] = noise[ring > 0]
+    (region,) = find_dirt_regions(mask)
+    assert len(region.holes) >= 1
+    label = region_label_image(analyze_dirt_frame_from_regions := type("R", (), {"regions": (region,), "width": FRAME_W, "height": FRAME_H})())
+    assert label[350, 380] == 0  # inside the large hole
+    assert label[350, 270] == region.id  # on the ring
+
+    # Small hole (area ~ pi*12*15 ~ 565 px < 2374 px) is filled.
+    ring_small = np.zeros_like(base)
+    cv2.ellipse(ring_small, (380, 350), (110, 130), 0, 0, 360, 255, -1)
+    cv2.ellipse(ring_small, (380, 350), (12, 15), 0, 0, 360, 0, -1)
+    mask_small = base.copy()
+    mask_small[ring_small > 0] = noise[ring_small > 0]
+    (region_small,) = find_dirt_regions(mask_small)
+    assert region_small.holes == ()
+
+
+def test_v1_dirt_region_unpickle_defaults() -> None:
+    import pickle
+    from karakal.core.dirt_regions import DirtRegion
+
+    v2 = DirtRegion(1, LEVEL_LIGHT, 0.25, 0.4, (10, 20, 30, 40), ((10, 20), (40, 20), (40, 60)), 1, 500, 400, False)
+    # Round-trip v2.
+    assert pickle.loads(pickle.dumps(v2)) == v2
+    # Simulate a v1 state (only the first 15 slots, without contours/holes).
+    v1_like = DirtRegion.__new__(DirtRegion)
+    v1_like.__setstate__(v2.__getstate__()[:15])
+    assert v1_like.level == LEVEL_LIGHT and v1_like.contour == v2.contour
+    assert v1_like.contours == () and v1_like.holes == ()
 
 
 def test_region_at_frame_border_is_flagged_and_reaches_it() -> None:

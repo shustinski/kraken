@@ -48,13 +48,21 @@ def test_tester_profile_hides_unfinished_controls(tmp_path, qtbot, monkeypatch) 
     assert widget.grid_layer_compute_checks["confidence"].isChecked()
     assert widget.grid_layer_display_combo.findData("confidence") >= 0
     assert "derived_conflict" not in widget.grid_layer_compute_checks
-    # Conflicts of a ones/zeros pair are part of the tester build.
+    # Conflicts of a ones/zeros pair and the conductor zone are part of the tester build.
     assert not widget.grid_error_type_checks["class_conflict"].isHidden()
-    assert not widget.grid_error_type_checks["conductor_zone"].isVisibleTo(widget)
+    assert not widget.grid_error_type_checks["conductor_zone"].isHidden()
+    assert widget.grid_error_type_checks["conductor_zone"].isChecked()
     assert not widget.btn_export_layer.isVisibleTo(widget)
     payload = widget._presenter._grid_inspection_config_payload()
     assert payload["requested_layers"] == ["confidence", "binary"]
     assert "class_conflict" in payload["enabled_error_types"]
+    assert "conductor_zone" in payload["enabled_error_types"]
+    assert payload["conductor_zone_enabled"] is True
+    widget.grid_error_type_checks["conductor_zone"].setChecked(False)
+    off_payload = widget._presenter._grid_inspection_config_payload()
+    assert "conductor_zone" not in off_payload["enabled_error_types"]
+    assert off_payload["conductor_zone_enabled"] is False
+    widget.grid_error_type_checks["conductor_zone"].setChecked(True)
     assert payload["conflict_min_area_px"] == 6
     assert payload["conflict_min_cell_share"] == 0.10
     assert "calibration_examples" not in payload

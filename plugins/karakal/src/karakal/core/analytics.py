@@ -127,7 +127,7 @@ from .repository_shared import (
     wait,
 )
 from .profiling import activate_profiler
-from .findings import findings_from_attention_issues, findings_from_payload, sort_findings
+from .findings import Finding, findings_from_attention_issues, findings_from_payload, sort_findings
 from .topology_events import topology_findings, topology_metrics
 from .photo_consistency import photo_findings
 from .confidence_maps import resolve_confidence_encoding
@@ -311,8 +311,10 @@ def _analytics_worker_count(
     override = _analytics_worker_env_override()
     if override is not None:
         return min(requested, max(1, int(override)))
-    if os.name != "nt" or geometry_mode == GeometryMode.POINT:
+    if os.name != "nt":
         return requested
+    # Caps are identical for polygon (conductors) and point (vias/contacts):
+    # parallelism only — metric formulas are unchanged for every geometry_mode.
     cpu_limit = max(1, os.cpu_count() or requested)
     if use_thread_pool:
         safe_limit = _cpu_limited_thread_worker_count(
@@ -576,13 +578,31 @@ def _full_resolution_masks(
     the masks the analysis already made; one of the full size is taken as it is.
     """
 
+    known = known or {}
+    known_bool = {
+        str(model_id): mask
+        for model_id, mask in known.items()
+        if mask is not None and getattr(mask, "dtype", None) == np.bool_
+    }
+    wanted_ids = [str(spec.model_id) for spec in model_specs]
+    if known_bool and all(model_id in known_bool for model_id in wanted_ids):
+        shapes = {mask.shape for mask in known_bool.values()}
+        if len(shapes) == 1:
+            # One disk probe: if analysis already held full-res masks, skip N-1 reloads.
+            probe_path = record.model_mask_paths.get(wanted_ids[0]) if wanted_ids else None
+            with profile_stage("validation.full_resolution.load", frame_id=record.key):
+                probe = _load_optional_gray(probe_path)
+            shape = next(iter(shapes))
+            if probe is not None and probe.shape == shape:
+                return {model_id: known_bool[model_id] for model_id in wanted_ids}
+
     masks: dict[str, np.ndarray] = {}
     for spec in model_specs:
         with profile_stage("validation.full_resolution.load", frame_id=record.key):
             gray = _load_optional_gray(record.model_mask_paths.get(spec.model_id))
         if gray is None:
             continue
-        ready = (known or {}).get(spec.model_id)
+        ready = known.get(spec.model_id)
         if ready is not None and ready.shape == gray.shape and ready.dtype == np.bool_:
             masks[str(spec.model_id)] = ready
             continue
@@ -1079,8 +1099,8 @@ def _analyze_record_payload(
         )
         disagreement = float(np.mean(1.0 - agreement_scores, dtype=np.float64)) if agreement_scores.size else 0.0
         model_model_score = float(np.mean(agreement_scores, dtype=np.float64)) if agreement_scores.size else 1.0
-    topology_payload: list[dict[str, object]] = []
-    photo_payload: list[dict[str, object]] = []
+    topology_payload: list[Finding] = []
+    photo_payload: list[Finding] = []
     photo_values: dict[str, float] = {}
     want_topology = include_pairwise_metrics and len(masks_by_model) >= 2
     want_photo = bool(extra.get("photo_check")) and bool(record.original_path)
@@ -1089,16 +1109,15 @@ def _analyze_record_payload(
     )
     if want_topology:
         with profile_stage("validation.topology", frame_id=record.key):
-            topology_payload = [
-                finding.to_dict()
-                for finding in _frame_topology_findings(
+            topology_payload = list(
+                _frame_topology_findings(
                     record,
                     model_specs,
                     resolved_geometry_mode,
                     point_match_radius=float(point_match_radius),
                     masks=full_masks,
                 )
-            ]
+            )
     if want_photo:
         with profile_stage("validation.photo", frame_id=record.key):
             found, photo_values = _frame_photo_findings(
@@ -1108,7 +1127,7 @@ def _analyze_record_payload(
                 encoding=str(extra.get("confidence_encoding") or "auto"),
                 masks=full_masks,
             )
-            photo_payload = [finding.to_dict() for finding in found]
+            photo_payload = list(found)
     pair_metric_values = _configured_pair_metric_values(
         _normalized_comparison_pairs(comparison_pairs),
         pairwise_rows,
@@ -1555,7 +1574,9 @@ def _iter_record_payloads(
                         if progress_callback is not None:
                             progress_callback(completed, len(records), record_key)
                         yield record_key, payload
-                    if completed % 32 == 0:
+                    # Clear less often than every 32 frames so full-res topology can reuse
+                    # the same decode as downscaled analysis on long runs (RAM-bound).
+                    if completed % 128 == 0:
                         _clear_runtime_image_caches()
                 while next_index < batch_count and len(future_to_batch) < max_in_flight:
                     submit_work_item(next_index)
@@ -1749,22 +1770,66 @@ def _collect_frame_records_modern(
     for folder in original_folders.values():
         folder_jobs.append(("original", folder, fallback_model_indexes))
 
-    for job_index, (kind, folder, cache) in enumerate(folder_jobs, start=1):
+    # Index auxiliary folders concurrently (IO-bound). Writes go into private dicts,
+    # then merge on this thread so shared caches stay race-free.
+    unique_jobs: list[tuple[str, Path, dict[str, _FolderPathLookup]]] = []
+    seen_jobs: set[tuple[str, int]] = set()
+    for kind, folder, cache in folder_jobs:
+        job_key = (_folder_cache_key(folder), id(cache))
+        if job_key in seen_jobs:
+            continue
+        seen_jobs.add(job_key)
+        unique_jobs.append((kind, folder, cache))
+
+    def _index_unique_folder(kind: str, folder: Path) -> tuple[str, Path, _FolderPathLookup]:
         if cancel_check is not None and cancel_check():
             raise BuildCancelledError("Build cancelled")
         label = f"index:{kind}:{folder.name}"
-        if progress_callback is not None:
-            progress_callback(job_index - 1, max(1, len(folder_jobs)), label)
-        ensure_folder_path_lookup(
+        private: dict[str, _FolderPathLookup] = {}
+        lookup = ensure_folder_path_lookup(
             folder,
             extensions,
-            cache,
+            private,
             recursive=options.recursive,
             cancel_check=cancel_check,
             progress_callback=_index_progress(label),
             progress_interval=progress_interval,
         )
-        log_event("index.folder_ready", kind=kind, folder=str(folder), job=job_index, jobs=len(folder_jobs))
+        return kind, folder, lookup
+
+    if len(unique_jobs) <= 1:
+        for job_index, (kind, folder, cache) in enumerate(unique_jobs, start=1):
+            if progress_callback is not None:
+                progress_callback(job_index - 1, max(1, len(unique_jobs)), f"index:{kind}:{folder.name}")
+            _kind, _folder, lookup = _index_unique_folder(kind, folder)
+            cache[_folder_cache_key(folder)] = lookup
+            log_event("index.folder_ready", kind=kind, folder=str(folder), job=job_index, jobs=len(unique_jobs))
+    else:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        from .performance import load_performance_config
+
+        workers = min(int(load_performance_config().io_workers), len(unique_jobs))
+        completed = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(_index_unique_folder, kind, folder): (kind, folder, cache)
+                for kind, folder, cache in unique_jobs
+            }
+            for future in as_completed(futures):
+                kind, folder, cache = futures[future]
+                _kind, _folder, lookup = future.result()
+                cache[_folder_cache_key(folder)] = lookup
+                completed += 1
+                if progress_callback is not None:
+                    progress_callback(completed, len(unique_jobs), f"index:{kind}:{folder.name}")
+                log_event(
+                    "index.folder_ready",
+                    kind=kind,
+                    folder=str(folder),
+                    job=completed,
+                    jobs=len(unique_jobs),
+                )
 
     confidence_lookups: dict[str, dict[str, Path]] = {}
 

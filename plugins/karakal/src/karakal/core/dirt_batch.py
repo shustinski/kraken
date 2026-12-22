@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .dirt_regions import DirtConfig, FrameDirtResult, analyze_dirt_frame
+from .performance import DIRT_MEMORY_SHARE, DIRT_WORKER_BYTES, memory_limited_workers
 
 DIRT_CACHE_MAX_BYTES = 256 * 1024 * 1024
 
@@ -99,6 +100,11 @@ def analyze_dirt_frames(
     cfg = (config or DirtConfig()).normalized()
     total = len(frames)
     worker_count = max(1, int(workers or (os.cpu_count() or 4)))
+    if use_processes:
+        # Named workers mean the search runs next to the cell check: it gets its own share of memory.
+        worker_count = memory_limited_workers(
+            worker_count, DIRT_WORKER_BYTES, share=DIRT_MEMORY_SHARE if workers else 1.0
+        )
 
     def report(done: int) -> None:
         if progress is not None:

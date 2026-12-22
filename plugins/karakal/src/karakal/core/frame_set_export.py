@@ -123,6 +123,19 @@ class FrameSetExportPlan:
     # Dirty regions per model and frame key (FrameDirtResult), with the settings they were found with.
     dirt_results: dict[str, dict[str, object]] = field(default_factory=dict)
     dirt_config: object | None = None
+    # For the dirt report: errors of the list (its filters applied) per model and frame key, as
+    # dirt_error_tree.ErrorEntry; a frame missing here has no cell check result.
+    dirt_errors: dict[str, dict[str, tuple]] = field(default_factory=dict)
+    # Layers whose zones a model's errors may lie in (a pair: both its layers); the first is the
+    # layer of ``dirt_results[model]``, the others are read from ``dirt_partner_results``.
+    dirt_zone_layers: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    dirt_partner_results: dict[str, dict[str, object]] = field(default_factory=dict)
+    # Per model: error source -> layers whose zones its errors may lie in (dirt_error_tree.assign_errors).
+    dirt_source_layers: dict[str, dict[int, tuple[str, ...]]] = field(default_factory=dict)
+    # Per model: which filters chose its errors (written to the dirt JSON and the export summary).
+    dirt_filters: dict[str, dict] = field(default_factory=dict)
+    # Per model: frames the frame filters of the error list leave out («listed»: false in the JSON).
+    dirt_unlisted: dict[str, frozenset[str]] = field(default_factory=dict)
     # File format of the error pictures (png, jpg, bmp, tif); the other pictures stay PNG.
     errors_format: str = "png"
 
@@ -478,6 +491,23 @@ def _complete_dirt(plan: FrameSetExportPlan, progress=None, cancelled=None) -> d
     return complete
 
 
+def _dirt_report(plan: FrameSetExportPlan, model_id: str, frame_key: str, dirt) -> tuple[dict, str]:
+    """The zones of one exported frame with their errors (dirt_error_tree.frame_report) and the
+    layer id of ``dirt`` in it."""
+
+    from .dirt_error_tree import frame_report
+
+    layers = tuple(plan.dirt_zone_layers.get(model_id) or (model_id,))
+    dirt_by_layer = {layers[0]: dirt}
+    for layer in layers[1:]:
+        dirt_by_layer[layer] = (plan.dirt_partner_results.get(layer) or {}).get(frame_key)
+    errors = (plan.dirt_errors.get(model_id) or {}).get(frame_key)
+    source_layers = plan.dirt_source_layers.get(model_id) or None
+    filters = plan.dirt_filters.get(model_id) if errors is not None else None
+    listed = frame_key not in (plan.dirt_unlisted.get(model_id) or ()) if errors is not None else None
+    return frame_report(frame_key, dirt_by_layer, errors, source_layers, filters, listed), layers[0]
+
+
 def export_frame_set(
     plan: FrameSetExportPlan,
     output_dir: Path | str,
@@ -565,6 +595,7 @@ def export_frame_set(
                 else:
                     from .dirt_export import csv_rows, write_frame_dirt_files
 
+                    zones_report, report_layer = _dirt_report(plan, model.model_id, frame.key, dirt)
                     # Files are written by a few threads; the picture only for frames with dirt.
                     dirt_jobs.append(
                         dirt_pool.submit(
@@ -575,11 +606,15 @@ def export_frame_set(
                             layer=model.title,
                             config=plan.dirt_config,
                             write_view=bool(getattr(dirt, "regions", ())),
+                            report=zones_report,
+                            report_layer=report_layer,
                         )
                     )
                     while len(dirt_jobs) > 32:
                         written += len(dirt_jobs.pop(0).result())
-                    dirt_rows.extend(csv_rows(dirt, frame=stem, layer=model.title))
+                    dirt_rows.extend(
+                        csv_rows(dirt, frame=stem, layer=model.title, report=zones_report, report_layer=report_layer)
+                    )
         if frame_missing:
             missing.append(frame.name)
         if progress is not None:

@@ -265,12 +265,17 @@ def _store_cached_record_payload(cache_key: str, payload: dict[str, object]) -> 
             _PICKLE_CACHE_WRITES_SINCE_TRIM[directory_key] = (
                 int(_PICKLE_CACHE_WRITES_SINCE_TRIM.get(directory_key, 0)) + 1
             )
-            writes = int(_PICKLE_CACHE_WRITES_SINCE_TRIM[directory_key])
-            tracked_bytes = int(_PICKLE_CACHE_BYTES.get(directory_key, 0))
-            limit_bytes, _file_limit = _pickle_cache_limits(
-                max_files=ANALYSIS_CACHE_MAX_FILES, max_bytes=None
-            )
-            should_trim = writes >= _CACHE_TRIM_EVERY_N_WRITES or tracked_bytes > limit_bytes
+            # During an active analytics run defer all trim work to end_analysis_cache_run.
+            # Mid-run directory scans grow with frame count and were the main N-scaling cost.
+            if _PICKLE_CACHE_RUN_DEPTH > 0:
+                should_trim = False
+            else:
+                writes = int(_PICKLE_CACHE_WRITES_SINCE_TRIM[directory_key])
+                tracked_bytes = int(_PICKLE_CACHE_BYTES.get(directory_key, 0))
+                limit_bytes, _file_limit = _pickle_cache_limits(
+                    max_files=ANALYSIS_CACHE_MAX_FILES, max_bytes=None
+                )
+                should_trim = writes >= _CACHE_TRIM_EVERY_N_WRITES or tracked_bytes > limit_bytes
         if should_trim:
             _trim_pickle_cache_dir(ANALYSIS_CACHE_DIR, max_files=ANALYSIS_CACHE_MAX_FILES)
     except (OSError, pickle.PickleError, TypeError, ValueError) as error:

@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.dirt_geometry import region_contours, region_holes
 from ..core.dirt_regions import (
     FULL_DIRTINESS,
     LEVEL_HEAVY,
@@ -78,6 +79,8 @@ class DirtOverlay:
         self._heat_item.setZValue(DIRT_Z - 0.1)
         self._heat_item.setVisible(False)
         self._heat_for: object = None
+        # (frame key, region) picked in the «By dirt zones» tree; drawn on that frame only.
+        self._highlight: tuple[str, object] | None = None
         self.widget = QWidget(parent)
         layout = QVBoxLayout(self.widget)
         layout.setContentsMargins(0, 4, 0, 0)
@@ -134,6 +137,34 @@ class DirtOverlay:
         self._heat_for = None
         self.rebuild()
 
+    def set_highlight(self, frame_key: str | None, region=None) -> None:
+        self._highlight = (str(frame_key), region) if frame_key and region is not None else None
+        self.rebuild()
+
+    def _region_path(self, region, sx: float, sy: float) -> QPainterPath:
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.OddEvenFill)
+        for ring in tuple(region_contours(region)) + tuple(region_holes(region)):
+            if len(ring) >= 3:
+                path.addPolygon(QPolygonF([QPointF(px * sx, py * sy) for px, py in ring]))
+                path.closeSubpath()
+        return path
+
+    def _add_highlight(self) -> None:
+        if self._highlight is None or not self._active:
+            return
+        frame_key, region = self._highlight
+        result = self._result
+        if result is not None and str(result.frame_id) != frame_key:
+            return
+        sx, sy = self._scale()
+        pen = QPen(QColor(255, 230, 72), 3.0)
+        pen.setCosmetic(True)
+        item = self._scene.addPath(self._region_path(region, sx, sy), pen, QBrush(Qt.BrushStyle.NoBrush))
+        item.setToolTip(region_tooltip(region, self._t))
+        item.setZValue(DIRT_Z + 0.5)
+        self._items.append(item)
+
     def _update_status(self) -> None:
         result = self._result
         if result is None or not self._known:
@@ -166,6 +197,7 @@ class DirtOverlay:
         for check in (self.box_check, self.contour_check, self.heat_check):
             check.setEnabled(bool(self.show_check.isChecked()))
         self._heat_item.setVisible(visible and self.heat_check.isChecked())
+        self._add_highlight()
         if not visible:
             return
         sx, sy = self._scale()
@@ -182,19 +214,28 @@ class DirtOverlay:
                 box.setToolTip(tip)
                 box.setZValue(DIRT_Z)
                 self._items.append(box)
-            if self.contour_check.isChecked() and len(region.contour) >= 3:
-                polygon = QPolygonF([QPointF(px * sx, py * sy) for px, py in region.contour])
-                path = QPainterPath()
-                path.addPolygon(polygon)
-                path.closeSubpath()
-                fill = QColor(color)
-                fill.setAlpha(18)
-                pen = QPen(color, 1.5, Qt.PenStyle.DashLine)
-                pen.setCosmetic(True)
-                outline = self._scene.addPath(path, pen, QBrush(fill))
-                outline.setToolTip(tip)
-                outline.setZValue(DIRT_Z + 0.1)
-                self._items.append(outline)
+            if self.contour_check.isChecked():
+                outers = region_contours(region)
+                holes = region_holes(region)
+                if outers:
+                    path = QPainterPath()
+                    path.setFillRule(Qt.FillRule.OddEvenFill)
+                    for ring in outers:
+                        if len(ring) >= 3:
+                            path.addPolygon(QPolygonF([QPointF(px * sx, py * sy) for px, py in ring]))
+                            path.closeSubpath()
+                    for hole in holes:
+                        if len(hole) >= 3:
+                            path.addPolygon(QPolygonF([QPointF(px * sx, py * sy) for px, py in hole]))
+                            path.closeSubpath()
+                    fill = QColor(color)
+                    fill.setAlpha(18)
+                    pen = QPen(color, 1.5, Qt.PenStyle.DashLine)
+                    pen.setCosmetic(True)
+                    outline = self._scene.addPath(path, pen, QBrush(fill))
+                    outline.setToolTip(tip)
+                    outline.setZValue(DIRT_Z + 0.1)
+                    self._items.append(outline)
             label = QGraphicsSimpleTextItem(
                 f"#{region.id} {self._t(f'dirt.level.{region.level}')} {int(round(region.dirtiness * 100))}%"
             )

@@ -16,7 +16,9 @@ from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPixmap
 
 from ..core.dirt_batch import DirtCancelled, DirtFrame, analyze_dirt_frames
+from ..core.dirt_error_link import combine_dirt_regions
 from ..core.dirt_regions import (
+    DIRT_VERSION,
     LEVEL_HEAVY,
     LEVEL_LIGHT,
     LEVEL_MEDIUM,
@@ -227,13 +229,51 @@ class DirtController(QObject):
         thread.start()
         return True
 
+    PROGRESS_INTERVAL_MS = 100
+
     def _progressed(self, done: int, total: int) -> None:
+        """The label and the tab title show progress at most ten times a second (the search reports
+        every frame); the last frame is always shown at once."""
+
+        from time import monotonic
+
         self._progress = (int(done), int(total))
+        timer = self.__dict__.get("_progress_timer")
+        if int(total) > 0 and int(done) >= int(total):
+            if timer is not None:
+                timer.stop()
+            self._show_progress()
+            return
+        if monotonic() - float(self.__dict__.get("_progress_shown_at", 0.0)) >= self.PROGRESS_INTERVAL_MS / 1000.0:
+            self._show_progress()
+            return
+        if timer is None:
+            timer = self._progress_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(self.PROGRESS_INTERVAL_MS)
+            timer.timeout.connect(self._show_progress)
+        if not timer.isActive():
+            timer.start()
+
+    def _stop_progress_timer(self) -> None:
+        timer = self.__dict__.get("_progress_timer")
+        if timer is not None:
+            timer.stop()
+
+    def _show_progress(self) -> None:
+        from time import monotonic
+
+        self._progress_shown_at = monotonic()
+        done, total = self._progress
         self._controls.set_status("dirt.running", done=done, total=total)
         self._update_title()
 
     def _partial(self, model_id: str, found: dict) -> None:
         self._results.setdefault(str(model_id), {}).update(found)
+        # Deferred live UI: keep accumulating results; paint the dirt tab once at _found.
+        defer_live = getattr(self._presenter, "_defer_live_ui", None)
+        if callable(defer_live) and defer_live():
+            return
         if not self._partial_timer.isActive():
             self._partial_timer.start()
 
@@ -245,6 +285,7 @@ class DirtController(QObject):
         thread = self._thread
         self._thread = None
         self._controls.set_running(False)
+        self._stop_progress_timer()
         self._partial_timer.stop()
         self._partial_timer.setInterval(PARTIAL_REFRESH_MS)
         self._update_title()
@@ -254,6 +295,7 @@ class DirtController(QObject):
     def _found(self, results: dict, signature: tuple) -> None:
         self._results = {str(model_id): dict(frames) for model_id, frames in dict(results).items()}
         self._result_signature = signature
+        self._stop_progress_timer()
         self._partial_timer.stop()
         self._show_summary()
         self.refresh_views()
@@ -267,13 +309,26 @@ class DirtController(QObject):
 
         return {"results": {model_id: dict(frames) for model_id, frames in self._results.items()}, "signature": self._result_signature}
 
+    def is_outdated_version(self) -> bool:
+        """True when loaded results were produced by an older DIRT_VERSION."""
+
+        return bool(self._results) and (not self._result_signature or str(self._result_signature[0]) != DIRT_VERSION)
+
     def import_state(self, payload: dict) -> None:
         """Regions of an opened project, shown as if just found."""
 
         self._results = {str(model_id): dict(frames) for model_id, frames in dict(payload.get("results") or {}).items()}
         self._result_signature = tuple(payload.get("signature") or ())
         if self._results:
-            self._show_summary()
+            if self.is_outdated_version():
+                _LOGGER.info(
+                    "Loaded dirt results from older version %s (current %s)",
+                    self._result_signature[0] if self._result_signature else "<none>",
+                    DIRT_VERSION,
+                )
+                self._controls.set_status("dirt.outdated_version")
+            else:
+                self._show_summary()
         else:
             self._controls.set_status("dirt.summary_empty")
         self.refresh_views()
@@ -301,6 +356,48 @@ class DirtController(QObject):
 
     def result_for(self, model_id: str | None, key: str | None) -> FrameDirtResult | None:
         return self._results.get(str(model_id or ""), {}).get(str(key or ""))
+
+    def regions_for_pair(self, model_a: str | None, model_b: str | None, key: str | None) -> tuple:
+        """Union of dirty regions from both layers of a pair for one frame."""
+
+        if not self._results or not key:
+            return ()
+        return combine_dirt_regions(self.result_for(model_a, key), self.result_for(model_b, key))
+
+    def regions_for_frame(self, key: str | None, *, state=None, pair_only: bool = False) -> tuple:
+        """Dirty regions relevant to errors on ``key``: single layer, or union of pair layers."""
+
+        if not self._results or not key:
+            return ()
+        return combine_dirt_regions(*self.results_by_layer_for_frame(key, state=state, pair_only=pair_only).values())
+
+    def dirt_layers(self, *, state=None, pair_only: bool = False) -> tuple[str, ...]:
+        """Layers whose dirt applies to the listed errors: the shown layer, both layers of a shown
+        pair, or (``pair_only``) every layer of the pairs the shown layer is in."""
+
+        state = state if state is not None else self._presenter._current_tab_state()
+        pair = self._presenter._shown_grid_pair(state) if state is not None else None
+        if pair is not None:
+            return (str(pair.first_id), str(pair.second_id))
+        model_id = self.shown_model_id()
+        if pair_only:
+            # Conflict marks shown on a single-layer view belong to pairs containing that layer.
+            seen_models: list[str] = []
+            for candidate in getattr(self._presenter, "_grid_conflict_pairs", lambda: ())():
+                if model_id in (candidate.first_id, candidate.second_id):
+                    for mid in (candidate.first_id, candidate.second_id):
+                        if mid not in seen_models:
+                            seen_models.append(str(mid))
+            if seen_models:
+                return tuple(seen_models)
+        return (model_id,)
+
+    def results_by_layer_for_frame(self, key: str | None, *, state=None, pair_only: bool = False) -> dict:
+        """``layer -> FrameDirtResult | None`` of ``dirt_layers`` for one frame."""
+
+        if not self._results or not key:
+            return {}
+        return {layer: self.result_for(layer, key) for layer in self.dirt_layers(state=state, pair_only=pair_only)}
 
     def shown_model_id(self) -> str:
         state = self._presenter._current_tab_state()
@@ -455,6 +552,34 @@ class DirtController(QObject):
             marks[key] = QColor(LEVEL_COLORS.get(worst.level, LEVEL_COLORS[LEVEL_LIGHT]))
         return marks
 
+    def frame_dirt_peaks(self, *, state=None, layers: tuple[str, ...] | None = None) -> dict[str, float]:
+        """Max zone ``peak`` per frame on the active dirt layers (same layers as the list/tree).
+
+        Only frames with a known dirt result are listed. A clean frame (no regions) gets peak 0;
+        frames that were never analysed for dirt are omitted (neutral / no-data on the matrix).
+        ``layers`` overrides the active-tab layer set (detached matrix windows pass their own).
+        """
+
+        peaks: dict[str, float] = {}
+        use_layers = tuple(str(layer) for layer in layers) if layers is not None else self.dirt_layers(state=state, pair_only=False)
+        if layers is None and not any(self.results_for(layer) for layer in use_layers):
+            # Active layers empty (no tab / no shown layer): fall back to every layer that has
+            # results so peaks stay available for the dirt fill mode and unit tests.
+            # Explicit ``layers=`` (detached windows) must not spill into other layers.
+            use_layers = tuple(self._results.keys())
+        keys: set[str] = set()
+        for layer in use_layers:
+            keys.update(self.results_for(layer))
+        for key in keys:
+            peak = 0.0
+            for layer in use_layers:
+                result = self.result_for(layer, key)
+                if result is None or not result.regions:
+                    continue
+                peak = max(peak, max(float(region.peak) for region in result.regions))
+            peaks[str(key)] = float(peak)
+        return peaks
+
     def _refresh_partial(self) -> None:
         """Views refreshed while the search runs. Each refresh lists every dirty frame found so far;
         the next one waits ten times as long as it took (a big run stays responsive, the end of the
@@ -463,17 +588,25 @@ class DirtController(QObject):
         from time import perf_counter
 
         started = perf_counter()
-        self.refresh_views()
+        self.refresh_views(partial=True)
         spent_ms = 1000.0 * (perf_counter() - started)
         self._partial_timer.setInterval(max(PARTIAL_REFRESH_MS, int(10.0 * spent_ms)))
 
-    def refresh_views(self) -> None:
-        """Matrix marks of the shown layer and the frame windows that are open."""
+    def refresh_views(self, *, partial: bool = False) -> None:
+        """Matrix marks of the shown layer and the frame windows that are open.
+
+        ``partial=True`` (while dirt search streams): dirt-fill views use soft peak updates
+        (full ``refresh_scene`` if the colour window shifts); error-fill views only get corner marks.
+        """
 
         if self._results:
-            self._show_summary()
+            if self.is_outdated_version():
+                self._controls.set_status("dirt.outdated_version")
+            else:
+                self._show_summary()
         model_id = self.shown_model_id()
         marks = self.frame_marks(model_id)
+        peaks = self.frame_dirt_peaks()
         listed = self.listed_frames()
         self._controls.set_frames(
             [
@@ -483,27 +616,42 @@ class DirtController(QObject):
         )
         self._update_title()
         shown = {key for key, _result in listed} if self._controls.filter_on() and self._results else None
+        # Tab matrices keep the shown-layer dirt; detached windows use their own layer (presenter).
         for view in self._presenter._grid_inspection_views().values():
             setter = getattr(view, "set_dirt_marks", None)
             if callable(setter):
                 setter(marks)
+            peaks_setter = getattr(view, "set_dirt_peaks", None)
+            if callable(peaks_setter):
+                peaks_setter(peaks, soft=bool(partial))
             filter_setter = getattr(view, "set_dirt_filter_keys", None)
             if callable(filter_setter):
                 filter_setter(shown)
+        apply_detached = getattr(self._presenter, "_apply_dirt_to_detached_matrix_windows", None)
+        if callable(apply_detached):
+            apply_detached(partial=bool(partial), filter_on=bool(shown is not None))
         frame_sets = getattr(self._presenter, "_frame_sets_controller", None)
         if frame_sets is not None:
             frame_sets.schedule_refresh()
         for dialog in list(getattr(self._presenter, "_details_dialogs", ()) or ()):
             self.update_dialog(dialog)
-
     def update_dialog(self, dialog) -> None:
         setter = getattr(dialog, "set_dirt_result", None)
-        if not callable(setter):
-            return
         record = getattr(dialog, "_record", None)
         key = str(getattr(record, "key", "") or "")
-        if not self._results:
-            setter(None, known=False)
-            return
-        model_id = self.shown_model_id()
-        setter(self.result_for(model_id, key), known=key in self._results.get(model_id, {}), config=self.config())
+        if callable(setter):
+            if not self._results:
+                setter(None, known=False)
+            else:
+                model_id = self.shown_model_id()
+                setter(self.result_for(model_id, key), known=key in self._results.get(model_id, {}), config=self.config())
+        error_ctx_setter = getattr(dialog, "set_dirt_error_context", None)
+        if callable(error_ctx_setter):
+            hide = bool(getattr(self._presenter, "_hide_dirt_errors_enabled", lambda: False)())
+            if not self._results or not key:
+                error_ctx_setter((), hide_in_dirt=hide, pair_regions=())
+            else:
+                state = self._presenter._current_tab_state()
+                regions = self.regions_for_frame(key, state=state, pair_only=False)
+                pair_regions = self.regions_for_frame(key, state=state, pair_only=True)
+                error_ctx_setter(regions, hide_in_dirt=hide, pair_regions=pair_regions)

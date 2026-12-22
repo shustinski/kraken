@@ -94,16 +94,26 @@ def test_dirt_settings_are_kept_with_the_build_settings(tmp_path, qtbot) -> None
     widget, presenter, controller, _model_id = _widget_with_run(tmp_path, qtbot)
     controls = widget.dirt_controls
     controls.merge_gap_spin.setValue(5.0)
+    controls.contour_close_spin.setValue(0.35)
     controls.sensitivity_spin.setValue(1.5)
     payload = presenter._build_build_settings_payload()["dirt_settings"]
-    assert payload == {"enabled": True, "merge_gap_cells": 5.0, "sensitivity": 1.5, "filter_level": "light"}
-    assert controller.config() == DirtConfig(merge_gap_cells=5.0, sensitivity=1.5)
+    assert payload == {
+        "enabled": True,
+        "merge_gap_cells": 5.0,
+        "contour_close_cells": 0.35,
+        "sensitivity": 1.5,
+        "filter_level": "light",
+    }
+    assert controller.config() == DirtConfig(merge_gap_cells=5.0, contour_close_cells=0.35, sensitivity=1.5)
+    # Old settings payload without contour_close_cells falls back to default 0.20.
     controls.apply_settings({"enabled": False, "merge_gap_cells": 1.0, "sensitivity": 2.0})
     assert not controls.enabled() and controller.config().merge_gap_cells == 1.0
+    assert controller.config().contour_close_cells == 0.20
 
 
 def _result(tmp_path: Path):
-    mask = smear(smear(lattice(), 240, 350, 55, 80, 1), 520, 350, 55, 80, 2)
+    # Two smears within 1 cell pitch so they merge into one region under default merge_gap_cells=1.0.
+    mask = smear(smear(lattice(), 300, 350, 55, 80, 1), 432, 350, 55, 80, 2)
     mask_path = _write(tmp_path / "F_001.png", mask)
     confidence_path = _write(tmp_path / "F_001_confidence.png", sure(mask))
     return analyze_dirt_frame(mask_path, frame_id="F_001", confidence_path=confidence_path)

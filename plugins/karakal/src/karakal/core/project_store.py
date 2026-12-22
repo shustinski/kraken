@@ -6,7 +6,7 @@ A project is a folder ``<name>.karakal``:
   and how it was looked at (matrix layer, drop rules, frame sets, dirt settings). Small; written
   on every save, also when the app closes.
 - ``results.pickle``: the computed run (frames of the run, cell defects of every layer, pair
-  conflicts, the normal-cell banks, dirty regions, the memory map). Written after a run.
+  conflicts, the normal-cell banks, dirty regions). Written after a run.
 - ``view.pickle``: how the run is looked at (layer of the matrix, drop rules, frame sets, dropped
   frames, block roles). Small; written with every save and when the app closes.
 
@@ -284,8 +284,8 @@ def slim_results(value, _seen: dict | None = None):
 
     A frame of the memory array has a thousand and more normal cells, each a Python object: read
     back, they cost ~13 ms a frame (minutes for a big run). The matrix, the error list, the drop
-    rules, the export and the memory map read only the defects and the frame's counts; the frame
-    window analyses its frame again when it needs the normal cells. Shared results stay shared."""
+    rules and the export read only the defects and the frame's counts; the frame window analyses
+    its frame again when it needs the normal cells. Shared results stay shared."""
 
     seen = {} if _seen is None else _seen
     marker = id(value)

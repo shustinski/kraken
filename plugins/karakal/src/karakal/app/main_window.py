@@ -1143,6 +1143,18 @@ class KarakalWidget(QWidget):
         matrix_layer_layout.addWidget(self.grid_matrix_layer_combo, stretch=1)
         header_layout.addWidget(self._grid_matrix_layer_row)
         self._grid_matrix_layer_row.setVisible(False)
+        self._grid_matrix_fill_row = QWidget(header)
+        fill_layout = QHBoxLayout(self._grid_matrix_fill_row)
+        fill_layout.setContentsMargins(0, 0, 0, 0)
+        fill_layout.setSpacing(6)
+        self.grid_matrix_fill_label = QLabel(self._t("grid_matrix_fill.label"), self._grid_matrix_fill_row)
+        fill_layout.addWidget(self.grid_matrix_fill_label)
+        self.grid_matrix_fill_combo = _NoWheelComboBox(self._grid_matrix_fill_row)
+        self.grid_matrix_fill_combo.addItem(self._t("grid_matrix_fill.errors"), "errors")
+        self.grid_matrix_fill_combo.addItem(self._t("grid_matrix_fill.dirt"), "dirt")
+        self.grid_matrix_fill_combo.setToolTip(self._t("grid_matrix_fill.hint"))
+        fill_layout.addWidget(self.grid_matrix_fill_combo, stretch=1)
+        header_layout.addWidget(self._grid_matrix_fill_row)
         self.grid_inspection_legend = MatrixLegendWidget(header)
         header_layout.addWidget(self.grid_inspection_legend)
         root_layout.addWidget(header)
@@ -1190,19 +1202,41 @@ class KarakalWidget(QWidget):
         group_layout.addWidget(self.grid_inspection_errors_body)
         self.grid_inspection_error_filter = QComboBox(self.grid_inspection_errors_body)
         self._populate_grid_inspection_error_filter("all")
+        self.grid_inspection_hide_dirt_errors_check = QCheckBox(
+            self._t("dirt.hide_errors_in_dirt"), self.grid_inspection_errors_body
+        )
+        self.grid_inspection_hide_dirt_errors_check.setToolTip(self._t("dirt.hide_errors_in_dirt_hint"))
+        self.grid_inspection_hide_dirt_errors_check.setChecked(False)
         self.grid_inspection_error_counter = QLabel("0 / 0", self.grid_inspection_errors_body)
         self.grid_inspection_error_counter.setWordWrap(True)
         self.grid_inspection_error_list = QListWidget(self.grid_inspection_errors_body)
-        self.grid_inspection_error_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # Several objects can be selected (Ctrl / Shift): «Not an error → normal» takes them all.
+        self.grid_inspection_error_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.grid_inspection_error_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.grid_inspection_error_list.setAlternatingRowColors(True)
         self.grid_inspection_error_list.setUniformItemSizes(False)
         self.grid_inspection_error_list.setWordWrap(True)
         self.grid_inspection_error_list.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.grid_inspection_error_list.setSpacing(1)
         self.grid_inspection_error_list.setMinimumHeight(180)
-        errors_layout.addWidget(self.grid_inspection_error_filter)
+        # Second view of the same errors: grouped by the dirty zones they lie in.
+        self.grid_inspection_error_view_combo = QComboBox(self.grid_inspection_errors_body)
+        self._populate_grid_inspection_error_view("list")
+        from ..ui.dirt_error_tree_view import DirtErrorTreeWidget
+
+        self.grid_inspection_error_tree = DirtErrorTreeWidget(self._t, self.grid_inspection_errors_body)
+        self.grid_inspection_error_tree.setMinimumHeight(180)
+        self.grid_inspection_error_tree.setVisible(False)
+        filter_row = QHBoxLayout()
+        filter_row.setContentsMargins(0, 0, 0, 0)
+        filter_row.setSpacing(6)
+        filter_row.addWidget(self.grid_inspection_error_view_combo)
+        filter_row.addWidget(self.grid_inspection_error_filter, stretch=1)
+        errors_layout.addLayout(filter_row)
+        errors_layout.addWidget(self.grid_inspection_hide_dirt_errors_check)
         errors_layout.addWidget(self.grid_inspection_error_counter)
         errors_layout.addWidget(self.grid_inspection_error_list, stretch=1)
+        errors_layout.addWidget(self.grid_inspection_error_tree, stretch=1)
         overview_layout.addWidget(self.grid_inspection_errors_group, stretch=1)
         self._grid_overview_layout = overview_layout
         overview_layout.addStretch(0)
@@ -1236,10 +1270,6 @@ class KarakalWidget(QWidget):
         )
         self.grid_inspection_content_tabs.addTab(grid_percentiles_page, self._t("tab.percentiles"))
         self.grid_percentiles_page = grid_percentiles_page
-        from ..ui.memory_map_panel import MemoryMapPanel
-
-        self.memory_map_panel = MemoryMapPanel(self._t, self.grid_inspection_content_tabs)
-        self.grid_inspection_content_tabs.addTab(self.memory_map_panel, self._t("tab.memory_map"))
         root_layout.addWidget(self.grid_inspection_content_tabs, stretch=1)
 
         for layer_view in self.grid_inspection_matrix_views.values():
@@ -1312,6 +1342,12 @@ class KarakalWidget(QWidget):
             action.triggered.connect(lambda _checked=False, slot=slot: slot())
             project_menu.addAction(action)
         view_menu = self._menu_bar.addMenu(self._t("menu.view"))
+        self._open_matrix_window_action = QAction(self._t("matrix_window.open"), view_menu)
+        self._open_matrix_window_action.triggered.connect(
+            lambda _checked=False: self._presenter._open_detached_matrix_window()
+        )
+        view_menu.addAction(self._open_matrix_window_action)
+        view_menu.addSeparator()
         attention_menu = view_menu.addMenu(self._t("menu.attention_compute"))
         self._attention_compute_action_group = QActionGroup(attention_menu)
         self._attention_compute_action_group.setExclusive(True)
@@ -1840,12 +1876,37 @@ class KarakalWidget(QWidget):
         combo = getattr(self, "grid_inspection_error_filter", None)
         if combo is None:
             return
+        # Conductor zones are not list defects: keep the type out of this filter only.
+        # Settings checkboxes and the frame window still offer «conductor_zone».
+        list_filter_types = tuple(
+            (label_key, error_type)
+            for label_key, error_type in GRID_INSPECTION_ERROR_TYPE_OPTIONS
+            if str(error_type) != "conductor_zone"
+        )
         current = str(selected_error_type or combo.currentData() or "all")
+        allowed = {"all"} | {str(error_type) for _label_key, error_type in list_filter_types}
+        if current not in allowed:
+            # Installed builds may still hold a removed key (e.g. conductor_zone): fall back to All.
+            current = "all"
         blocker = QSignalBlocker(combo)
         combo.clear()
         combo.addItem(self._t("grid_error.all"), "all")
-        for label_key, error_type in GRID_INSPECTION_ERROR_TYPE_OPTIONS:
+        for label_key, error_type in list_filter_types:
             combo.addItem(grid_inspection_error_type_icon(error_type), self._t(label_key), error_type)
+        index = combo.findData(current)
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        del blocker
+
+    def _populate_grid_inspection_error_view(self, selected: str | None = None) -> None:
+        combo = getattr(self, "grid_inspection_error_view_combo", None)
+        if combo is None:
+            return
+        current = str(selected or combo.currentData() or "list")
+        blocker = QSignalBlocker(combo)
+        combo.clear()
+        combo.addItem(self._t("grid_errors.view.by_type"), "list")
+        combo.addItem(self._t("grid_errors.view.by_dirt"), "dirt_tree")
+        combo.setToolTip(self._t("grid_errors.view.hint"))
         index = combo.findData(current)
         combo.setCurrentIndex(index if index >= 0 else 0)
         del blocker
@@ -2266,6 +2327,11 @@ class KarakalWidget(QWidget):
         if hasattr(self, "grid_inspection_errors_group"):
             self.grid_inspection_errors_group.setTitle(self._t("grid_errors.group"))
             self._populate_grid_inspection_error_filter(self.grid_inspection_error_filter.currentData())
+            self._populate_grid_inspection_error_view()
+            self.grid_inspection_error_tree.retranslate(self._t)
+        if hasattr(self, "grid_inspection_hide_dirt_errors_check"):
+            self.grid_inspection_hide_dirt_errors_check.setText(self._t("dirt.hide_errors_in_dirt"))
+            self.grid_inspection_hide_dirt_errors_check.setToolTip(self._t("dirt.hide_errors_in_dirt_hint"))
         current_layout = str(self.layout_mode_combo.currentData() or DEFAULT_MATRIX_LAYOUT_MODE)
         current_analysis_mode = str(self.analysis_mode_combo.currentData() or DEFAULT_ANALYSIS_MODE)
         current_comparison_target = str(self.comparison_target_combo.currentData() or DEFAULT_COMPARISON_TARGET)
@@ -2356,7 +2422,6 @@ class KarakalWidget(QWidget):
             tabs.setTabText(0, self._t("tab.matrix"))
             if hasattr(self, "grid_percentiles_page"):
                 tabs.setTabText(tabs.indexOf(self.grid_percentiles_page), self._t("tab.percentiles"))
-            tabs.setTabText(tabs.indexOf(self.memory_map_panel), self._t("tab.memory_map"))
             if hasattr(self, "dirt_controls"):
                 self.dirt_controls.retranslate(self._t)
         if hasattr(self, "grid_inspection_layer_tabs"):
@@ -2364,6 +2429,18 @@ class KarakalWidget(QWidget):
             self.grid_inspection_layer_tabs.setTabText(1, self._t("grid_layer.binary"))
         if hasattr(self, "grid_matrix_layer_label"):
             self.grid_matrix_layer_label.setText(self._t("grid_matrix_layer.label"))
+        if hasattr(self, "grid_matrix_fill_label"):
+            self.grid_matrix_fill_label.setText(self._t("grid_matrix_fill.label"))
+            combo = self.grid_matrix_fill_combo
+            current = str(combo.currentData() or "errors")
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem(self._t("grid_matrix_fill.errors"), "errors")
+            combo.addItem(self._t("grid_matrix_fill.dirt"), "dirt")
+            index = combo.findData(current)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+            combo.setToolTip(self._t("grid_matrix_fill.hint"))
+            combo.blockSignals(False)
         if hasattr(self, "grid_filter_settings_check"):
             self.grid_filter_settings_check.setText(self._t("grid_filter.settings_toggle"))
             self.grid_filter_settings_check.setToolTip(self._t("grid_filter.settings_toggle_hint"))
@@ -2630,8 +2707,21 @@ class KarakalWidget(QWidget):
             grid_view.recordActivated.connect(self._presenter._on_grid_inspection_record_activated)
             grid_view.contextMenuRequested.connect(self._presenter._on_grid_inspection_context_menu)
         self.grid_inspection_error_filter.currentIndexChanged.connect(self._presenter._on_grid_inspection_error_filter_changed)
+        if hasattr(self, "grid_inspection_hide_dirt_errors_check"):
+            self.grid_inspection_hide_dirt_errors_check.toggled.connect(self._presenter._on_hide_dirt_errors_toggled)
+        self.grid_inspection_error_view_combo.currentIndexChanged.connect(self._presenter._on_grid_error_view_changed)
+        self.grid_inspection_error_tree.errorClicked.connect(self._presenter._on_grid_error_tree_error_clicked)
+        self.grid_inspection_error_tree.zoneClicked.connect(self._presenter._on_grid_error_tree_zone_clicked)
         self.grid_inspection_error_list.itemClicked.connect(self._presenter._on_grid_inspection_error_item_clicked)
         self.grid_inspection_error_list.itemActivated.connect(self._presenter._on_grid_inspection_error_item_clicked)
+        self.grid_inspection_error_list.customContextMenuRequested.connect(
+            self._presenter._on_grid_inspection_error_context
+        )
+        # Ctrl+Z takes back the last «not an error → normal» or removal of examples (not while a field is edited).
+        bank_undo = QShortcut(QKeySequence.StandardKey.Undo, self)
+        bank_undo.setContext(Qt.ShortcutContext.WindowShortcut)
+        bank_undo.activated.connect(lambda: self._presenter._bank_controller.undo())
+        self.bank_undo_shortcut = bank_undo
         self.grid_reference_frame_select_button.clicked.connect(self._presenter._on_grid_reference_select_requested)
         self.grid_reference_frame_folder_button.clicked.connect(self._presenter._on_grid_reference_folder_requested)
         self.grid_reference_frame_clear_button.clicked.connect(self._presenter._on_grid_reference_clear_requested)
@@ -2651,6 +2741,10 @@ class KarakalWidget(QWidget):
         self.grid_matrix_layer_combo.currentIndexChanged.connect(
             self._presenter._on_grid_matrix_layer_selection_changed
         )
+        if hasattr(self, "grid_matrix_fill_combo"):
+            self.grid_matrix_fill_combo.currentIndexChanged.connect(
+                self._presenter._on_grid_matrix_fill_mode_changed
+            )
         self.grid_tuning_preset_combo.currentIndexChanged.connect(self._presenter._on_grid_tuning_preset_changed)
         self.grid_debris_min_area_control.valueChanged.connect(self._presenter._on_grid_debris_min_area_changed)
         self.grid_sparse_reach_auto_check.toggled.connect(self._presenter._on_grid_sparse_reach_changed)
